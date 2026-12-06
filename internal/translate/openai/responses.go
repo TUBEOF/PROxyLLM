@@ -849,11 +849,34 @@ func responsesItemsFromMessage(m ir.Message) []responsesWireItem {
 		}
 		return []responsesWireItem{{Type: "message", Role: "system", Content: &responsesWireContent{Str: &text}}}
 	case ir.RoleUser:
-		return []responsesWireItem{{
-			Type:    "message",
-			Role:    "user",
-			Content: responsesContentFromParts(m.Parts, "input_text"),
-		}}
+		// Anthropic carries tool results inside a user message, sometimes
+		// beside reminder text (the chat encoder splits the same shape —
+		// openai.go EncodeRequest, RoleUser): emit one function_call_output
+		// item per result (the API reference requires call_id + output;
+		// accessed 2026-12-06) and keep the remaining user content as its
+		// own user item.
+		var items []responsesWireItem
+		rest := make([]ir.Part, 0, len(m.Parts))
+		for _, p := range m.Parts {
+			tr, ok := p.(ir.ToolResultPart)
+			if !ok {
+				rest = append(rest, p)
+				continue
+			}
+			items = append(items, responsesWireItem{
+				Type:   "function_call_output",
+				CallID: tr.ToolUseID,
+				Output: responsesContentFromParts(tr.Content, "output_text"),
+			})
+		}
+		if len(rest) > 0 {
+			items = append(items, responsesWireItem{
+				Type:    "message",
+				Role:    "user",
+				Content: responsesContentFromParts(rest, "input_text"),
+			})
+		}
+		return items
 	case ir.RoleAssistant:
 		var items []responsesWireItem
 		var textParts []ir.Part

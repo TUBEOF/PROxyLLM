@@ -164,13 +164,14 @@ fabricated caption shared by every file id.
 | Request streaming | — | `stream: true` is required by the ChatGPT/Codex backend: a body that omits it is answered `400 {"detail":"Stream must be set to true"}` (observed live 2026-10-17; codex-rs always sets it, fixture `openai-codex/responses-request.json`). The codex provider encodes it unconditionally, and its non-streaming callers — routing's non-stream dispatch, image captioning, the Models-page test — are served by an internally streamed round trip assembled into one response | — |
 
 An Anthropic user message may carry `tool_result` blocks beside text (Claude
-Code appends reminder text in the same turn). A crossing encode splits it: one
-role-`tool` message per result carrying its `tool_call_id` (the chat wire
-requires each `tool_calls` entry to be answered by a `tool` message), then the
-remaining user content as its own message. The split is implemented in the
-OpenAI chat encoder; the Responses and native Ollama encoders do not yet split
-a result that rides in a user-role message, so that crossing still loses it
-(the planned fix is to normalize the split in the shared IR).
+Code appends reminder text in the same turn). Every crossing encode splits it:
+per result a `function_call_output` item, a role-`tool` message, or a
+`tool_result` block (whichever the target wire names for it), then the
+remaining user content as its own message or user item. The split is
+implemented in all three encoders (OpenAI chat, OpenAI Responses — one
+`function_call_output` item per result per the API reference, accessed
+2026-12-06 — and native Ollama), so an Anthropic client's tool output reaches
+every supported upstream.
 
 ## Response-side mapping
 | Concept | OpenAI Chat | OpenAI Responses | Anthropic |
@@ -178,7 +179,7 @@ a result that rides in a user-role message, so that crossing still loses it
 | Text | `choices[0].message.content` | `output_text` parts of a message item | `text` block |
 | Tool call | `tool_calls[]`, with `finish_reason: tool_calls` | function-call item | `tool_use` block, with `stop_reason: tool_use` |
 | Thinking | `reasoning` / `reasoning_content` on the message, decoded into a thinking part; the chat encoder has no thinking channel | reasoning item | thinking block with its opaque signature |
-| Stop reason | `finish_reason` | `status` (`incomplete` reads as a max-tokens stop) | `stop_reason` |
+| Stop reason | `finish_reason` | `status` on the terminal snapshot (`response.incomplete` with `incomplete_details.reason:"max_output_tokens"` for a max-tokens stop — the streaming reference's terminal shape; accessed 2026-12-06) | `stop_reason` |
 | Usage | `prompt_tokens` / `completion_tokens` / `total_tokens` — always emitted (zeros explicit, like the streaming usage chunk; catalog №11) | usage on the terminal `response.completed` event, detail objects always present (`cached_tokens`+`cache_write_tokens`, `reasoning_tokens`) | `input_tokens` / `output_tokens`, plus the cache counters and the `server_tool_use` web-request counters, the `cache_creation` TTL breakdown, `output_tokens_details` and the serving metadata strings (catalog №11) |
 
 Thinking an upstream volunteers for a request that never enabled it is dropped

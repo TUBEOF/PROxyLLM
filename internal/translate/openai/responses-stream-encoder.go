@@ -301,18 +301,47 @@ func (e *responsesStreamEncoder) emitBlockStop(ev ir.StreamEvent) error {
 	return e.emitEvent("response.output_item.done", e.outputItemDone(item))
 }
 
-// emitCompleted maps a MessageDelta onto response.completed with the full
-// final snapshot.
+// emitCompleted maps a MessageDelta onto the terminal snapshot event: the
+// complete snapshot for a natural stop, and — per the streaming reference
+// (developers.openai.com/api/reference/resources/responses, accessed
+// 2026-12-06) — `response.incomplete` with `status:"incomplete"` and
+// `incomplete_details.reason:"max_output_tokens"` when the answer was cut
+// off. The non-streaming envelope (EncodeResponse) renders the same split.
 func (e *responsesStreamEncoder) emitCompleted(ev ir.StreamEvent) error {
 	var md *ir.MessageDeltaPayload
 	if ev.MessageDelta != nil {
 		md = ev.MessageDelta
 	}
-	var u ir.Usage
+	u := ir.Usage{}
 	if md != nil {
 		u = md.Usage
 	}
-	return e.emitEvent("response.completed", e.completedSnapshot(u))
+	name := "response.completed"
+	resp := e.baseSnapshot("completed")
+	if md != nil && md.StopReason == ir.StopMaxTokens {
+		// Truncated, not finished: the same terminal shape the codex backend
+		// sends — clients must know the answer was cut off.
+		name = "response.incomplete"
+		resp.Status = "incomplete"
+		reason := json.RawMessage(`{"reason":"max_output_tokens"}`)
+		resp.IncompleteDetails = &reason
+	}
+	resp.Usage = &responsesWireUsage{
+		InputTokens:         u.InputTokens,
+		OutputTokens:        u.OutputTokens,
+		InputTokensDetails:  responsesWireUsageDetails{CachedTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens},
+		OutputTokensDetails: responsesWireUsageDetails{ReasoningTokens: u.ReasoningTokens},
+		TotalTokens:         u.InputTokens + u.OutputTokens,
+	}
+	resp.Output = e.buildCompletedOutput()
+	raw, _ := json.Marshal(struct {
+		Type     string           `json:"type"`
+		Response *respEncSnapshot `json:"response"`
+	}{
+		Type:     name,
+		Response: resp,
+	})
+	return e.emitEvent(name, string(raw))
 }
 
 // ---- snapshot builders ----
@@ -328,28 +357,6 @@ func (e *responsesStreamEncoder) createdSnapshot() string {
 		Response *respEncSnapshot `json:"response"`
 	}{
 		Type:     "response.created",
-		Response: resp,
-	})
-	return string(raw)
-}
-
-// completedSnapshot builds the response.completed payload: full snapshot with
-// status completed, usage from IR, and output array mirroring emitted items.
-func (e *responsesStreamEncoder) completedSnapshot(u ir.Usage) string {
-	resp := e.baseSnapshot("completed")
-	resp.Usage = &responsesWireUsage{
-		InputTokens:         u.InputTokens,
-		OutputTokens:        u.OutputTokens,
-		InputTokensDetails:  responsesWireUsageDetails{CachedTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens},
-		OutputTokensDetails: responsesWireUsageDetails{ReasoningTokens: u.ReasoningTokens},
-		TotalTokens:         u.InputTokens + u.OutputTokens,
-	}
-	resp.Output = e.buildCompletedOutput()
-	raw, _ := json.Marshal(struct {
-		Type     string           `json:"type"`
-		Response *respEncSnapshot `json:"response"`
-	}{
-		Type:     "response.completed",
 		Response: resp,
 	})
 	return string(raw)
