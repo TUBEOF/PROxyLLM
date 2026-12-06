@@ -61,6 +61,9 @@ def start_proxy(home: Path, binary: Path, port: int) -> subprocess.Popen:
         d.mkdir(parents=True, exist_ok=True)
     key_path = data / "master.key"
     key_path.write_text(secrets.token_hex(32) + "\n")
+    # A key IS a credential: the proxy refuses key files with group/other
+    # bits (restored backups included). Match the first-start chmod here.
+    key_path.chmod(0o600)
     env = dict(os.environ)
     env.update({
         "PROXYLLM_SERVER_ADDR": f"127.0.0.1:{port}",
