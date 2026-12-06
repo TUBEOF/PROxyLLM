@@ -181,7 +181,13 @@ var learnSlots = make(chan struct{}, learnConcurrency)
 // context so the failover path never blocks on the store; in-flight writes
 // are capped (excess gaps are dropped — the fact re-observes itself on the
 // next gap), and failures are logged, never surfaced into the request.
-func (s *Server) learnCapabilityGap(entry routing.ChainEntry) {
+func (s *Server) learnCapabilityGap(entry routing.ChainEntry, imageCount int) {
+	// The learning is a VISION fact: without an image in the request the
+	// 400 was about something else entirely (a PDF block, malformed JSON,
+	// …) and writing vision=false would blind a sighted model for good.
+	if imageCount == 0 {
+		return
+	}
 	select {
 	case learnSlots <- struct{}{}:
 	default:

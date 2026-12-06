@@ -149,6 +149,37 @@ func parseCallbackInput(input string) (code, state string, err error) {
 		if err != nil {
 			return "", "", fmt.Errorf("anthropicoauth: parse callback URL: %w", ErrCodeMissing)
 		}
+		// The FRAGMENT forms ride the callback URL too: the browser shows
+		// the values after the '#' — the query parser never sees them. Two
+		// spellings reach here: query-shaped fragment ("#?code=…&state=…")
+		// and bare fragment (the '#' that started it doubles as the
+		// code/state separator, "…callback#code#state").
+		if frag := strings.TrimPrefix(u.Fragment, "?"); frag != u.Fragment || strings.Contains(u.Fragment, "=") {
+			if strings.Contains(frag, "=") {
+				if fq, ferr := url.ParseQuery(frag); ferr == nil {
+					code := fq.Get("code")
+					state := fq.Get("state")
+					if code == "" {
+						return "", "", ErrCodeMissing
+					}
+					if state == "" {
+						return "", "", ErrStateMismatch
+					}
+					return code, state, nil
+				}
+			}
+			return parseCallbackInput(frag)
+		}
+		if strings.Contains(u.Fragment, "#") {
+			before, after, ok := strings.Cut(u.Fragment, "#")
+			if !ok || before == "" {
+				return "", "", ErrCodeMissing
+			}
+			if after == "" {
+				return "", "", ErrStateMismatch
+			}
+			return before, after, nil
+		}
 		q := u.Query()
 		code, state = q.Get("code"), q.Get("state")
 		if code == "" {

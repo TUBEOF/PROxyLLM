@@ -207,10 +207,20 @@ func captionDigest(data string) [32]byte {
 // the describer was given (empty when the task-aware switch is off); it is
 // hashed so the map does not retain the client's text.
 func captionImageKey(clientKeyID, version, task string, img ir.ImagePart) captionKey {
+	// A URL-sourced image keys on ITS URL until the bytes arrive: a re-sent
+	// transcript must not re-download the same remote image per turn (once
+	// the host stops serving it, the cached description is the one good
+	// answer a failed fetch would otherwise throw away).
+	var digest [sha256.Size]byte
+	if img.Source == "url" && img.Data == "" && img.URL != "" {
+		digest = sha256.Sum256([]byte("url\x00" + img.URL))
+	} else {
+		digest = captionDigest(img.Data)
+	}
 	key := captionKey{
 		clientKeyID: clientKeyID,
 		version:     version,
-		digest:      captionDigest(img.Data),
+		digest:      digest,
 	}
 	if task != "" {
 		key.task = sha256.Sum256([]byte(task))

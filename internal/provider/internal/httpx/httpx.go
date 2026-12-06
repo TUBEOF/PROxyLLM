@@ -355,7 +355,13 @@ func (c *Client) Get(ctx context.Context, path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("httpx: build request: %w", err)
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	// An EMPTY API key sends no Authorization at all: `Bearer` with an
+	// empty bearer is a scheme some self-hosted endpoints reject with 401,
+	// and keyless local endpoints are legal saves (the chat path skips the
+	// header the same way).
+	if c.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
 	httpReq.Header.Set("Accept", "application/json")
 	if c.HeaderHook != nil {
 		extra, err := c.HeaderHook(ctx, false)

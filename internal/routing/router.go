@@ -218,9 +218,17 @@ func WithRequestContext(ctx context.Context) ResolveOptions {
 // the failover loop and the observability writer run on different
 // goroutines once a stream is live), and copying a locked value is a bug.
 func (r *Router) ResolveChainFor(model string, required provider.Capabilities, opts ...ResolveOptions) ([]ChainEntry, *Trace, error) {
+	// Compose, don't overwrite: every HTTP surface passes WithKeyID +
+	// WithRequestContext, and an assignment-style merge would lose the
+	// key id (and with it the key-scope gate).
 	var o ResolveOptions
 	for _, opt := range opts {
-		o = opt
+		if opt.KeyID != "" {
+			o.KeyID = opt.KeyID
+		}
+		if opt.Ctx != nil {
+			o.Ctx = opt.Ctx
+		}
 	}
 	if o.Ctx == nil {
 		o.Ctx = context.Background()
