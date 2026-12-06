@@ -28,6 +28,12 @@ json_field() { python3 -c 'import json,sys;print(json.load(sys.stdin).get(sys.ar
 cd "$ROOT"
 go build -trimpath -o "$WORK/proxyllm" ./cmd/proxyllm
 
+# A port that already answers healthz belongs to something else; starting
+# against it would run every later assertion against THAT process.
+if curl -fsS "$BASE/healthz" >/dev/null 2>&1; then
+  fail "port $PORT already serves a proxy (set PROXYLLM_TEST_PORT)"
+fi
+
 PROXYLLM_SERVER_ADDR="127.0.0.1:$PORT" \
   PROXYLLM_STORAGE_PATH="$WORK/proxy.db" \
   PROXYLLM_MASTER_KEY="$(printf 'a%.0s' {1..64})" \

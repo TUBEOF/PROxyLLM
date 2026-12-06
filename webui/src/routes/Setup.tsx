@@ -311,7 +311,16 @@ export default function Setup() {
       const raw = settings.entries.find((e) => e.key === 'model_aliases')?.value ?? '{}';
       let aliases: Record<string, string>;
       try {
-        aliases = JSON.parse(raw) as Record<string, string>;
+        // Shape-checked like the Routing page's AliasCard: a valid-JSON
+        // non-object (null, "text", [1]) would crash here or get written
+        // back and then fail the server-side blob load.
+        const parsed: unknown = JSON.parse(raw);
+        aliases = {};
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof v === 'string') aliases[k] = v;
+          }
+        }
       } catch {
         aliases = {};
       }

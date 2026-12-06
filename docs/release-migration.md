@@ -14,7 +14,11 @@ working, and their configuration is not migrated.
 | The 9 extra M2 CLI adapters (aider, cline, crush, goose, gptme, interpreter, kimi, openhands, qwen, continue) | Those tools still work through the OpenAI-compatible surface; they are no longer in the automated matrix |
 
 Provider rows of a removed type are not rewritten. The registry logs a skip
-naming the row; delete the row in the console and create the replacement.
+naming the row. The console lists them under "Removed provider types" on the
+Providers page with a delete button (v2.1+; before that, `DELETE
+/api/admin/providers/{id}`). Routing rules whose chain still names a removed
+TYPE cannot be re-saved (the validator refuses the unknown name): delete the
+rule and recreate it with the replacement types in the chain.
 
 ## What to do
 
