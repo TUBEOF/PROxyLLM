@@ -37,6 +37,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/storage"
@@ -61,6 +62,59 @@ const (
 	csrfRandomBytes = 16
 )
 
+// Login-throttle parameters: past the cap within the window the endpoint
+// rejects uniformly (429). A per-source counter, not a per-account lockout —
+// the cap slows guessing down without handing an attacker a lockout weapon,
+// and a correct pair is rejected like a wrong one (never state-revealing).
+const (
+	loginAttemptCap     = 10
+	loginThrottleWindow = 15 * time.Minute
+)
+
+// loginThrottle counts failed login attempts per (source IP, username).
+type loginThrottle struct {
+	mu    sync.Mutex
+	fails map[string][]time.Time
+	nowFn func() time.Time
+}
+
+func newLoginThrottle() *loginThrottle {
+	return &loginThrottle{fails: map[string][]time.Time{}, nowFn: time.Now}
+}
+
+// blocked reports whether another attempt from this source is accepted;
+// the window is re-pruned on every read.
+func (t *loginThrottle) blocked(key string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.nowFn()
+	kept := t.fails[key][:0]
+	for _, ts := range t.fails[key] {
+		if now.Sub(ts) < loginThrottleWindow {
+			kept = append(kept, ts)
+		}
+	}
+	t.fails[key] = kept
+	return len(kept) >= loginAttemptCap
+}
+
+// record notes one failed attempt under the key.
+func (t *loginThrottle) record(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.fails[key] = append(t.fails[key], t.nowFn())
+}
+
+// loginKey scopes one throttle entry: the request source plus the username
+// the attempt named (the pair an online guessing attack controls).
+func loginKey(remoteAddr, username string) string {
+	host := remoteAddr
+	if hostNoPort, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = hostNoPort
+	}
+	return host + "\x00" + username
+}
+
 // dummyArgon2PHC is a well-formed Argon2id PHC string at OWASP-minimum
 // parameters whose digest matches nothing. Unknown usernames run a verify
 // against it so login timing cannot distinguish "no such user" from "wrong
@@ -75,6 +129,7 @@ type SessionManager struct {
 	masterKey      []byte
 	now            func() int64
 	trustedProxies []*net.IPNet
+	throttle       *loginThrottle
 }
 
 // SessionOption configures NewSessionManager (a separate type from the
@@ -94,7 +149,7 @@ func NewSessionManager(st *storage.Store, masterKey []byte, now func() int64, op
 	if now == nil {
 		now = func() int64 { return time.Now().Unix() }
 	}
-	sm := &SessionManager{st: st, masterKey: masterKey, now: now}
+	sm := &SessionManager{st: st, masterKey: masterKey, now: now, throttle: newLoginThrottle()}
 	for _, opt := range opts {
 		opt(sm)
 	}
@@ -149,6 +204,12 @@ func (sm *SessionManager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Throttle gate: past the cap both the failure and success paths
+	// reject with the same 429 (never state-revealing).
+	if sm.throttle.blocked(loginKey(r.RemoteAddr, creds.Username)) {
+		writeAdminError(w, http.StatusTooManyRequests, "too many attempts")
+		return
+	}
 	admin, err := sm.st.GetAdminByUsername(r.Context(), creds.Username)
 	if errors.Is(err, storage.ErrNotFound) {
 		// Equalize timing with the password-verify path.
@@ -161,6 +222,7 @@ func (sm *SessionManager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !passwordHasher().Verify(admin.PasswordHash, creds.Password) {
+		sm.throttle.record(loginKey(r.RemoteAddr, creds.Username))
 		writeAdminUnauthorized(w)
 		return
 	}
@@ -191,7 +253,7 @@ func (sm *SessionManager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	cookieValue := rawIDEncoded(rawID)
 	token := randomStr + "." + csrfHMAC(sm.masterKey, cookieValue, randomStr)
 
-	tlsArrival := r.TLS != nil
+	tlsArrival := sm.arrivedOverTLS(r)
 	setSessionCookie(w, cookieValue, tlsArrival)
 	setCSRFCookie(w, randomStr, tlsArrival)
 
@@ -445,6 +507,21 @@ func (sm *SessionManager) trustedForwarder(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// arrivedOverTLS reports whether the LOGIN arrived over TLS — which is the
+// transport state of whatever terminated it. r.TLS says it directly on a
+// direct connection; behind a trusted proxy the browser's scheme rides
+// X-Forwarded-Proto (the same trust boundary the Origin reconstruction
+// uses) — an untrusted peer's forwarded header changes nothing.
+func (sm *SessionManager) arrivedOverTLS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if !sm.trustedForwarder(r) {
+		return false
+	}
+	return firstForwarded(r.Header.Get("X-Forwarded-Proto")) == "https"
 }
 
 // firstForwarded takes the leftmost comma-separated element of a forwarded

@@ -105,6 +105,9 @@ func (a *AdminAPI) putOnboarding(w http.ResponseWriter, r *http.Request) {
 		CompletedAt int64    `json:"completed_at"`
 	}
 	if err := decodeBody(w, r, &req); err != nil {
+		// decodeBody swallows its own write on malformed JSON — say 400
+		// with a body rather than returning a bare 200.
+		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
 	seen := make(map[string]bool, len(req.Completed))

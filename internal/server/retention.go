@@ -46,6 +46,12 @@ const (
 
 	// requestLogRetentionKey overrides defaultRequestLogRetentionDays.
 	requestLogRetentionKey = "request_log_retention_days"
+
+	// maxRetentionDays clamps every configured window: past ~106751 days
+	// the Duration multiplication wraps and the cutoff lands in the
+	// FUTURE (deleting every row). The write path bounds it too; the
+	// sweep clamps for values stored before that.
+	maxRetentionDays = 3650
 )
 
 // runRetention prunes captured payloads, old request/child rows and expired
@@ -57,6 +63,9 @@ func runRetention(ctx context.Context, store *storage.Store, logger *slog.Logger
 		// not silently turn retention off.
 		if v, ok, err := store.GetConfigValue(ctx, payloadRetentionKey); err == nil && ok {
 			if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
+				if n > maxRetentionDays {
+					n = maxRetentionDays
+				}
 				days = n
 			}
 		}
@@ -71,6 +80,9 @@ func runRetention(ctx context.Context, store *storage.Store, logger *slog.Logger
 		logDays := defaultRequestLogRetentionDays
 		if v, ok, err := store.GetConfigValue(ctx, requestLogRetentionKey); err == nil && ok {
 			if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
+				if n > maxRetentionDays {
+					n = maxRetentionDays
+				}
 				logDays = n
 			}
 		}
