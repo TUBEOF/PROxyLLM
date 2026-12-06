@@ -46,7 +46,7 @@ var sessionSegment = regexp.MustCompile(`session_([0-9a-fA-F-]{8,64})`)
 // conversationKey produces the deterministic derivation input for a
 // request. "" is valid (no usable hint — the row simply gets no id).
 func (a *api) conversationKey(r *http.Request, protocol string, raw []byte, req ir.Request) string {
-	if hint := conversationHint(r, protocol, raw); hint != "" {
+	if hint := a.conversationHint(r, protocol, raw); hint != "" {
 		return hint
 	}
 	// 4: the fallback — hash over client key ‖ normalized system text (or
@@ -62,7 +62,7 @@ func (a *api) conversationKey(r *http.Request, protocol string, raw []byte, req 
 // wins; "" when none). Steps 1/3 probe the raw wire body: the surface
 // codecs have no IR field for metadata/previous_response_id, so the values
 // would otherwise drop with the documented degradation.
-func conversationHint(r *http.Request, protocol string, raw []byte) string {
+func (a *api) conversationHint(r *http.Request, protocol string, raw []byte) string {
 	// 1: Anthropic metadata.user_id.
 	if protocol == protocolAnthropic && len(raw) > 0 {
 		var probe struct {
@@ -87,12 +87,21 @@ func conversationHint(r *http.Request, protocol string, raw []byte) string {
 		}
 	}
 
-	// 3: OpenAI Responses previous_response_id.
+	// 3: OpenAI Responses previous_response_id. A chained turn is the SAME
+	// conversation as the turn it refers to: the response history stores the
+	// conversation key each turn was logged under, so the chained turn
+	// derives THAT key instead of a fresh "prv:<response id>" one — the
+	// rolling window (storage.RecentConversation) can then apply, and all
+	// turns of a chain share one conversation_id.
 	if protocol == protocolOpenAIResponses && len(raw) > 0 {
 		var probe struct {
 			PreviousResponseID string `json:"previous_response_id"`
 		}
 		if json.Unmarshal(raw, &probe) == nil && probe.PreviousResponseID != "" {
+			keyID := clientKeyIDOf(r)
+			if k := a.history.convKeyOf(historyKey(keyID, probe.PreviousResponseID)); k != "" {
+				return k
+			}
 			if s := sanitizeHint(probe.PreviousResponseID); s != "" {
 				return "prv:" + s
 			}

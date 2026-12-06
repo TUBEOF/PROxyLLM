@@ -18,51 +18,58 @@ import (
 //  2. keyfile at path (created with 0600 on first start if absent)
 //
 // The key never lives beside the data in exported config; storage reads
-// it directly from ENV or the dedicated keyfile.
-func LoadMasterKey(envValue string, envSet bool, path string) ([]byte, error) {
+// it directly from ENV or the dedicated keyfile. The boolean reports
+// whether the key was GENERATED here (first start): a caller that can
+// compare against existing data uses it to warn when a fresh key is
+// about to sit in front of already-sealed secrets — every stored
+// credential then decrypts to garbage.
+func LoadMasterKey(envValue string, envSet bool, path string) ([]byte, bool, error) {
 	if envSet {
-		return decodeMasterKey(envValue)
+		key, err := decodeMasterKey(envValue)
+		return key, false, err
 	}
 
 	// Keyfile path required for persistence.
 	if path == "" {
-		return nil, errors.New("storage: no master key source (set PROXYLLM_MASTER_KEY or storage.master_key_path)")
+		return nil, false, errors.New("storage: no master key source (set PROXYLLM_MASTER_KEY or storage.master_key_path)")
 	}
 
 	info, err := os.Stat(path)
 	switch {
 	case err == nil:
 		if info.IsDir() {
-			return nil, fmt.Errorf("storage: master key path %s is a directory", path)
+			return nil, false, fmt.Errorf("storage: master key path %s is a directory", path)
 		}
 		// path is operator configuration (ENV or defaults), never
 		// request-derived — no inclusion taint in practice.
 		raw, err := os.ReadFile(path) //nolint:gosec // operator-configured path
 		if err != nil {
-			return nil, fmt.Errorf("storage: read master key: %w", err)
+			return nil, false, fmt.Errorf("storage: read master key: %w", err)
 		}
 		key, err := decodeMasterKey(strings.TrimSpace(string(raw)))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return key, nil
+		return key, false, nil
 
 	case errors.Is(err, os.ErrNotExist):
-		// First start: generate the key and persist with 0600.
+		// First start: generate the key and persist with 0600. A
+		// world-readable EXISTING file is left alone on the read path
+		// above — the warning for that lives with the caller.
 		key := make([]byte, 32)
 		if _, err := io.ReadFull(rand.Reader, key); err != nil {
-			return nil, fmt.Errorf("storage: generate master key: %w", err)
+			return nil, false, fmt.Errorf("storage: generate master key: %w", err)
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, fmt.Errorf("storage: create key dir: %w", err)
+			return nil, false, fmt.Errorf("storage: create key dir: %w", err)
 		}
 		if err := os.WriteFile(path, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
-			return nil, fmt.Errorf("storage: write master key: %w", err)
+			return nil, false, fmt.Errorf("storage: write master key: %w", err)
 		}
-		return key, nil
+		return key, true, nil
 
 	default:
-		return nil, fmt.Errorf("storage: stat master key: %w", err)
+		return nil, false, fmt.Errorf("storage: stat master key: %w", err)
 	}
 }
 

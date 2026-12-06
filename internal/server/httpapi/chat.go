@@ -31,8 +31,11 @@ type chatProbe struct {
 
 // handleChat serves POST /v1/chat/completions (streaming + non-streaming).
 func (a *api) handleChat(w http.ResponseWriter, r *http.Request) {
-	raw, ok := readBody(w, r)
+	ew := openAIErrorWriter()
+	raw, ok := readBody(w, r, ew)
 	if !ok {
+		a.writeRequestLog(r.Context(), auth.ClientKeyIDFromContext(r.Context()), "", "",
+			http.StatusRequestEntityTooLarge, 0, nil, nil, "request body exceeds the 32MB limit")
 		return
 	}
 
@@ -210,14 +213,14 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 // is read past the cap so truncation is detected and reported as 413 —
 // a silently truncated body would otherwise surface as a confusing JSON
 // decode error (input validation).
-func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+func readBody(w http.ResponseWriter, r *http.Request, ew errorWriter) ([]byte, bool) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, errTypeInvalidRequest, "unable to read request body")
+		ew.write(w, http.StatusBadRequest, errTypeInvalidRequest, "unable to read request body")
 		return nil, false
 	}
 	if len(raw) > maxBodyBytes {
-		writeOpenAIError(w, http.StatusRequestEntityTooLarge, errTypeInvalidRequest,
+		ew.write(w, http.StatusRequestEntityTooLarge, errTypeInvalidRequest,
 			"request body exceeds the 32MB limit")
 		return nil, false
 	}

@@ -98,3 +98,9 @@ scope. That transport follows the same request body and event shapes as
 `POST /v1/responses` — one `response.create` frame decoded by the same codec,
 one JSON text frame back per Responses event, and a per-connection
 `previous_response_id` history (see internal/server/httpapi/responses_ws.go).
+
+The POST surface's `previous_response_id` store lives per client key: the
+newest 16 of a key's turns (the WebSocket transport keeps the same per
+connection), each expiring after 30 minutes. An id past the bound or the
+window answers the documented 404 "not available; send the full input" —
+and one key's history never evicts another key's.

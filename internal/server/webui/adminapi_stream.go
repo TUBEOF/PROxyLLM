@@ -161,7 +161,13 @@ func enrichLogRow(names logNames, row reqlog.LogRow) reqlog.LogRow {
 func (a *AdminAPI) drainHub(swr *sse.Writer, names logNames, events <-chan reqlog.Event) error {
 	for {
 		select {
-		case ev := <-events:
+		case ev, ok := <-events:
+			if !ok {
+				// The hub closed the subscriber (buffer overflow or client
+				// disconnect): end this subscription. Without the ok check a
+				// closed channel serves zero-value events forever.
+				return nil
+			}
 			if ev.Kind == reqlog.EventLog && ev.Row != nil {
 				row := enrichLogRow(names, *ev.Row)
 				ev.Row = &row
@@ -182,7 +188,11 @@ func (a *AdminAPI) sendRunning(swr *sse.Writer, events <-chan reqlog.Event) erro
 	var latest *reqlog.Event
 	for {
 		select {
-		case ev := <-events:
+		case ev, ok := <-events:
+			if !ok {
+				// Closed subscriber: nothing else will arrive on it.
+				return nil
+			}
 			if ev.Kind == reqlog.EventRunning {
 				e := ev
 				latest = &e

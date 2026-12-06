@@ -1332,6 +1332,14 @@ func (a *AdminAPI) putModel(w http.ResponseWriter, r *http.Request) {
 			req.Compat = existing.Compat
 		}
 	}
+	// The capabilities blob is an OBJECT or absent: `null` carries no
+	// information an empty object does not, and it would bypass every
+	// capability reader's "unknown shape degrades to {}" guard (Unmarshal of
+	// null into a map is a silent nil).
+	if string(req.Capabilities) == "null" {
+		writeError(w, http.StatusBadRequest, "capabilities must be an object, not null")
+		return
+	}
 	// FK guarantee surfaced as a deterministic 400 — never a SQLite error
 	// string match (models.provider_id FK).
 	prov, err := a.store.GetProvider(r.Context(), req.ProviderID)

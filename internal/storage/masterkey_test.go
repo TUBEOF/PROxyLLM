@@ -15,7 +15,7 @@ import (
 // start; malformed values error, never silently default.
 
 func TestLoadMasterKey_EnvHex(t *testing.T) {
-	key, err := LoadMasterKey(strings.Repeat("ab", 32), true, "")
+	key, _, err := LoadMasterKey(strings.Repeat("ab", 32), true, "")
 	if err != nil {
 		t.Fatalf("ENV hex: %v", err)
 	}
@@ -30,7 +30,7 @@ func TestLoadMasterKey_EnvBase64(t *testing.T) {
 		raw[i] = byte(i)
 	}
 	encoded := base64StdEncode(t, raw)
-	key, err := LoadMasterKey(encoded, true, "")
+	key, _, err := LoadMasterKey(encoded, true, "")
 	if err != nil {
 		t.Fatalf("ENV base64: %v", err)
 	}
@@ -40,10 +40,10 @@ func TestLoadMasterKey_EnvBase64(t *testing.T) {
 }
 
 func TestLoadMasterKey_EnvMalformed(t *testing.T) {
-	if _, err := LoadMasterKey("not-hex-not-base64!!!", true, ""); err == nil {
+	if _, _, err := LoadMasterKey("not-hex-not-base64!!!", true, ""); err == nil {
 		t.Error("malformed ENV key must error")
 	}
-	if _, err := LoadMasterKey("abcd", true, ""); err == nil {
+	if _, _, err := LoadMasterKey("abcd", true, ""); err == nil {
 		t.Error("short ENV key must error (32 bytes required)")
 	}
 }
@@ -52,7 +52,7 @@ func TestLoadMasterKey_KeyfileGenerated(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "master.key")
 
-	key, err := LoadMasterKey("", false, path)
+	key, _, err := LoadMasterKey("", false, path)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestLoadMasterKey_KeyfileGenerated(t *testing.T) {
 			t.Errorf("keyfile permissions: got %o want 600", perm)
 		}
 	}
-	key2, err := LoadMasterKey("", false, path)
+	key2, _, err := LoadMasterKey("", false, path)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestLoadMasterKey_KeyfileHexContent(t *testing.T) {
 	if err := os.WriteFile(path, []byte(want+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	key, err := LoadMasterKey("", false, path)
+	key, _, err := LoadMasterKey("", false, path)
 	if err != nil {
 		t.Fatalf("keyfile: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestLoadMasterKey_KeyfileHexContent(t *testing.T) {
 }
 
 func TestLoadMasterKey_NoSource(t *testing.T) {
-	if _, err := LoadMasterKey("", false, ""); err == nil {
+	if _, _, err := LoadMasterKey("", false, ""); err == nil {
 		t.Error("missing master key source must error")
 	}
 }
@@ -107,4 +107,23 @@ func TestLoadMasterKey_NoSource(t *testing.T) {
 func base64StdEncode(t *testing.T, b []byte) string {
 	t.Helper()
 	return base64.StdEncoding.EncodeToString(b)
+}
+
+// The first-start warning needs a reliable signal: with a generated key
+// over an existing database, sealed credentials decrypt to garbage. Count
+// is the cheapest honest probe (accessed via the startup warning, main).
+func TestCountProviderTokens_CountsSealedRows(t *testing.T) {
+	st := openTokenStore(t)
+	if err := st.EnsureProvider(t.Context(), "p", "ollama-cloud", "p"); err == nil {
+		t.Logf("provider seeded")
+	} else {
+		t.Fatal(err)
+	}
+	if err := st.PutProviderTokens(t.Context(), ProviderToken{ProviderID: "p", Kind: "access_token", Secret: []byte("k")}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := st.CountProviderTokens(t.Context())
+	if err != nil || n != 1 {
+		t.Fatalf("count = %d err=%v, want 1", n, err)
+	}
 }
