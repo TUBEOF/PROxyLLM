@@ -28,8 +28,10 @@ func ollamaErrorWriter() errorWriter {
 func (a *api) handleOllamaChat(w http.ResponseWriter, r *http.Request) {
 	ew := ollamaErrorWriter()
 
-	raw, ok := readBody(w, r)
+	raw, ok := readBody(w, r, ew)
 	if !ok {
+		a.writeRequestLog(r.Context(), auth.ClientKeyIDFromContext(r.Context()), "", "",
+			http.StatusRequestEntityTooLarge, 0, nil, nil, "request body exceeds the 32MB limit")
 		return
 	}
 	req, err := ollama.Codec{}.DecodeRequest(raw)

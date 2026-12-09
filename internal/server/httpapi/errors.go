@@ -334,8 +334,13 @@ func upstreamErrorFields(err error) (string, string) {
 	if errType == "" {
 		errType = errTypeUpstream
 	}
+	// The message is echoed to the client AND persisted in
+	// error_redacted: an upstream body is arbitrary data that may carry
+	// the proxy's own credential — the same pass the streaming path runs.
 	message := up.Message
-	if message == "" {
+	if message != "" {
+		message = redactUpstreamMessage(message)
+	} else {
 		message = redactedMessage(err)
 	}
 	return errType, message

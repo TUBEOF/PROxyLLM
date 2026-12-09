@@ -24,7 +24,7 @@ import (
 
 // loadMasterKey resolves the envelope master key per the documented order:
 // PROXYLLM_MASTER_KEY ENV, then keyfile.
-func loadMasterKey(cfg *config.Config) ([]byte, error) {
+func loadMasterKey(cfg *config.Config) ([]byte, bool, error) {
 	envVal, envSet := config.MasterKeyFromEnv()
 	return storage.LoadMasterKey(envVal, envSet, cfg.Storage.MasterKeyPath)
 }
@@ -130,9 +130,31 @@ func run() error {
 	// Resolve the envelope master key (ENV PROXYLLM_MASTER_KEY over
 	// keyfile; generated 0600 on first start) and attach the envelope to
 	// the store so secret columns are encrypted at rest.
-	masterKey, err := loadMasterKey(cfg)
+	masterKey, generated, err := loadMasterKey(cfg)
 	if err != nil {
 		return err
+	}
+	// A GENERATED key in front of an existing database means every stored
+	// credential and client key is unreadable — say so loudly instead of
+	// letting the operator discover it per request.
+	if generated {
+		hasKeys := false
+		if n, qerr := store.CountProviderTokens(context.Background()); qerr == nil {
+			hasKeys = n > 0
+		}
+		if !hasKeys {
+			if rows, qerr := store.ListClientKeys(context.Background()); qerr == nil {
+				hasKeys = len(rows) > 0
+			}
+		}
+		if hasKeys {
+			logger.Error("master key regenerated WITHOUT the stored secrets being reachable — "+
+				"the key file was missing while the database already holds sealed credentials; "+
+				"provider tokens and client keys from before do not decrypt. Restore the previous "+
+				"key file (PROXYLLM_MASTER_KEY works too), delete the stale credentials in the "+
+				"console, or reset the database.",
+				"store", cfg.Storage.Path)
+		}
 	}
 	envelope, err := storage.NewEnvelope(masterKey)
 	if err != nil {

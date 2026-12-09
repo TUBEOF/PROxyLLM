@@ -110,7 +110,9 @@ func normalizeClientWebTools(m map[string]string) map[string]string {
 // New assembles the client-facing HTTP handler.
 func New(p Params) *API {
 	a := &api{store: p.Store, router: p.Router, executor: p.Executor, stream: p.Stream,
-		history: newResponseHistory(httpHistoryLimit)}
+		history: newResponseHistory(httpHistoryPerKeyLimit)}
+	a.history.owner = true
+	a.history.ttl = responseHistoryTTLSeconds
 	a.clientWebTools.Store(normalizeClientWebTools(p.ClientWebTools))
 
 	mux := http.NewServeMux()
@@ -368,6 +370,12 @@ func requiredCapabilities(req ir.Request) provider.Capabilities {
 			}
 		}
 	}
+	// Nested images: ImageRefs() descends into tool-result content (the
+	// same walk the substitution does), so a vision gap is required for an
+	// image that rides a tool result too.
+	if len(req.ImageRefs()) > 0 {
+		caps.Vision = true
+	}
 	return caps
 }
 
@@ -476,6 +484,11 @@ const rollingConversationWindow = int64(1800) // 30 min, see conversation.go
 // where the outcome is known, from fields captured at decode time. The
 // in-flight entry (if any) is finished here, exactly once, carrying the
 // real rowid to the live stream.
+// logInsertFailures counts request-log row inserts that failed (rowID 0):
+// the row write never retries, but the skip of the dependent writes is
+// observable instead of silent.
+var logInsertFailures atomic.Int64
+
 func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID string, status int, latencyMS int64, usage *ir.Usage, tf *traceField, errMsg string) {
 	// The record outlives the request by design. A client that hung up still
 	// made a request, and this row is the only trace of it — so the bookkeeping
@@ -545,7 +558,17 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 
 	// The log write must not break the response already streamed to the
 	// client; a failed audit row is a server defect, not a client error.
+	// A failed insert yields id 0 — child rows and payloads keyed by 0
+	// would be orphans nothing can ever display or prune, so nothing
+	// further is written.
 	rowID, _ := a.store.InsertRequestLog(ctx, row)
+	if rowID == 0 {
+		// A failed insert yields id 0; child rows and payloads keyed by 0
+		// would be orphans nothing can ever display or prune. The skip is
+		// observable via this counter.
+		logInsertFailures.Add(1)
+		return
+	}
 
 	// Payload capture (Logs page): the conversation and the answer
 	// beside the metadata row, so a log entry can be READ rather than only

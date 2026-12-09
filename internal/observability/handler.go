@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 )
 
@@ -65,6 +66,22 @@ func redactAttr(r Redactor, a slog.Attr) slog.Attr {
 		// the raw bytes before the inner handler renders them.
 		if bs, ok := a.Value.Any().([]byte); ok {
 			return slog.Attr{Key: a.Key, Value: slog.StringValue(r.Redact(string(bs)))}
+		}
+		// Error values stay KindAny and render with their full Error()
+		// text — the most common payload a call site logs. Mask it the
+		// same way a string would be.
+		if err, ok := a.Value.Any().(error); ok {
+			return slog.Attr{Key: a.Key, Value: slog.StringValue(r.Redact(err.Error()))}
+		}
+		// Other structured values (maps, structs) render as JSON through
+		// the inner handler; marshal so their string payloads pass the
+		// same gate.
+		switch a.Value.Any().(type) {
+		case map[string]any, map[string]string, []any, []string:
+			raw, mErr := json.Marshal(a.Value.Any())
+			if mErr == nil {
+				return slog.Attr{Key: a.Key, Value: slog.StringValue(r.Redact(string(raw)))}
+			}
 		}
 	}
 	return a

@@ -253,7 +253,10 @@ func (s *Store) MergeLearnedCapability(ctx context.Context, providerID, wireName
 	// (the write below re-serializes only the keys we know).
 	blob := map[string]any{}
 	if len(caps) > 0 {
-		if err := json.Unmarshal([]byte(caps), &blob); err != nil {
+		if err := json.Unmarshal([]byte(caps), &blob); err != nil || blob == nil {
+			// Unmarshal of literal `null` leaves the map nil WITHOUT an
+			// error — a stored blob would panic the learning goroutine on
+			// the write below. Reset, like any other unknown shape.
 			blob = map[string]any{}
 		}
 	}

@@ -24,8 +24,10 @@ import (
 func (a *api) handleMessages(w http.ResponseWriter, r *http.Request) {
 	ew := anthropicErrorWriter()
 
-	raw, ok := readBody(w, r)
+	raw, ok := readBody(w, r, ew)
 	if !ok {
+		a.writeRequestLog(r.Context(), auth.ClientKeyIDFromContext(r.Context()), "", "",
+			http.StatusRequestEntityTooLarge, 0, nil, nil, "request body exceeds the 32MB limit")
 		return
 	}
 
@@ -194,8 +196,10 @@ func (a *api) streamMessages(w http.ResponseWriter, r *http.Request, keyID strin
 func (a *api) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 	ew := anthropicErrorWriter()
 
-	raw, ok := readBody(w, r)
+	raw, ok := readBody(w, r, ew)
 	if !ok {
+		a.writeRequestLog(r.Context(), auth.ClientKeyIDFromContext(r.Context()), "", "",
+			http.StatusRequestEntityTooLarge, 0, nil, nil, "request body exceeds the 32MB limit")
 		return
 	}
 

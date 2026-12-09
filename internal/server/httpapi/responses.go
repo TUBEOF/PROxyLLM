@@ -15,11 +15,15 @@ import (
 	"github.com/tubeof/proxyllm/internal/translate/openai"
 )
 
-// httpHistoryLimit bounds the process-wide previous_response_id store. One
-// entry is a full conversation, so the cap is deliberately small: a client
-// that chains more turns than this gets the documented 404, never unbounded
-// memory growth.
-const httpHistoryLimit = 64
+// The response store is bounded per client key, not per process: entries
+// are prompt-sized turns held in RAM, so one key's bound is 16 entries
+// (the WS transport keeps the same per connection), and entries expire
+// with the rolling conversation window — an id either older than 30
+// minutes or evicted past the bound is the documented "not available" 404.
+const (
+	httpHistoryPerKeyLimit    = 16
+	responseHistoryTTLSeconds = int64(30 * 60)
+)
 
 // historyKey scopes one client's response ids: an id minted for one client
 // key must never resolve for another.
@@ -29,8 +33,10 @@ func historyKey(keyID, responseID string) string { return keyID + "\x00" + respo
 func (a *api) handleResponses(w http.ResponseWriter, r *http.Request) {
 	ew := openAIErrorWriter()
 
-	raw, ok := readBody(w, r)
+	raw, ok := readBody(w, r, ew)
 	if !ok {
+		a.writeRequestLog(r.Context(), auth.ClientKeyIDFromContext(r.Context()), "", "",
+			http.StatusRequestEntityTooLarge, 0, nil, nil, "request body exceeds the 32MB limit")
 		return
 	}
 
@@ -121,9 +127,16 @@ func (a *api) handleResponses(w http.ResponseWriter, r *http.Request) {
 	// Echo the requested model name (see messages.go).
 	resp.Model = req.Model
 	// Remember the turn so the client can chain it with previous_response_id.
-	a.history.put(historyKey(keyID, resp.ID),
+	// The conversation key rides the entry: a chained turn derives ITS
+	// conversation from the previous turn's entry (see conversation.go
+	// step 3), so the whole chain logs one conversation.
+	var convKey string
+	if meta := metaFromCtx(ctx); meta != nil {
+		convKey = meta.ConvKey
+	}
+	a.history.putConv(historyKey(keyID, resp.ID),
 		append(append([]ir.Message{}, req.Messages...),
-			ir.Message{Role: ir.RoleAssistant, Parts: resp.Content}))
+			ir.Message{Role: ir.RoleAssistant, Parts: resp.Content}), convKey)
 	// Capture the answer the client is about to receive (see capture.go).
 	captureResponse(ctx, resp)
 	out, err := openai.ResponsesCodec{}.EncodeResponse(resp)
@@ -170,10 +183,18 @@ func (a *api) streamResponses(w http.ResponseWriter, r *http.Request, keyID stri
 
 	enc := openai.NewResponsesStreamEncoder(w)
 	parts, answer, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model)
-	// Remember the turn so the client can chain it with previous_response_id.
-	a.history.put(historyKey(keyID, enc.ResponseID()),
+	// Remember the turn so the client can chain it with previous_response_id
+	// (the conversation key rides the entry, as on the HTTP path — but the
+	// WS transport's history is per connection, so a turn streamed here
+	// chains conversation ids within the connection only).
+	// Capture the answer the client streamed (see capture.go).
+	wsConvKey := ""
+	if meta := metaFromCtx(ctx); meta != nil {
+		wsConvKey = meta.ConvKey
+	}
+	a.history.putConv(historyKey(keyID, enc.ResponseID()),
 		append(append([]ir.Message{}, req.Messages...),
-			ir.Message{Role: ir.RoleAssistant, Parts: parts}))
+			ir.Message{Role: ir.RoleAssistant, Parts: parts}), wsConvKey)
 	// Capture the answer the client streamed (see capture.go).
 	captureResponseText(ctx, req.Model, answer)
 	// Mid-stream outcome correction (4a): dispatch success was reported

@@ -136,3 +136,14 @@ func (s *Store) DeleteProviderToken(ctx context.Context, providerID, kind string
 	}
 	return nil
 }
+
+// CountProviderTokens reports how many sealed credential rows exist — the
+// master-key-mismatch startup warning's "this database holds sealed
+// secrets" signal (a fresh key in front of them decrypts to garbage).
+func (s *Store) CountProviderTokens(ctx context.Context) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM provider_tokens`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}

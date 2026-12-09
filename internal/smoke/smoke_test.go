@@ -86,7 +86,7 @@ func smokeHTTPClient() *http.Client {
 func newSmokeStore(t *testing.T) *storage.Store {
 	t.Helper()
 	const keyHex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
-	key, err := storage.LoadMasterKey(keyHex, true, "")
+	key, _, err := storage.LoadMasterKey(keyHex, true, "")
 	if err != nil {
 		t.Fatalf("smoke master key: %v", err)
 	}

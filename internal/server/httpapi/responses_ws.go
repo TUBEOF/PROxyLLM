@@ -386,16 +386,102 @@ func (w *wsConn) Event(_ string, data string) error {
 // Comment has no WebSocket equivalent; comments are SSE-only.
 func (w *wsConn) Comment(string) error { return nil }
 
-// responseHistory is a bounded per-connection response history.
+// responseHistory is a bounded previous-response store. Keys are scoped by
+// owner (the HTTP surface passes keyID+"\x00"+responseID, the WebSocket one
+// a bare minted id): eviction applies to the entry's owner when perOwner is
+// set (per client key, so one key can never evict another key's turns), and
+// to the whole store otherwise (the per-connection WS store). Entries
+// expire after ttl seconds (answers are prompt-sized RAM; an id older than
+// the rolling conversation window has no live use) — the documented "not
+// available" 404 applies to evicted and expired turns.
 type responseHistory struct {
 	mu    sync.Mutex
-	max   int
-	order []string
-	turns map[string][]ir.Message
+	max   int // per-owner (or global) entry bound
+	ttl   int64
+	owner bool // evict per owner prefix (the HTTP surface)
+	nowFn func() int64
+	order []string // insertion order across all owners
+	turns map[string]*historyEntry
+}
+
+type historyEntry struct {
+	msgs    []ir.Message
+	convKey string // the conversation key the turn's log row carries
+	at      int64  // write time, for the TTL sweep
 }
 
 func newResponseHistory(max int) *responseHistory {
-	return &responseHistory{max: max, turns: make(map[string][]ir.Message)}
+	return &responseHistory{max: max, turns: make(map[string]*historyEntry),
+		nowFn: func() int64 { return time.Now().Unix() }}
+}
+
+// ownerOf splits a history key into its eviction scope.
+func historyOwnerOf(id string) string {
+	if owner, rest, found := strings.Cut(id, "\x00"); found && rest != "" {
+		return owner
+	}
+	return ""
+}
+
+// sweep drops expired entries. Caller holds mu.
+func (h *responseHistory) sweep() {
+	if h.ttl <= 0 {
+		return
+	}
+	now := h.nowFn()
+	kept := h.order[:0]
+	for _, id := range h.order {
+		e, ok := h.turns[id]
+		if !ok {
+			continue
+		}
+		if now-e.at > h.ttl {
+			delete(h.turns, id)
+			continue
+		}
+		kept = append(kept, id)
+	}
+	h.order = kept
+}
+
+// evict drops the oldest entries beyond max: globally, or within the entry's
+// owner when the per-owner scope is set. Caller holds mu.
+func (h *responseHistory) evict(owner string) {
+	n := 0
+	for _, id := range h.order {
+		if _, ok := h.turns[id]; !ok {
+			continue
+		}
+		if h.owner && historyOwnerOf(id) != owner {
+			continue
+		}
+		n++
+	}
+	for n > h.max {
+		found := false
+		for _, id := range h.order {
+			if _, ok := h.turns[id]; !ok {
+				continue
+			}
+			if h.owner && historyOwnerOf(id) != owner {
+				continue
+			}
+			delete(h.turns, id)
+			n--
+			found = true
+			break
+		}
+		if !found {
+			return
+		}
+	}
+	kept := h.order[:0]
+	for _, id := range h.order {
+		if _, ok := h.turns[id]; ok {
+			kept = append(kept, id)
+		}
+	}
+	h.order = kept
 }
 
 func (h *responseHistory) get(id string) ([]ir.Message, bool) {
@@ -404,32 +490,52 @@ func (h *responseHistory) get(id string) ([]ir.Message, bool) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	msgs, ok := h.turns[id]
+	h.sweep()
+	e, ok := h.turns[id]
 	if !ok {
 		return nil, false
 	}
-	return cloneMessages(msgs), true
+	return cloneMessages(e.msgs), true
+}
+
+// convKeyOf returns the conversation key a stored turn was logged under.
+func (h *responseHistory) convKeyOf(id string) string {
+	if h == nil || id == "" {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sweep()
+	if e, ok := h.turns[id]; ok {
+		return e.convKey
+	}
+	return ""
 }
 
 func (h *responseHistory) put(id string, msgs []ir.Message) {
+	h.putConv(id, msgs, "")
+}
+
+// putConv stores one turn and, when the caller knows it, the conversation
+// key the turn's log row carries — a chained turn derives ITS conversation
+// identity from the previous turn's entry (httpapi/conversation.go step 3).
+func (h *responseHistory) putConv(id string, msgs []ir.Message, convKey string) {
 	if h == nil || id == "" {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.sweep()
 	if _, exists := h.turns[id]; !exists {
 		h.order = append(h.order, id)
-		if len(h.order) > h.max {
-			delete(h.turns, h.order[0])
-			h.order = h.order[1:]
-		}
 	}
-	h.turns[id] = cloneMessages(msgs)
+	h.turns[id] = &historyEntry{msgs: cloneMessages(msgs), convKey: convKey,
+		at: h.nowFn()}
+	// Drop oldest-first beyond the bound: within this entry's owner when the
+	// per-owner scope is set (the HTTP surface), else globally.
+	h.evict(historyOwnerOf(id))
 }
 
-// cloneMessages copies each Parts slice: ApplyCompat's stripThinkingBlocks
-// compacts msg.Parts in place, which would otherwise mutate a stored turn
-// when a later request branches from an older response id.
 func cloneMessages(msgs []ir.Message) []ir.Message {
 	out := make([]ir.Message, len(msgs))
 	for i, m := range msgs {

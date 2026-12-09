@@ -208,16 +208,23 @@ func applyThinking(c Compat, req ir.Request, trace *Trace) (ir.Request, error) {
 // (never upstream: fabricated or replayed signatures must not be sent).
 // System blocks carry no thinking parts, so only Messages are walked.
 func stripThinkingBlocks(req ir.Request) ir.Request {
-	for mi, msg := range req.Messages {
-		kept := msg.Parts[:0]
+	// New slices, NOT Parts[:0]: a shallow copy of this request (the log
+	// capture taken before compat runs) shares both backing arrays — an
+	// in-place filter would rewrite the STORED conversation (thinking
+	// dropped, last part duplicated).
+	out := make([]ir.Message, len(req.Messages))
+	copy(out, req.Messages)
+	for mi, msg := range out {
+		kept := make([]ir.Part, 0, len(msg.Parts))
 		for _, part := range msg.Parts {
 			if _, ok := part.(ir.ThinkingPart); ok {
 				continue
 			}
 			kept = append(kept, part)
 		}
-		req.Messages[mi].Parts = kept
+		out[mi].Parts = kept
 	}
+	req.Messages = out
 	return req
 }
 
