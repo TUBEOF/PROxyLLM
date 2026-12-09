@@ -52,6 +52,7 @@ type streamDecoder struct {
 	reasoning  strings.Builder // buffered reasoning fragments (see Read doc)
 	finish     ir.StopReason   // recorded finish_reason ("" until seen)
 	pendingMD  bool            // finish seen but MessageDelta not yet emitted
+	usageSent  bool            // a usage chunk already produced the terminal MessageDelta
 	done       bool            // [DONE] or terminal error decoded
 }
 
@@ -177,7 +178,11 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 			d.queue = append(d.queue, ir.StreamEvent{Type: ir.Delta, Index: d.openBlock,
 				Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: *ch.Delta.Content.Str}})
 		}
-	} else if ch.Delta != nil && len(ch.Delta.ToolCalls) > 0 {
+	}
+	if ch.Delta != nil && len(ch.Delta.ToolCalls) > 0 {
+		// Content and tool_calls are independent members of one chunk —
+		// both must be processed (before the tool call opens its block, the
+		// content delta rides the still-open text block).
 		// Parallel tool calls: one chunk can carry several
 		// tool_calls entries, each assembling by its OWN index — loop
 		// over all entries. Blocks stay open until finish_reason: a
@@ -277,9 +282,10 @@ func (d *streamDecoder) flushReasoning() {
 }
 
 func (d *streamDecoder) emitUsage(u *wireUsage) {
-	if u == nil {
+	if u == nil || d.usageSent {
 		return
 	}
+	d.usageSent = true
 	d.queue = append(d.queue, d.terminalMessageDelta(usageFromWire(*u)))
 	d.pendingMD = false
 }

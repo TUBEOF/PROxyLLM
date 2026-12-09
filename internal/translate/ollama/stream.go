@@ -135,6 +135,12 @@ func (d *streamDecoder) mapChunk(w *wireResponse) {
 			Delta: ir.DeltaPayload{Kind: ir.DeltaThinking, Text: w.Message.Thinking}})
 	}
 	for _, wtc := range w.Message.ToolCalls {
+		// Each entry is its own tool call (the wire delivers one tool_calls
+		// entry per call — in one line or across lines), so the previous
+		// entry's block closes and this one opens on a fresh IR block —
+		// fragments of distinct calls must never merge into one input
+		// string. Text/thinking blocks keep the kind-based implicit framing.
+		d.closeBlock()
 		d.openBlock("tool", ir.ToolCallPart{Name: wtc.Function.Name})
 		// Ollama delivers tool arguments as complete JSON objects;
 		// they arrive as one fragment, not assembled wire deltas.

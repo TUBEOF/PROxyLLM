@@ -192,6 +192,48 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 		w.Messages = append(w.Messages, sys)
 	}
 	for _, m := range req.Messages {
+		// Anthropic decodes tool_result blocks into a user message, often
+		// beside reminder text. The /api/chat contract rides them as
+		// role:"tool" messages (docs.ollama.com, accessed 2026-12-06), so —
+		// exactly like the OpenAI chat encoder — they come first and any
+		// remaining user content forms its own message.
+		if m.Role == ir.RoleUser && len(m.Parts) > 0 {
+			rest := make([]ir.Part, 0, len(m.Parts))
+			hasResult := false
+			for _, p := range m.Parts {
+				tr, ok := p.(ir.ToolResultPart)
+				if !ok {
+					rest = append(rest, p)
+					continue
+				}
+				hasResult = true
+				tm := wireMessage{Role: "tool"}
+				for _, cp := range tr.Content {
+					switch cpt := cp.(type) {
+					case ir.TextPart:
+						tm.Content += cpt.Text
+					case ir.ImagePart:
+						if cpt.Source == "base64" {
+							tm.Images = append(tm.Images, cpt.Data)
+						}
+					}
+				}
+				w.Messages = append(w.Messages, tm)
+			}
+			if !hasResult || len(rest) > 0 {
+				um := wireMessage{Role: "user"}
+				for _, p := range rest {
+					if tp, ok := p.(ir.TextPart); ok {
+						um.Content += tp.Text
+					}
+					if img, ok := p.(ir.ImagePart); ok && img.Source == "base64" {
+						um.Images = append(um.Images, img.Data)
+					}
+				}
+				w.Messages = append(w.Messages, um)
+			}
+			continue
+		}
 		wm := wireMessage{Role: string(m.Role)}
 		switch m.Role {
 		case ir.RoleTool:
