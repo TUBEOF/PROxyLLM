@@ -375,6 +375,15 @@ func modelVisionLookup(store *storage.Store) func(ctx context.Context, providerI
 	return func(ctx context.Context, providerID, model string) (bool, bool) {
 		row, err := store.GetModelByProviderAndName(ctx, providerID, model)
 		if err != nil {
+			// The chain entry names the ROUTING id ("type/name" for synced
+			// rows); the model row stores the bare wire name. Resolve the
+			// bare form too, or the learned gate silently misses every
+			// synced row and the blind provider stays in the chain.
+			if _, name, ok := strings.Cut(model, "/"); ok {
+				row, err = store.GetModelByProviderAndName(ctx, providerID, name)
+			}
+		}
+		if err != nil {
 			return false, false
 		}
 		return modelCapabilityFlag(row.Capabilities, "vision")

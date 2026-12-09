@@ -257,8 +257,9 @@ func classifyByStatus(status int) Classification {
 		// 529 is the Anthropic overload status; >= 500 covers all
 		// server statuses including it.
 		return Classification{Class: ClassServerError, Action: ActionFailOver}
-	case status == 400 || status == 401 || status == 403 ||
-		status == 404 || status == 422:
+	case status >= 400 && status < 500:
+		// Every remaining 4xx (405, 409, 413, 415, 431, …) is the request's
+		// or the operator's fault, not the account's: terminal, no breaker.
 		return Classification{Class: ClassClientError, Action: ActionTerminal}
 	default:
 		// A typed upstream error with an unclassifiable status and no

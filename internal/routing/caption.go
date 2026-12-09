@@ -168,11 +168,30 @@ func (e *Executor) captionImages(ctx context.Context, req ir.Request, trace *Tra
 	version := captionVersion(cfg.prompt(), models)
 	clientKey := clientKeyIDFromContext(ctx)
 
-	// Resolve first: a remote image is fetched once, and the fetch is what
-	// yields the bytes the cache is keyed on.
+	// A URL-sourced image whose description is already cached skips the
+	// resolution — and the download — entirely: a re-sent transcript must
+	// not re-fetch the same remote image per turn, and once the host stops
+	// serving it, the cached description is the one good answer.
+	urlKey := make([]captionKey, len(refs))
+	urlHit := make([]*captionEntry, len(refs))
+	for i, ref := range refs {
+		if ref.Image.Source != "url" || ref.Image.URL == "" {
+			continue
+		}
+		urlKey[i] = captionImageKey(clientKey, version, hint, ref.Image)
+		if entry, ok := e.captions.get(urlKey[i]); ok {
+			urlHit[i] = entry
+		}
+	}
+
+	// Resolve first: a remote image is fetched once per URL identity, and
+	// the fetch is what yields the bytes the cache is keyed on.
 	inlines := make([]*ir.ImagePart, len(refs))
 	resolveErrs := make([]error, len(refs))
 	for i, ref := range refs {
+		if urlHit[i] != nil {
+			continue
+		}
 		inline, rerr := resolveImageForCaption(ctx, ref.Image)
 		if rerr != nil {
 			resolveErrs[i] = rerr
@@ -206,12 +225,20 @@ func (e *Executor) captionImages(ctx context.Context, req ir.Request, trace *Tra
 	var usage ir.Usage
 	captioned, reused := 0, 0
 	for i := range refs {
+		if entry := urlHit[i]; entry != nil {
+			text := entry.text
+			descs[i] = &text
+			captioned++
+			reused++
+			trace.ImageCaptionCached(entry.providerID, entry.model, len(text))
+			continue
+		}
 		if resolveErrs[i] != nil {
 			// The describer cannot be handed this image. Saying so is the only
 			// honest option: a provider that silently drops an image part
 			// would leave the vision model describing something it never
 			// received, and the answer would be built on that fiction.
-			trace.CapabilityFallback("vision", "image left in place: "+resolveErrs[i].Error())
+			trace.CapabilityFallback("vision", "image left in place: "+fetchReason(resolveErrs[i]))
 			continue
 		}
 		if hits[i] != nil {
@@ -246,6 +273,15 @@ func (e *Executor) captionImages(ctx context.Context, req ir.Request, trace *Tra
 			key: keys[i], text: text,
 			providerID: entry.ProviderID, model: entry.Model,
 		})
+		// The URL identity shares the description (urlKey[i] != zero only
+		// for a URL-sourced image): a re-sent transcript hits the URL key
+		// without re-downloading the image.
+		if urlKey[i] != (captionKey{}) {
+			e.captions.put(urlKey[i], &captionEntry{
+				key: urlKey[i], text: text,
+				providerID: entry.ProviderID, model: entry.Model,
+			})
+		}
 	}
 
 	if captioned == 0 {
@@ -354,6 +390,37 @@ func resolveImageForCaption(ctx context.Context, img ir.ImagePart) (ir.ImagePart
 	}, nil
 }
 
+// fetchReason renders an image-fetch failure for route_trace WITHOUT the
+// client-supplied URL: the trace is persisted and shown in the logs, and a
+// signed URL (S3 query signatures, CDN tokens) is a credential the trace
+// must not carry. Only the failure class and the guard's reason survive.
+// FetchReason is the exported twin of fetchReason (the trace suite asserts
+// the redaction discipline).
+func FetchReason(err error) string { return fetchReason(err) }
+
+func fetchReason(err error) string {
+	var guard *httpguard.GuardError
+	if errors.As(err, &guard) {
+		return guard.Reason
+	}
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		// *url.Error formats as `Get "<url>": ...` — the URL is the part to
+		// drop; the wrapped cause (timeout, refused, status) is the fact.
+		return "fetch failed"
+	}
+	return truncateReason(err.Error())
+}
+
+// truncateReason bounds a trace reason (the redactor's oversized-blob rule
+// applied at the write; route_trace has no redaction pass of its own).
+func truncateReason(s string) string {
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
+}
+
 // captionImage describes one image, trying the configured vision models in
 // order until one answers. Each model receives only the image and the
 // instruction — never the conversation.
@@ -370,6 +437,12 @@ func (e *Executor) captionImage(ctx context.Context, models []ChainEntry, img ir
 	var lastErr error
 	var lastEntry ChainEntry
 	for _, entry := range models {
+		// The same health gate the chain walk applies: a cooldown-open
+		// vision model is skipped, not paid for again on every image
+		// request.
+		if e.cfg.Health != nil && e.cfg.Health.Cooldown(entry.ProviderID) {
+			continue
+		}
 		p, ok := e.cfg.Registry.Get(entry.ProviderID)
 		if !ok {
 			continue
@@ -392,6 +465,16 @@ func (e *Executor) captionImage(ctx context.Context, models []ChainEntry, img ir
 		}
 		lastErr = err
 		c := ClassifyError(err, PreStream)
+		// OUR OWN timeout against a dead vision model is the provider's
+		// failure, not a client abort: the breaker has to learn it, or the
+		// walk pays the full timeout on every image request — the walk's
+		// own comment one screen up says the model "must be learnable".
+		// (A client cancellation still carries the caller's context; a
+		// deadline from callCtx is ours alone — the parent ctx is checked
+		// before the walk dispatches anything.)
+		if c.Class == ClassClientAbort && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			c = Classification{Class: ClassServerError, Action: ActionFailOver}
+		}
 		status, _, _ := AsUpstreamError(err)
 		e.reportFailureFor(entry.ProviderID, c, status)
 		e.reportQuota(entry.ProviderID, err, c)

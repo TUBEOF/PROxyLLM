@@ -121,9 +121,12 @@ type ExecutorConfig struct {
 	// persists the gap into the model row's capabilities (vision=false
 	// learning). It receives the full chain entry — provider ID plus the
 	// upstream wire model, the pair the storage layer needs to find the
-	// model row. Optional; nil disables learning. The callback must not
-	// block — it is called inline on the failover path.
-	OnCapabilityGap func(entry ChainEntry)
+	// model row — and the number of images the REQUEST carried: the
+	// learning layer needs it to tell a vision rejection from any other
+	// content the upstream could have been complaining about. Optional;
+	// nil disables learning. The callback must not block — it is called
+	// inline on the failover path.
+	OnCapabilityGap func(entry ChainEntry, imageCount int)
 
 	// ModelVisionLookup reports whether a model row knows that it cannot see
 	// images. The executor uses it for one thing: when every candidate of a
@@ -383,7 +386,7 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 				gapOnly = false
 			}
 			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
-				e.cfg.OnCapabilityGap(entry)
+				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
 			}
 
 			switch c.Action {
@@ -732,7 +735,7 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 			gapOnly = false
 		}
 		if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
-			e.cfg.OnCapabilityGap(entry)
+			e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
 		}
 
 		switch c.Action {

@@ -17,6 +17,7 @@ package routing
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"strconv"
@@ -212,13 +213,32 @@ func (e *Executor) substituteForKnownBlind(ctx context.Context, chain []ChainEnt
 	version := captionVersion(cfg.prompt(), models)
 	clientKey := clientKeyIDFromContext(ctx)
 
+	// A URL-sourced image is described ONCE per URL (per client + prompt
+	// version): the cached description answers a re-sent transcript without
+	// re-downloading, and a later failed fetch does not cost it either.
+	urlKey := make([]captionKey, len(refs))
+	urlHit := make([]*captionEntry, len(refs))
+	for i, ref := range refs {
+		if ref.Image.Source != "url" || ref.Image.URL == "" {
+			continue
+		}
+		urlKey[i] = captionImageKey(clientKey, version, "", ref.Image)
+		if entry, ok := e.captions.get(urlKey[i]); ok {
+			urlHit[i] = entry
+		}
+	}
+
 	// Resolve every image to inline bytes once: the fetch is what both the
-	// dedupe (content ref) and the describer need.
+	// dedupe (content ref) and the describer need. A URL whose description
+	// is already cached skips the resolve — and its download — entirely.
 	inlines := make([]*ir.ImagePart, len(refs))
 	for i, ref := range refs {
+		if urlHit[i] != nil {
+			continue
+		}
 		inline, err := resolveImageForCaption(ctx, ref.Image)
 		if err != nil {
-			trace.CapabilityFallback("vision", "image left unplumbed for substitution: "+err.Error())
+			trace.CapabilityFallback("vision", "image left unplumbed for substitution: "+fetchReason(err))
 			continue
 		}
 		inlines[i] = &inline
@@ -232,6 +252,11 @@ func (e *Executor) substituteForKnownBlind(ctx context.Context, chain []ChainEnt
 		ordinals: make(map[string]string, len(refs)),
 	}
 	for i := range refs {
+		if entry := urlHit[i]; entry != nil {
+			texts[i] = entry.text
+			trace.ImageCaptionCached(entry.providerID, entry.model, len(entry.text))
+			continue
+		}
 		if inlines[i] == nil {
 			continue // unresolvable: the placeholder still replaces it (case 3)
 		}
@@ -259,6 +284,12 @@ func (e *Executor) substituteForKnownBlind(ctx context.Context, chain []ChainEnt
 		texts[i] = text
 		e.captions.put(key, &captionEntry{key: key, text: text,
 			providerID: entry.ProviderID, model: entry.Model})
+		// The URL identity shares the description: a re-sent transcript
+		// hits the URL key without re-downloading the image.
+		if urlKey[i].digest != ([sha256.Size]byte{}) {
+			e.captions.put(urlKey[i], &captionEntry{key: urlKey[i], text: text,
+				providerID: entry.ProviderID, model: entry.Model})
+		}
 		trace.ImageCaption(entry.ProviderID, entry.Model, len(text), latency, spent)
 		trace.CaptionPayload(entry.ProviderID, entry.Model, prompt,
 			img.MediaType, img.DecodedBytes(), text)

@@ -153,7 +153,7 @@ func buildMatrixEnv(t *testing.T, emuFactory func(base string) routing.Emulator,
 		// MergeLearnedCapability on every capability_gap). The harness keeps
 		// the write inline — synchronous, no goroutine — so a cell can assert
 		// the learned row deterministically under -race.
-		OnCapabilityGap: func(entry routing.ChainEntry) {
+		OnCapabilityGap: func(entry routing.ChainEntry, _ int) {
 			learnCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			if err := st.MergeLearnedCapability(learnCtx, entry.ProviderID, entry.Model, "vision", false); err != nil {

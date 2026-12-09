@@ -20,6 +20,7 @@ package httpguard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -57,7 +58,50 @@ func IsPrivateAddr(addr net.IP) bool {
 		addr.IsPrivate() || // RFC 1918 (10/8, 172.16/12, 192.168/16)
 		addr.IsLinkLocalUnicast() || // 169.254.0.0/16 incl. 169.254.169.254
 		addr.IsLinkLocalMulticast() ||
-		addr.IsUnspecified()
+		addr.IsUnspecified() ||
+		// The stdlib classifiers miss these non-routable-but-real ranges:
+		// CGNAT (Alibaba's metadata service answers at 100.100.100.200),
+		// the IETF protocol-assignment block, the benchmarking range, the
+		// reserved class E and deprecated IPv6 site-local.
+		inSSRFCIDR(addr)
+}
+
+// nonRoutableCIDRs holds the address blocks IsPrivateAddr adds on top of
+// the stdlib classifiers.
+var nonRoutableCIDRs = mustParseCIDRs(
+	"100.64.0.0/10", // CGNAT
+	"192.0.0.0/24",  // IETF protocol assignments
+	"198.18.0.0/15", // benchmarking
+	"240.0.0.0/4",   // reserved (class E)
+)
+
+var nonRoutableCIDRs6 = mustParseCIDRs(
+	"fec0::/10", // IPv6 site-local (deprecated)
+)
+
+func mustParseCIDRs(entries ...string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(entries))
+	for _, e := range entries {
+		_, netw, err := net.ParseCIDR(e)
+		if err != nil {
+			panic("httpguard: bad built-in CIDR " + e)
+		}
+		out = append(out, netw)
+	}
+	return out
+}
+
+func inSSRFCIDR(addr net.IP) bool {
+	table := nonRoutableCIDRs
+	if addr.To4() == nil {
+		table = nonRoutableCIDRs6
+	}
+	for _, n := range table {
+		if n.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // OptOut reports whether the operator explicitly allowed private
@@ -204,28 +248,28 @@ func newTransport(opts ...ClientOption) *http.Transport {
 // Every client built here gets its OWN transport, so each caller has its own
 // connection pool. Callers that should share a pool must share the client
 // (see firecrawl's emulator client).
+// followGuard is the CheckRedirect every guarded client uses: the default
+// policy's 10-redirect cap PLUS the private-location re-validation. A
+// custom CheckRedirect replaces Go's default policy wholesale — without
+// the cap here a redirect loop would be followed indefinitely (the
+// streaming client has no total timeout).
+func followGuard(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("httpguard: stopped after 10 redirects")
+	}
+	return GuardLocation(req.Context(), req.URL)
+}
+
 func NewClient(timeout time.Duration, opts ...ClientOption) *http.Client {
 	transport := newTransport(opts...)
 	if timeout < 0 {
 		// Streaming: no total budget, but every phase still bounded.
-		client := &http.Client{
-			Transport: transport,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return GuardLocation(req.Context(), req.URL)
-			},
-		}
-		return client
+		return &http.Client{Transport: transport, CheckRedirect: followGuard}
 	}
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
-	return &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return GuardLocation(req.Context(), req.URL)
-		},
-	}
+	return &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: followGuard}
 }
 
 // NewStreamingClient builds an http.Client for long-lived streaming

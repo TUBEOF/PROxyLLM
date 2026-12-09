@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/tubeof/proxyllm/internal/httpguard"
 	"github.com/tubeof/proxyllm/internal/provider"
@@ -37,7 +38,7 @@ type Provider struct {
 func New(id, baseURL, apiKey string, caps provider.Capabilities, opts ...httpguard.ClientOption) *Provider {
 	return &Provider{
 		client: httpx.Client{
-			BaseURL:    baseURL,
+			BaseURL:    strings.TrimSuffix(baseURL, "/"), // a stored "…/v1/" must not yield //chat/completions
 			ChatPath:   "/chat/completions",
 			APIKey:     apiKey,
 			ErrorShape: httpx.ErrorOpenAI,

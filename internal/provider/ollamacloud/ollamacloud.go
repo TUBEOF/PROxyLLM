@@ -62,9 +62,9 @@ func NewWithLogger(id, baseURL, apiKey string, caps provider.Capabilities, logge
 	}
 	return &Provider{
 		client: httpx.Client{
-			BaseURL:    baseURL,
-			ChatPath:   "/v1/chat/completions", // OpenAI-compat endpoint
-			APIKey:     apiKey,                 // Bearer $OLLAMA_API_KEY
+			BaseURL:    strings.TrimSuffix(baseURL, "/"), // a stored "…/" must not yield //v1/chat/completions
+			ChatPath:   "/v1/chat/completions",           // OpenAI-compat endpoint
+			APIKey:     apiKey,                           // Bearer $OLLAMA_API_KEY
 			ErrorShape: httpx.ErrorOpenAI,
 			// Streaming transport: no total-body budget (long generations
 			// must not be cut off), but redirects re-validated against the

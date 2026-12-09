@@ -33,7 +33,7 @@ func TestExecutor_OnCapabilityGap(t *testing.T) {
 		Registry:        regOf(main),
 		Health:          routing.NewHealthTracker(),
 		RetrySleeper:    func(time.Duration) {},
-		OnCapabilityGap: func(entry routing.ChainEntry) { got = append(got, entry) },
+		OnCapabilityGap: func(entry routing.ChainEntry, _ int) { got = append(got, entry) },
 	})
 
 	_, _, err := e.Execute(context.Background(),
@@ -58,7 +58,7 @@ func TestExecutor_OnCapabilityGap_NotOnOtherFailures(t *testing.T) {
 		Registry:        regOf(main),
 		Health:          routing.NewHealthTracker(),
 		RetrySleeper:    func(time.Duration) {},
-		OnCapabilityGap: func(routing.ChainEntry) { fired = true },
+		OnCapabilityGap: func(_ routing.ChainEntry, _ int) { fired = true },
 	})
 
 	_, _, err := e.Execute(context.Background(),

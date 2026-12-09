@@ -93,6 +93,12 @@ func (h *HealthTracker) clock() time.Time {
 // caller's or our own fault, and a cancellation means nobody is waiting for the
 // answer any more. Three such requests in a row used to open the breaker for
 // every model on the account, including the text-only ones they never touched.
+// HealthCountsTowardHealth is the exported twin of countsTowardHealth (the
+// classification suite asserts the breaker discipline the executor applies).
+func HealthCountsTowardHealth(c Classification, status int) bool {
+	return countsTowardHealth(c, status)
+}
+
 func countsTowardHealth(c Classification, status int) bool {
 	switch c.Class {
 	case ClassCapabilityGap, ClassContextWindow, ClassContentFilter,
