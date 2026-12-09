@@ -514,10 +514,33 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Canonical provider types + URL/issuer validation incl. the
-	// private-address SSRF guard.
-	if _, err := ParseProviderConfig(req.Type, req.Config); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	// private-address SSRF guard — against the MERGED config (type
+	// settings overlaid by the account's own), the same shape
+	// construction builds from. An edit whose config blob is empty (the
+	// console edit form's body) keeps the STORED own config: name,
+	// credential and cookie are its only fields.
+	own := req.Config
+	if len(own) == 0 || string(own) == "{}" {
+		if existing, err := a.store.GetProvider(r.Context(), id); err == nil {
+			own = existing.Config
+		}
+		if len(own) == 0 {
+			own = json.RawMessage("{}")
+		}
+	}
+	if settings, err := a.store.GetProviderTypeSettings(r.Context()); err != nil {
+		writeStoreError(w, err)
 		return
+	} else {
+		merged, merr := MergeProviderConfig(settings[req.Type], own)
+		if merr != nil {
+			writeError(w, http.StatusBadRequest, merr.Error())
+			return
+		}
+		if _, err := ParseProviderConfig(req.Type, merged); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	// A usage cookie on a type that never reads it would be a credential
 	// stored for nothing: only the ollama.com account types carry one.
@@ -542,7 +565,7 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 		ID:     id,
 		Type:   req.Type,
 		Name:   req.Name,
-		Config: req.Config,
+		Config: own,
 	}); err != nil {
 		writeStoreError(w, err)
 		return
@@ -765,6 +788,12 @@ func (a *AdminAPI) oauthComplete(w http.ResponseWriter, r *http.Request) {
 	a.oauthMu.Lock()
 	delete(a.pasteFlows, id)
 	a.oauthMu.Unlock()
+	// The token triple now exists; rebuild the live provider set so the new
+	// account's cached HasCredential flips true and it joins type expansion
+	// (the same contract the codex poll path keeps one screen below).
+	if a.reloadProviders != nil {
+		a.reloadProviders()
+	}
 	writeJSON(w, http.StatusOK, oauthPollDTO{Status: "approved", AccountID: res.AccountID})
 }
 
@@ -1069,6 +1098,14 @@ func (a *AdminAPI) postProviderTypeAccount(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// A usage cookie on a type that never reads it would be a credential
+	// stored for nothing — refuse BEFORE the account or its key is written
+	// (a 400 that leaves the account behind would be a partial write).
+	if req.UsageCookie != "" && !allowsUsageCookie(typ) {
+		writeError(w, http.StatusBadRequest, usageCookieRefusal)
+		return
+	}
+
 	id := newAccountID()
 	// ADR-009 decision 1: the effective config is type settings overlaid by
 	// the account's own fields (account wins). The account row stores only
@@ -1263,12 +1300,20 @@ func (a *AdminAPI) validateChain(ctx context.Context, chain []string) error {
 		return err
 	}
 	known := make(map[string]bool, len(providers))
+	kinds := make(map[string]string, len(providers))
 	for _, p := range providers {
 		known[p.ID] = true
+		kinds[p.ID] = p.Type
 	}
 	for _, entry := range chain {
 		providerID, _, _ := strings.Cut(entry, "/")
 		if known[providerID] {
+			// The same reflex the type-name branch below takes: an emulator
+			// backend named by its ACCOUNT ID can never serve a chat chain
+			// entry either.
+			if desc, ok := providerTypeByID(kinds[providerID]); ok && desc.Kind == KindWebTool {
+				return fmt.Errorf("chain entry %q is a web-tool account, not routable as an LLM chain entry", entry)
+			}
 			continue
 		}
 		if desc, ok := providerTypeByID(entry); ok {
@@ -1895,6 +1940,28 @@ func (a *AdminAPI) listSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"entries": out})
 }
 
+// typedSettingKey reports whether a settings key belongs to a state shape
+// with its own write route (see putSetting): each entry here has either a
+// dedicated admin endpoint or a console surface that validates it.
+func typedSettingKey(key string) bool {
+	reserved := []string{
+		"provider_type_settings", "routing_strategy", "onboarding_state",
+		"vision_fallback", "web_search_fallback", "web_fetch_fallback",
+		"model_sync_enabled", "model_sync_interval_hours", "model_sync_state",
+		"request_logging_enabled",
+	}
+	for _, k := range reserved {
+		if key == k {
+			return true
+		}
+	}
+	return strings.HasPrefix(key, "account_usage:") || strings.HasPrefix(key, "risk_ack:")
+}
+
+// maxRetentionDays caps the retention settings: 10 years is generous, and
+// anything past ~106751 days overflows time.Duration outright.
+const maxRetentionDays = 3650
+
 func (a *AdminAPI) putSetting(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Key   string `json:"key"`
@@ -1907,6 +1974,26 @@ func (a *AdminAPI) putSetting(w http.ResponseWriter, r *http.Request) {
 	if req.Key == "" {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
+	}
+	// The typed KV state has its own write paths (with their own
+	// validation and reload hooks): provider/type settings, routing and
+	// fallbacks, model sync, onboarding, the retention and capture
+	// switches, per-account usage reads, risk acknowledgements. A
+	// handwriting PUT must not smuggle blob into a shape the console
+	// validates elsewhere.
+	if typedSettingKey(req.Key) {
+		writeError(w, http.StatusBadRequest, "key "+req.Key+" is managed by its own admin API endpoint, not the settings KV")
+		return
+	}
+	// Retention windows are operator-settable integers — but a huge day
+	// count overflows the sweep's time.Duration and would delete every
+	// row. Bounded here, and clamped at the sweep regardless.
+	if req.Key == "request_log_retention_days" || req.Key == "request_payload_retention_days" {
+		n, err := strconv.Atoi(strings.TrimSpace(req.Value))
+		if err != nil || n < 1 || n > maxRetentionDays {
+			writeError(w, http.StatusBadRequest, "value must be an integer between 1 and 3650 (days)")
+			return
+		}
 	}
 	if err := a.store.SetConfigValue(r.Context(), req.Key, req.Value); err != nil {
 		writeStoreError(w, err)

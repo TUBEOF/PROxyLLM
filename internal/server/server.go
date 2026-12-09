@@ -35,6 +35,12 @@ type Server struct {
 	// nil when the sync never started — e.g. no master key, or tests opting
 	// out).
 	syncCancel context.CancelFunc
+
+	// envEmulator is the ENV-wired web-tool emulator (the legacy
+	// PROXYLLM_FIRECRAWL_API_KEY path). Every provider reload rebuilds the
+	// emulator pool — dropping it there would turn web_search/web_fetch
+	// "unavailable" until restart, so the reloads pass this instance back.
+	envEmulator routing.Emulator
 }
 
 // serverOptions collects the New options.
@@ -112,10 +118,11 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 		logger = slog.Default()
 	}
 	s := &Server{
-		cfg:    cfg,
-		store:  store,
-		logger: logger,
-		mux:    http.NewServeMux(),
+		envEmulator: o.emulator,
+		cfg:         cfg,
+		store:       store,
+		logger:      logger,
+		mux:         http.NewServeMux(),
 	}
 
 	// Provider registry: static providers join once; stored provider rows
@@ -315,7 +322,7 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 				if entries, rerr := resolveCapabilityFallbacks(context.Background(), store, logger); rerr == nil {
 					exec.SetCapabilityFallbacks(entries)
 				}
-				exec.SetEmulator(buildEmulatorPool(context.Background(), emus, nil, store, logger))
+				exec.SetEmulator(buildEmulatorPool(context.Background(), emus, s.envEmulator, store, logger))
 			},
 			ReloadSettings: func() {
 				// Settings KV writes reach the live runtime without restart:
@@ -354,7 +361,7 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 				if err != nil {
 					return
 				}
-				exec.SetEmulator(buildEmulatorPool(context.Background(), emus, nil, store, logger))
+				exec.SetEmulator(buildEmulatorPool(context.Background(), emus, s.envEmulator, store, logger))
 			},
 			SyncNow: func(ctx context.Context) (storage.ModelSyncState, error) {
 				return modelsync.New(store, reg, logger).Run(ctx)

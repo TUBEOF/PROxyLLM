@@ -463,8 +463,14 @@ func (s *Server) prodUsageProber() func(ctx context.Context, accountID string, s
 			var cfg struct {
 				BaseURL string `json:"base_url"`
 			}
-			if len(acct.Config) > 0 {
-				_ = json.Unmarshal(acct.Config, &cfg)
+			// The account's own config WINS over the type settings — the
+			// same merge construction does (MergeProviderConfig), or a
+			// self-hosted root set in the type settings sends the key to
+			// the hosted default instead.
+			if typeSettings, terr := store.GetProviderTypeSettings(ctx); terr == nil {
+				if merged, merr := webui.MergeProviderConfig(typeSettings[acct.Type], acct.Config); merr == nil {
+					_ = json.Unmarshal(merged, &cfg)
+				}
 			}
 			blob, err = fetchFirecrawlUsage(ctx, cfg.BaseURL, string(tok.Secret), client)
 			if err != nil {
