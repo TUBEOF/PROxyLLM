@@ -612,10 +612,14 @@ export default function Routing() {
           footer={
             <>
               {!creating && editing !== null && (
+                // Same destructive-action gate as the table row: the drawer
+                // Delete asks before it deletes, and closes the drawer with
+                // the edit still open instead of leaving it pointing at a
+                // deleted rule.
                 <button
                   type="button"
                   className="btn btn-danger"
-                  onClick={() => void remove(editing)}
+                  onClick={() => setConfirmDelete(editing)}
                   disabled={drawerPending}
                 >
                   Delete
@@ -725,6 +729,7 @@ export default function Routing() {
           onConfirm={() => {
             const rule = confirmDelete;
             setConfirmDelete(null);
+            closeDrawer();
             void remove(rule);
           }}
         />

@@ -35,7 +35,7 @@ lint-tool:
 	@echo "golangci-lint $(GOLANGCI_VERSION) installed in $(shell go env GOPATH)/bin"
 
 lint:
-	golangci-lint run
+	golangci-lint run $(GO_PKGS)
 
 fmt:
 	go fmt $(GO_PKGS)

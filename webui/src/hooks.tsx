@@ -197,6 +197,12 @@ export function useLiveData<T>(fetcher: Refetch<T>, intervalMs: number, deps: un
   const sessionLostRef = useRef(onSessionLost);
   sessionLostRef.current = onSessionLost;
 
+  // Sequence guard: two writers race — the manual load (tick/deps) and the
+  // poll loop (plus the visibility refetch). Without ordering, whichever
+  // response RESOLVES later wins; an older one landing after a newer one
+  // would show it with a fresh updatedAt. Each request takes a monotonic
+  // sequence number and only the CURRENT one applies.
+  const seqRef = useRef(0);
   const apply = useCallback((result: T) => {
     setData(result);
     setLoading(false);
@@ -213,9 +219,10 @@ export function useLiveData<T>(fetcher: Refetch<T>, intervalMs: number, deps: un
     if (!quietReload.current) setLoading(true);
     quietReload.current = false;
     setError(null);
+    const seq = ++seqRef.current;
     fetcherRef.current(controller.signal)
       .then((result) => {
-        if (!cancelled) apply(result);
+        if (!cancelled && seq === seqRef.current) apply(result);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -244,9 +251,10 @@ export function useLiveData<T>(fetcher: Refetch<T>, intervalMs: number, deps: un
     const poll = () => {
       if (stopped || document.hidden) return;
       inFlight = new AbortController();
+      const seq = ++seqRef.current;
       fetcherRef.current(inFlight.signal)
         .then((result) => {
-          if (!stopped) apply(result);
+          if (!stopped && seq === seqRef.current) apply(result);
         })
         .catch((err: unknown) => {
           if (stopped) return;

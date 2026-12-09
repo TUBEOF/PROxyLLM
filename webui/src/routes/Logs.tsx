@@ -72,11 +72,14 @@ export default function Logs() {
   // it (paging is authoritative there).
   const [merged, setMerged] = useState<RequestLog[] | null>(null);
 
-  // Any authoritative page load resets the merge (useLiveData's data is
-  // the fetched truth; a non-null merged would shadow a fresh poll).
+  // Any authoritative PAGE (offset/pageSize) change resets the merge —
+  // the fetched page is the paging truth. A same-page poll must NOT clear
+  // the SSE overlay: the overlay rows were fetched truth that simply has
+  // not reached the page endpoint yet (the async log writer trails the
+  // stream), and clearing them per poll makes rows flicker.
   useEffect(() => {
     setMerged(null);
-  }, [data]);
+  }, [offset, pageSize]);
 
   const onRunning = useCallback((rows: RunningRequest[]) => setRunning(rows), []);
   const onLog = useCallback((row: RequestLog) => {

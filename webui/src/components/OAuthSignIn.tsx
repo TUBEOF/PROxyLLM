@@ -76,24 +76,36 @@ export default function OAuthSignIn({
   // interval has a server-provided floor; a tiny padding keeps the call on
   // the safe side of the throttle window. Errors are terminal server-side
   // (the flow drops out of the registry) — surfaced, never looped on.
+  // providerId/intervalSec/onApproved ride REFS: pollOnce stays stable, so
+  // the timer-owning effect does not rearm on every parent render — the
+  // dual ownership previously both cancelled and re-created the pending
+  // tick, and a late in-flight response could rearm a timer that no
+  // cleanup would ever clear.
+  const providerRef = useRef(providerId);
+  providerRef.current = providerId;
+  const onApprovedRef = useRef(onApproved);
+  onApprovedRef.current = onApproved;
+  const intervalRef = useRef(intervalSec);
+  intervalRef.current = intervalSec;
+
   const pollOnce = useCallback(async () => {
     try {
       const result = await apiCall<OAuthPollResult>(
         'POST',
-        `/api/admin/providers/${encodeURIComponent(providerId)}/oauth/poll`,
+        `/api/admin/providers/${encodeURIComponent(providerRef.current)}/oauth/poll`,
       );
       if (result.status === 'approved') {
         setPolling(false);
         setApprovedAccount(result.account_id ?? '');
-        onApproved();
+        onApprovedRef.current();
         return;
       }
-      const wait = intervalSec !== null ? intervalSec * 1000 + 250 : 5250;
+      const wait = intervalRef.current !== null ? intervalRef.current * 1000 + 250 : 5250;
       timerRef.current = setTimeout(() => void pollOnce(), wait);
     } catch (err) {
       setPollError(err instanceof Error ? err.message : 'Poll failed');
     }
-  }, [providerId, intervalSec, onApproved]);
+  }, []);
 
   useEffect(() => {
     if (!polling || intervalSec === null) return;

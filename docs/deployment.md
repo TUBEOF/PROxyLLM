@@ -110,11 +110,20 @@ in front of it (nginx, Caddy, Traefik) and set HSTS at the terminator. The
 console's own security headers — CSP, `nosniff`, `Referrer-Policy` — are set
 by the server on every response ([Security](security.md#network-and-http-hardening)).
 
-The login cookie is marked `Secure` and prefixed `__Host-` only when the
-connection to the proxy itself arrives over TLS, which a terminator in front
-does not give it: behind one, the session cookie is a plain host cookie.
-The terminator is therefore the only thing standing between that cookie and
-the network, and must not be reachable over plain HTTP itself.
+The login cookie is marked `Secure` and prefixed `__Host-` when the request
+arrives over TLS — directly, or through a REVERSE PROXY the trust list
+covers (`PROXYLLM_SERVER_TRUSTED_PROXIES`): the terminator's
+`X-Forwarded-Proto: https` then marks the cookie too. Without a trusted
+proxy configured, a terminated connection still issues a plain host cookie,
+and the terminator is the only thing standing between that cookie and the
+network — it must not be reachable over plain HTTP itself.
+
+The shipped `docker/compose.yaml` runs the container as root (commented:
+the host UID cannot be matched on every host, and Docker Desktop file
+sharing gives the UID no meaning). To run it unprivileged instead: set
+`user: "65532:65532"` and `chown -R 65532:65532` the volume directory. The
+image itself declares a non-root default user when run WITHOUT the
+override.
 
 ## Reverse proxy
 

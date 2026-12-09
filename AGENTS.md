@@ -4,9 +4,10 @@ PROxyLLM is a single-binary, multi-protocol LLM proxy in Go, in **early,
 pre-production development**. It is not a Claude-Code-only adapter: one
 process serves OpenAI-compatible (`/v1/chat/completions`, `/v1/responses`,
 `/v1/models`), Anthropic-compatible (`/v1/messages`,
-`/v1/messages/count_tokens`), native Ollama (`/api/chat`, `/api/tags`) and
-decision surfaces (`/v1/systemone`, `/v1/decisions`), with a canonical IR
-between the protocol families. Any supported client protocol can reach any
+`/v1/messages/count_tokens`) and native Ollama (`/api/chat`, `/api/tags`),
+with a canonical IR between the protocol families (ADR-021 removed the
+decision surfaces and the Gemini type; see docs/release-migration.md).
+Any supported client protocol can reach any
 supported upstream protocol; Claude Code is one supported client, not the
 product's scope.
 
@@ -63,7 +64,7 @@ default CI. The real-CLI matrix runs as the `cli-plain` job in
   protocol is a codec pair plus one streaming state machine per direction
   against this hub; there are no pairwise converters, so adding a protocol
   means one codec pair.
-- `internal/translate/{anthropic,openai,ollama,systemone}` — those codecs.
+- `internal/translate/{anthropic,openai,ollama}` — those codecs.
   `sse` is the shared event-stream reader and writer.
 - `internal/routing` — resolves each request through an ordered rule chain and
   records every transition in `route_trace`, which the console renders and

@@ -30,6 +30,17 @@ export default function Providers() {
     return byType;
   }, [providersData]);
 
+  // Stored accounts whose type the catalog no longer lists (a pre-v2 row):
+  // the migration guide says "delete the row in the console" — so the
+  // console must offer a delete path, not hide the data (honest-UI rule).
+  const removed = useMemo(
+    () =>
+      (providersData?.providers ?? []).filter(
+        (p) => !catalog?.types.some((t) => t.type === p.type),
+      ),
+    [providersData, catalog],
+  );
+
   const head = (
     <PageHead
       title="Providers"
@@ -105,6 +116,52 @@ export default function Providers() {
             );
           })}
         </div>
+        {removed.length > 0 && (
+          <div style={{ marginTop: 16 }}>
+            <h3 className="title" style={{ marginBottom: 8 }}>
+              Removed provider types
+            </h3>
+            <p className="hint" style={{ marginTop: 0 }}>
+              These accounts use a provider type this version no longer
+              supports. Delete them here — their model rows go with them.
+            </p>
+            <div className="table-wrap">
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Name</th>
+                      <th>ID</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {removed.map((p) => (
+                      <tr key={p.id}>
+                        <td>{p.type}</td>
+                        <td className="primary">{p.name}</td>
+                        <td className="mono">{p.id}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => {
+                              void apiCall('DELETE', `/api/admin/providers/${encodeURIComponent(p.id)}`).catch(() => undefined);
+                            }}
+                            aria-label={`Delete removed-type account ${p.name}`}
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </>
   );

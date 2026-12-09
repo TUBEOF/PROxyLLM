@@ -40,6 +40,13 @@ func LoadMasterKey(envValue string, envSet bool, path string) ([]byte, bool, err
 		if info.IsDir() {
 			return nil, false, fmt.Errorf("storage: master key path %s is a directory", path)
 		}
+		// Group/other bits on an EXISTING file (restored from a backup, a
+		// hand-placed key) make the credential that seals every stored
+		// secret readable on the host. Refuse rather than silently accept:
+		// the 0600 write below only guards the first-start case.
+		if info.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("storage: master key file %s has loose permissions %04o — chmod 600 it first", path, info.Mode().Perm())
+		}
 		// path is operator configuration (ENV or defaults), never
 		// request-derived — no inclusion taint in practice.
 		raw, err := os.ReadFile(path) //nolint:gosec // operator-configured path

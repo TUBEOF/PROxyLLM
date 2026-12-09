@@ -8,7 +8,7 @@ description: Use when changing anything wire-shaped in PROxyLLM — mapping fiel
 Hub-and-spoke: every protocol is exactly one codec pair against the canonical
 IR in `internal/translate/ir` — never a pairwise converter. Adding a protocol
 means one codec pair plus one streaming state machine per direction;
-`internal/translate/{anthropic,openai,ollama,systemone}` are the existing
+`internal/translate/{anthropic,openai,ollama}` are the existing
 examples, `internal/translate/sse` is the shared event-stream reader/writer.
 
 ## The workflow for any wire change

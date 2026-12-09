@@ -252,12 +252,6 @@
         "content": {
           "application/json": { "schema": { "$ref": "#/components/schemas/AnthropicErrorBody" } }
         }
-      },
-      "SystemOneError": {
-        "description": "Error in the System One envelope.",
-        "content": {
-          "application/json": { "schema": { "$ref": "#/components/schemas/SystemOneErrorBody" } }
-        }
       }
     },
     "schemas": {

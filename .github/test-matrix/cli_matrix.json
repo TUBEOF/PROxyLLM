@@ -20,7 +20,6 @@
     "cancel_resume",
     "previous_response_id",
     "vision",
-    "decisions",
     "answer_headless",
     "recall_headless",
     "thinking_headless",
@@ -130,12 +129,6 @@
       "note": "no verified plain-start image attach; M1 blind-chain cell covers the proxy path"
     },
     {
-      "client": "codex",
-      "scenario": "decisions",
-      "status": "skipped",
-      "note": "no CLI surface; M1 covers System One and OpenAI Decisions"
-    },
-    {
       "client": "claude-code",
       "scenario": "answer",
       "status": "green"
@@ -210,12 +203,6 @@
       "note": "no verified plain-start image attach; M1 blind-chain cell covers the proxy path"
     },
     {
-      "client": "claude-code",
-      "scenario": "decisions",
-      "status": "skipped",
-      "note": "no CLI surface; M1 covers System One and OpenAI Decisions"
-    },
-    {
       "client": "opencode",
       "scenario": "answer",
       "status": "green"
@@ -288,12 +275,6 @@
       "scenario": "vision",
       "status": "skipped",
       "note": "no verified plain-start image attach; M1 blind-chain cell covers the proxy path"
-    },
-    {
-      "client": "opencode",
-      "scenario": "decisions",
-      "status": "skipped",
-      "note": "no CLI surface; M1 covers System One and OpenAI Decisions"
     },
     {
       "client": "codex",
