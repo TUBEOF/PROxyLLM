@@ -17,7 +17,7 @@ func TestLoadMasterKey_RefusesWorldReadableKeyfile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(key), 0o644); err != nil { //nolint:gosec // the LOOSE perms are the fixture
 		t.Fatal(err)
 	}
-	_, err := LoadMasterKey("", false, path)
+	_, _, err := LoadMasterKey("", false, path)
 	if err == nil {
 		t.Fatal("a 0644 keyfile was accepted")
 	}
@@ -28,7 +28,7 @@ func TestLoadMasterKey_RefusesWorldReadableKeyfile(t *testing.T) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadMasterKey("", false, path); err != nil {
+	if _, _, err := LoadMasterKey("", false, path); err != nil {
 		t.Fatalf("0644 -> 0600 still refused: %v", err)
 	}
 }
