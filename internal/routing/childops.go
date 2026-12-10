@@ -58,6 +58,11 @@ const (
 type ChildOp struct {
 	Kind OpKind
 
+	// AtMS is the event's offset in milliseconds from the trace's start —
+	// what the consumer derives the row's own timestamp from (0 = the event
+	// carried no offset: fall back to the row's write time).
+	AtMS int64
+
 	// ProviderID/Model name the entry this op concerns, when the event
 	// names one (a retry names its provider; a capability-fallback
 	// consultation names none).
@@ -119,6 +124,7 @@ func ChildOps(events []Event) []ChildOp {
 		case EventFailover:
 			ops = append(ops, ChildOp{
 				Kind: OpFailover,
+				AtMS: ev.AtMS,
 				From: ev.From, To: ev.To, Detail: ev.Reason,
 				// The model the failover's target actually attempted.
 				ProviderID: ev.To,
@@ -129,6 +135,7 @@ func ChildOps(events []Event) []ChildOp {
 				continue
 			}
 			ops = append(ops, ChildOp{
+				AtMS: ev.AtMS,
 				Kind: OpCapabilityFallback,
 				// The event's Reason is the same boilerplate for every
 				// consultation; the capability family is the specific fact.
@@ -144,6 +151,7 @@ func ChildOps(events []Event) []ChildOp {
 				continue
 			}
 			ops = append(ops, ChildOp{
+				AtMS:   ev.AtMS,
 				Kind:   OpImageCaption,
 				Detail: ev.Reason,
 				// The vision model that produced the description — the
@@ -155,6 +163,7 @@ func ChildOps(events []Event) []ChildOp {
 			})
 		case EventAnalyzeImage:
 			ops = append(ops, ChildOp{
+				AtMS: ev.AtMS,
 				Kind: OpAnalyzeImage,
 				To:   analyzeImageToolName,
 				// The vision model that answered — the routed model's own
@@ -174,6 +183,7 @@ func ChildOps(events []Event) []ChildOp {
 				kind = OpEmulationStatus
 			}
 			ops = append(ops, ChildOp{
+				AtMS: ev.AtMS,
 				Kind: kind,
 				To:   ev.To, Detail: ev.Reason,
 				// The emulating account that answered, so the row names the web

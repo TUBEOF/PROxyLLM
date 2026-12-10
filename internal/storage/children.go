@@ -141,3 +141,47 @@ func (s *Store) ListChildLogsForParents(ctx context.Context, parentIDs []int64) 
 	}
 	return out, rows.Err()
 }
+
+// WebToolCount is one account's emulated web-tool call tally: OK counts the
+// calls whose row detail reports an answer, Failed the ones whose detail
+// begins with the failed-call contract ("error …").
+type WebToolCount struct {
+	OK     int64
+	Failed int64
+}
+
+// WebToolCallCounts aggregates the emulated web-tool rows per account
+// (the Quota card's calls line). Rows are grouped by their stored account;
+// a row the write path could not attribute keeps the empty account and is
+// returned under "" — the caller decides how a headless row renders, the
+// data layer never drops it.
+func (s *Store) WebToolCallCounts(ctx context.Context) (map[string]WebToolCount, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT COALESCE(provider_id, ''),
+		        CASE WHEN detail LIKE 'error%' THEN 1 ELSE 0 END AS failed,
+		        COUNT(*)
+		 FROM request_child_logs
+		 WHERE kind = 'emulated_tool' AND to_ref IN ('web_search', 'web_fetch')
+		 GROUP BY provider_id, failed`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]WebToolCount{}
+	for rows.Next() {
+		var account string
+		var failed int64
+		var n int64
+		if err := rows.Scan(&account, &failed, &n); err != nil {
+			return nil, err
+		}
+		c := out[account] //nolint:gocritic // zero value is the right accumulator
+		if failed == 1 {
+			c.Failed += n
+		} else {
+			c.OK += n
+		}
+		out[account] = c
+	}
+	return out, rows.Err()
+}

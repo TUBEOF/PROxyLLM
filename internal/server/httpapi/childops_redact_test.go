@@ -17,7 +17,7 @@ func TestChildOpsFromTrace_RedactsEmulationDetail(t *testing.T) {
 		{"type":"emulated_tool","to":"web_fetch","reason":"fetched https://example.com/a?token=xxxxxxxxxxxxxxxx"},
 		{"type":"failover","from":"a","to":"b","reason":"chain failover after rate_limit"}]}`)
 
-	ops := ChildOpsFromTrace(trace)
+	ops := ChildOpsFromTrace(trace, 1700000000, 0)
 	if len(ops) != 3 {
 		t.Fatalf("ops = %d, want 3: %+v", len(ops), ops)
 	}

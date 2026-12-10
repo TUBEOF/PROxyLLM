@@ -404,13 +404,15 @@ type chainTrace struct {
 	Events  []json.RawMessage `json:"events"`
 }
 
-// routeTraceVersion is the current route_trace schema version (v9 adds the
+// routeTraceVersion is the current route_trace schema version (v10 adds
+// per-event at_ms offsets — what a sub-operation row derives its own
+// timestamp from; previously v9 adds the
 // analyze_image tool event — the vision tool's calls, spend and answering
 // model, ADR-018; previously 8 / per-operation facts that the sub-operation
 // rows of the log render, 7 / emulated_tool_attempt, 6 / context_override,
 // 5 / implicit model routes ADR-011). The WebUI renders route_trace as raw
 // JSON, so bumps are additive.
-const routeTraceVersion = 9
+const routeTraceVersion = 10
 
 // traceField is a request's marshalled route_trace plus the in-memory
 // sub-operation payloads that must never enter it (Logs page).
@@ -589,7 +591,7 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 	// received, so the row opens a detail view instead of a character count.
 	// The insert returns the ids it allocated, which is what a payload is keyed
 	// by — hence the write happening here rather than in the payload path.
-	if ops := ChildOpsFromTrace(trace); len(ops) > 0 {
+	if ops := ChildOpsFromTrace(trace, row.Timestamp, row.LatencyMS); len(ops) > 0 {
 		// Body capture gates the caption row's excerpt as well as its payload:
 		// the excerpt IS caption text, and the row's detail is persisted by the
 		// insert below, before the payload write's own gate can apply.
@@ -659,7 +661,13 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 // unparseable, or in a shape without the op-carrying events yields no ops —
 // the same forgiving posture the WebUI's raw-JSON fallback takes, so an old
 // or unexpected row can never break the log write.
-func ChildOpsFromTrace(trace json.RawMessage) []storage.ChildLog {
+//
+// rowTS is the parent row's write time (unix seconds), latencyMS the parent
+// request's own duration: a sub-operation row carries the time its event
+// actually happened — write time minus the request plus the event's at_ms
+// offset — so the child row sits where the work happened, not when the log
+// was written. Events without an offset (v9 rows) keep the write time.
+func ChildOpsFromTrace(trace json.RawMessage, rowTS int64, latencyMS int64) []storage.ChildLog {
 	if len(trace) == 0 {
 		return nil
 	}
@@ -687,8 +695,16 @@ func ChildOpsFromTrace(trace json.RawMessage) []storage.ChildLog {
 				usage = raw
 			}
 		}
+		// The child's own moment: request start (write time minus the
+		// request's duration) plus the event's offset. An absent offset
+		// (v9 rows, or an event stamped exactly at the trace's start —
+		// which is never one of these sub-operations) keeps the write time.
+		childTS := rowTS
+		if op.AtMS > 0 {
+			childTS = rowTS - latencyMS/1000 + op.AtMS/1000
+		}
 		out = append(out, storage.ChildLog{
-			TS:         time.Now().Unix(),
+			TS:         childTS,
 			Kind:       string(op.Kind),
 			ProviderID: op.ProviderID,
 			Model:      op.Model,
