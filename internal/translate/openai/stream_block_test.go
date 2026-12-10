@@ -7,7 +7,7 @@ import (
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
 
-// The five measured upstream shapes (plan measurement cases 1–4; the Ollama
+// Five upstream shapes around the buffered reasoning trace (the Ollama
 // and Anthropic-format shapes live in their packages) — the client-visible
 // block stream must carry upstream order and no empty content blocks.
 // Cases derived from the streaming reference (reasoning fragments may arrive

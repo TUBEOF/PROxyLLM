@@ -14,7 +14,7 @@ import (
 
 // The client-visible block shapes, end to end: upstream wire decoded to IR,
 // then encoded onto the Anthropic client wire. Two measured upstream shapes
-// (2026-12-10 plan measurement cases 8 and 10) must never reach the client
+// seen twice on real upstreams) must never reach the client
 // fragmented or with empty content blocks:
 //   - Ollama: thinking, a whitespace-only text chunk, thinking again
 //   - Anthropic format: thinking, an EMPTY text block, thinking again

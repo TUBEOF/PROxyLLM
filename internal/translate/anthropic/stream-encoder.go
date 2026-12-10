@@ -39,8 +39,8 @@ import (
 // Each Write flushes when the sink implements http.Flusher, so bytes reach
 // the client as they arrive.
 //
-// The encoder also repairs the two block shapes the reference and this repo's
-// measurement (2026-12-10) reject but several upstreams emit:
+// The encoder also repairs the two block shapes the reference never
+// produces but several upstreams emit:
 //   - a TEXT block is announced only once real (non-whitespace) text has
 //     arrived for it — a block the upstream never fills is dropped, and a
 //     whitespace-only separator between blocks vanishes (its fragments ride

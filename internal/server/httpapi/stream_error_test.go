@@ -15,8 +15,8 @@ import (
 // the row must not read as an ordinary dispatch failure).
 func TestStreamError_RowRecordsClassAndPosition(t *testing.T) {
 	e := newClaudeEnv(t)
-	// Thinking block first, then a provider error frame mid-stream (plan
-	// measurement case 16: "denkt, keine Ausgabe, Fehler").
+	// Thinking block first, then a provider error frame mid-stream — a
+	// trace that ends with an error instead of an answer.
 	frames := "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"I will check the tool list.\"}}]}\n\n" +
 		"data: {\"error\":{\"message\":\"This model does not support tool use\",\"type\":\"invalid_request_error\",\"code\":\"tool_not_supported\"}}\n\n"
 	e.mock.Enqueue(mockprovider.NewScript().SSEFrames(frames))

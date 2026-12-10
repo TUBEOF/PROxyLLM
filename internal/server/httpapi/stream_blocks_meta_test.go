@@ -53,7 +53,7 @@ func TestStreamBlocks_FeatureRecordRow(t *testing.T) {
 	}
 }
 
-// Plan measurement case 3 (thinking, end-of-answer, thinking again): the row
+// Thinking, end of answer, thinking again (a mid-answer trace): the row
 // counts TWO thinking traces — the fragments the model wrote around its
 // terminal marker — even where the client surface merges them into one block.
 func TestStreamBlocks_PostFinishTraceCountsTwo(t *testing.T) {
