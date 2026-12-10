@@ -1483,6 +1483,14 @@ def scenario_installer(cli: str, manifest: Path, home: Path, base_url: str, key:
     raw = mock_pinned_dual  # noqa: F841 (documentation anchor)
 
     spec = _headless_manifest(manifest)
+    args = spec["args"]
+    if cli == "opencode":
+        # OpenCode resolves -m strictly against the provider's model catalog
+        # in the config it runs from (observed 1.19.5), and the installer
+        # writes the REAL model ids the proxy serves. Point -m at one of
+        # those instead of the adapter's synthetic id.
+        args = ["proxyllm/" + MODEL if a == "proxyllm/proxy-chat" else a
+                for a in args]
     run_dir = home / "clients" / cli / "installer"
     if run_dir.exists():
         shutil.rmtree(run_dir)
@@ -1524,7 +1532,7 @@ def scenario_installer(cli: str, manifest: Path, home: Path, base_url: str, key:
     run_env["PROXYLLM_API_KEY"] = key  # Codex's env_key is its credential
     run_env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     run_env["DISABLE_AUTOUPDATER"] = "1"
-    out = _headless_run(manifest, run_dir, run_env, run_dir, spec["args"], prompt,
+    out = _headless_run(manifest, run_dir, run_env, run_dir, args, prompt,
                         run_dir / "headless.log")
     if marker not in out:
         raise AssertionError(f"installer: the CLI did not answer via the written "
