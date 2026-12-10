@@ -22,7 +22,17 @@ on:
   # Every pull request: a required check that only sometimes reports cannot be
   # required. The push filter stays, so a docs-only push does not rerun it.
   pull_request:
+  # Weekly with the latest CLI releases: the pinned versions rot silently as
+  # the clients change under them. A failure here is the report.
+  schedule:
+    - cron: '23 4 * * 1' # Mondays 04:23 UTC
   workflow_dispatch:
+    inputs:
+      cli_versions:
+        description: 'Which CLI versions to install'
+        type: choice
+        options: [pinned, latest]
+        default: pinned
 
 permissions:
   contents: read
@@ -99,6 +109,12 @@ jobs:
           - 1080:1080
     env:
       MOCKSERVER_URL: http://127.0.0.1:1080
+      # The scheduled and explicit-latest runs are unpinned so a new CLI
+      # release is exercised before it can surprise a user; everything else
+      # stays on the versions the adapters pin.
+      CODEX_VERSION: ${{ (github.event_name == 'schedule' || github.event.inputs.cli_versions == 'latest') && 'latest' || '0.166.0' }}
+      CLAUDE_CODE_VERSION: ${{ (github.event_name == 'schedule' || github.event.inputs.cli_versions == 'latest') && 'latest' || '2.1.316' }}
+      OPENCODE_VERSION: ${{ (github.event_name == 'schedule' || github.event.inputs.cli_versions == 'latest') && 'latest' || '1.19.5' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -110,7 +126,15 @@ jobs:
           node-version: 24.13.0
       - name: "Install CLIs (plain-start scope: codex, claude-code, opencode)"
         run: |
-          npm install -g @openai/codex@0.166.0 @anthropic-ai/claude-code@2.1.316 opencode-ai@1.19.5
+          npm install -g "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "opencode-ai@${OPENCODE_VERSION}"
+      - name: Record CLI versions
+        run: |
+          {
+            echo "## CLI matrix (${{ github.event_name }})"
+            echo '```'
+            npm ls -g --depth=0 @openai/codex @anthropic-ai/claude-code opencode-ai || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Ensure tmux (the plain-start driver runs CLIs in a pseudo-terminal)
         run: |
           if ! command -v tmux >/dev/null; then
