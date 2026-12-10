@@ -98,6 +98,14 @@ fix lands with its fixture, matrix row, test and this entry's update.
    OpenAI-compatible Ollama Cloud path buffers reasoning into one block.
 9. **`cache_control`** — survives an Anthropic→Anthropic route only; every
    other crossing drops it by construction and records the loss.
+- **Empty text blocks and fragmented thinking (any upstream)** — the
+  Anthropic client surface announces a text block only once real
+  (non-whitespace) text arrived for it and merges thinking blocks separated
+  by nothing but such vanished separators into one block; block indexes
+  renumber to stay sequential. A mid-stream failure after the first byte
+  is recorded on the request row as class `stream_error` at the
+  `mid_stream` position, and the row's `features.blocks` counts what the
+  upstream produced (`thinking:N,text:M`).
 10. **Guarded image URLs in captioning** — a remote image URL the caption
     path refuses to fetch leaves the image unplumbed: the unavailability
     placeholder stands in and the refusal is traced.

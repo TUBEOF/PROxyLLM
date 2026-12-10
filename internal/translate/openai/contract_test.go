@@ -185,17 +185,18 @@ func TestStreamDecode_ParallelToolCalls(t *testing.T) {
 			starts = append(starts, ev)
 		}
 	}
-	if len(starts) != 3 {
-		t.Fatalf("want 3 BlockStarts (text + 2 tool_use), got %d: %+v", len(starts), starts)
+	if len(starts) != 2 {
+		t.Fatalf("want 2 BlockStarts (one tool_use per tool_calls index — no implicit text block), got %d: %+v", len(starts), starts)
 	}
-	// starts[0] is the implicit text block; 1 and 2 are the tool blocks.
+	// No content delta preceded the tool calls, so the text block never
+	// opened: the tool blocks are the first and second block.
 	for i, want := range []struct{ id, name string }{{"call_a", "get_weather"}, {"call_b", "get_time"}} {
-		part, ok := starts[i+1].Part.(ir.ToolCallPart)
+		part, ok := starts[i].Part.(ir.ToolCallPart)
 		if !ok {
-			t.Fatalf("BlockStart %d: want ToolCallPart, got %T", i+1, starts[i+1].Part)
+			t.Fatalf("BlockStart %d: want ToolCallPart, got %T", i, starts[i].Part)
 		}
 		if part.ID != want.id || part.Name != want.name {
-			t.Errorf("BlockStart %d part = %+v, want id=%q name=%q", i+1, part, want.id, want.name)
+			t.Errorf("BlockStart %d part = %+v, want id=%q name=%q", i, part, want.id, want.name)
 		}
 	}
 	// Each tool block must accumulate its own argument fragments as deltas
@@ -205,8 +206,8 @@ func TestStreamDecode_ParallelToolCalls(t *testing.T) {
 		index int
 		args  string
 	}{
-		{1, `{"city":"SF"}`},
-		{2, `{"tz":"PST"}`},
+		{0, `{"city":"SF"}`},
+		{1, `{"tz":"PST"}`},
 	} {
 		found := false
 		for _, ev := range got {
@@ -313,7 +314,9 @@ func TestStreamDecode_ReasoningBufferCapped(t *testing.T) {
 	for i, ev := range got {
 		types[i] = string(ev.Type)
 	}
-	if strings.Join(types, ",") != "start,block_start,block_stop,block_start,delta,block_stop,message_delta,done" {
+	// Reasoning-only stream: the trace flushes at the stream end as the one
+	// content block (no text block — it never opened, no content arrived).
+	if strings.Join(types, ",") != "start,block_start,delta,block_stop,message_delta,done" {
 		t.Errorf("event types = %v", types)
 	}
 	var thinkLen int

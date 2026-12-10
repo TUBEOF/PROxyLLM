@@ -60,21 +60,34 @@ type logMeta struct {
 	// It lives here so writeRequestLog — every terminal path's single
 	// choke point — owns the exactly-once handoff.
 	finish func(row reqlog.LogRow)
+
+	// blocks is the streamed answer's block counter (features.blocks): the
+	// thinking/text counts the relay saw. nil without blocks streamed.
+	blocks *streamBlocks
 }
 
 type logMetaCtxKey struct{}
 
 // marshalFeatures renders the derived capability set as the request_logs
-// features JSON (booleans the WebUI drawer renders as badges).
-func marshalFeatures(c provider.Capabilities) json.RawMessage {
-	raw, err := json.Marshal(map[string]bool{
+// features JSON (booleans the WebUI drawer renders as badges), plus — when
+// the answer streamed content blocks — the blocks counter (thinking/text;
+// features.blocks).
+func marshalFeatures(c provider.Capabilities, blocks *streamBlocks) json.RawMessage {
+	feat := map[string]any{
 		"streaming":  c.Streaming,
 		"tools":      c.Tools,
 		"thinking":   c.Thinking,
 		"web_search": c.WebSearch,
 		"web_fetch":  c.WebFetch,
 		"vision":     c.Vision,
-	})
+	}
+	if blocks != nil && blocks.present() {
+		feat["blocks"] = map[string]int{
+			"thinking": blocks.thinking,
+			"text":     blocks.text,
+		}
+	}
+	raw, err := json.Marshal(feat)
 	if err != nil {
 		return json.RawMessage(`{}`)
 	}

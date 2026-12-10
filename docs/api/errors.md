@@ -113,7 +113,11 @@ A request-level retry happens **only before the first streamed byte**. Once
 bytes are on the wire the client owns the stream: an upstream failure
 terminates it with the surface's error event, and there is no mid-stream
 provider swap. The terminal error and the full trace land in the request
-log beside the row.
+log beside the row — where the failure is recorded as a `failed` event with
+the class `stream_error` and the position `mid_stream`. The provider's
+error message is relayed verbatim; if the proxy ever reformulates it, the
+text carries the `capability_rejected:` prefix so no client can mistake a
+paraphrase for the provider's words.
 
 A stream that delivers nothing at all for five minutes is cut off by the
 transport's idle watchdog (`internal/provider/internal/httpx`); the client
