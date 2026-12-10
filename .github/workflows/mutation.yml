@@ -1,4 +1,4 @@
-# Manual mutation report (plan F10): someone changes routing, translation or
+# Manual mutation report: someone changes routing, translation or
 # another package and wants to know which mutants the tests miss. A report —
 # never a merge gate, and never a number to chase: run it for exactly the
 # package you touched, read file/line, close what matters.
