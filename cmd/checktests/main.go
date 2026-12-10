@@ -44,16 +44,28 @@ import (
 var (
 	goAssertion = regexp.MustCompile(`\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\b`)
 	// A check routed through a helper (assertStatus(t, rr, 200)) states a fact
-	// too; counting only t.* misses every test written that way.
-	goHelperAssertion = regexp.MustCompile(`\b[A-Za-z_]\w*\s*\(\s*t\s*[,)]`)
-	goTestFunc        = regexp.MustCompile(`^func (Test[A-Za-z0-9_]*)\s*\([^)]*\)\s*\{(.*)$`)
-	tsAssertion       = regexp.MustCompile(`\bexpect\s*\(`)
-	goSkip            = regexp.MustCompile(`\bt\.Skip(f|Now)?\s*\(`)
-	tsSkip            = regexp.MustCompile(`\b(test|describe|it)\.(skip|todo)\b|\.(skip|only)\s*\(`)
-	tautology         = regexp.MustCompile(`expect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)|assert\.True\s*\(\s*true\s*\)|if\s+1\s*!=\s*1`)
-	isTestFile        = regexp.MustCompile(`_test\.go$|/[^/]+\.spec\.ts$`)
-	reEncodedProd     = regexp.MustCompile(`(?i)#\s*(re-?implements|mirrors|same as)\b`)
-	reEncodedProd2    = regexp.MustCompile(`(?i)//\s*the (same|identical) (condition|predicate|check)`)
+	// too; counting only t.* misses every test written that way. The helper
+	// list is FIXED, not a shape rule: the shape rule (`anything(t,`) counted
+	// every setup helper — openStore(t), newEnv(t) — as a check, and the
+	// erosion report claimed coverage the tests do not have. Extend the list
+	// only with helpers that themselves assert; a helper whose own name says
+	// so (must*/require*) counts by prefix.
+	goAssertionHelpers = map[string]bool{
+		"assertStatus":      true,
+		"assertJSONField":   true,
+		"assertBlob":        true,
+		"ensureBodyClosed":  true,
+		"AssertEventsEqual": true,
+	}
+	goHelperCall   = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*t\s*[,)]`)
+	goTestFunc     = regexp.MustCompile(`^func (Test[A-Za-z0-9_]*)\s*\([^)]*\)\s*\{(.*)$`)
+	tsAssertion    = regexp.MustCompile(`\bexpect\s*\(`)
+	goSkip         = regexp.MustCompile(`\bt\.Skip(f|Now)?\s*\(`)
+	tsSkip         = regexp.MustCompile(`\b(test|describe|it)\.(skip|todo)\b|\.(skip|only)\s*\(`)
+	tautology      = regexp.MustCompile(`expect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)|assert\.True\s*\(\s*true\s*\)|if\s+1\s*!=\s*1`)
+	isTestFile     = regexp.MustCompile(`_test\.go$|/[^/]+\.spec\.ts$`)
+	reEncodedProd  = regexp.MustCompile(`(?i)#\s*(re-?implements|mirrors|same as)\b`)
+	reEncodedProd2 = regexp.MustCompile(`(?i)//\s*the (same|identical) (condition|predicate|check)`)
 )
 
 type finding struct {
@@ -200,8 +212,8 @@ func compareFile(file, before, after string) (findings, warnings []finding) {
 	// looks like weakening a test.
 	was, now := len(counter.FindAllString(code(before), -1)), len(counter.FindAllString(code(after), -1))
 	if counter == goAssertion {
-		was += len(goHelperAssertion.FindAllString(code(before), -1))
-		now += len(goHelperAssertion.FindAllString(code(after), -1))
+		was += countHelperAssertions(code(before))
+		now += countHelperAssertions(code(after))
 	}
 	if now < was {
 		findings = append(findings, finding{file,
@@ -279,7 +291,8 @@ func isBareReturn(line string) bool {
 	return len(fields) > 0 && fields[0] == "return"
 }
 
-// newSkips looks at the added lines of the whole diff for a skip that did not// exist before — a file-level count can hide one skip replaced by another.
+// newSkips looks at the added lines of the whole diff for a skip that did not
+// exist before — a file-level count can hide one skip replaced by another.
 func newSkips(diffLines []string) []finding {
 	var out []finding
 	file := ""
@@ -356,4 +369,19 @@ func gitShow(rev, path string) ([]byte, error) {
 		return nil, fmt.Errorf("git show %s:%s: %w", rev, path, err)
 	}
 	return out, nil
+}
+
+// countHelperAssertions counts the helper-routed checks in one Go test file's
+// code: helpers on the fixed assertion list, and any helper whose name says
+// what it does (must*/require*). Setup helpers — openStore, newEnv — count
+// for nothing (see the goAssertionHelpers doc).
+func countHelperAssertions(code string) int {
+	n := 0
+	for _, m := range goHelperCall.FindAllStringSubmatch(code, -1) {
+		name := m[1]
+		if goAssertionHelpers[name] || strings.HasPrefix(name, "require") || strings.HasPrefix(name, "must") {
+			n++
+		}
+	}
+	return n
 }

@@ -90,13 +90,24 @@ jobs:
       - name: build fixture server
         run: go build -o webui/e2e/fixturesrv-bin ./webui/e2e/fixturesrv
 
+      # The artifact directory must exist before any test runs, so a run that
+      # dies early still uploads its results file, not nothing.
+      - name: prepare artifact directories
+        run: mkdir -p webui/e2e/.artifacts webui/e2e/.artifacts-empty
+
       # Phase 1 — BLOCKING. Assertions only: computed styles and behaviour, no
       # baseline PNGs, so a rendering-environment change cannot fail it. Every
       # file is listed explicitly; the screenshot-comparing specs are excluded
-      # by construction, not by a filter.
+      # by construction, not by a filter. The output is kept in the diff
+      # artifact (results-assertions.txt) — a run whose assertions failed must
+      # still upload what ran.
       - name: assertions (design rules + log behaviour + models surface + setup + polish)
+        shell: bash
         working-directory: webui
-        run: npx playwright test -c playwright.config.ts e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts
+        run: |
+          set -o pipefail
+          npx playwright test -c playwright.config.ts e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts \
+            2>&1 | tee e2e/.artifacts/results-assertions.txt
 
       # Every spec must be referenced by some step above or below; a new file
       # that nobody lists otherwise sits in the tree and never runs.
@@ -113,12 +124,15 @@ jobs:
       - name: screenshot comparison (report only)
         id: visual
         if: always()
+        shell: bash
         working-directory: webui
         run: |
           set +e
-          npx playwright test -c playwright.config.ts e2e/routes.spec.ts
+          set -o pipefail
+          mkdir -p e2e/.artifacts e2e/.artifacts-empty
+          npx playwright test -c playwright.config.ts e2e/routes.spec.ts 2>&1 | tee e2e/.artifacts/results-visual.txt
           seeded=$?
-          npx playwright test -c playwright.empty.config.ts
+          npx playwright test -c playwright.empty.config.ts 2>&1 | tee e2e/.artifacts-empty/results-visual-empty.txt
           empty=$?
           code=$(( seeded | empty ))
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
@@ -134,7 +148,7 @@ jobs:
             webui/e2e/.artifacts
             webui/e2e/.artifacts-empty
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: warn
 
       # One sticky comment per PR: the marker is looked up and that comment is
       # PATCHed, so a PR with twenty pushes keeps one comment, not twenty. The
@@ -155,21 +169,19 @@ jobs:
           EXIT_CODE: ${{ steps.visual.outputs.exit_code }}
         run: |
           case "$EXIT_CODE" in
-            "")   verdict="did not run (a blocking assertion above failed first)" ;;
-            "0")  verdict="no differences" ;;
-            *)    verdict="differences detected — report only, this does not fail the check" ;;
+            "")   verdict="did not run (a blocking assertion above failed first) — open the run and read the failed step"
+                  artifact_note="" ;;
+            "0")  verdict="no differences"
+                  artifact_note="Download the \`visual-regression-diff\` artifact from [this run](${RUN_URL}) for the actual/expected/diff images." ;;
+            *)    verdict="differences detected — report only, this does not fail the check"
+                  artifact_note="Download the \`visual-regression-diff\` artifact from [this run](${RUN_URL}) for the actual/expected/diff images." ;;
           esac
           body=$(cat <<EOF
           <!-- visual-regression -->
           ### Visual regression
 
           Screenshot comparison: **${verdict}** (exit code \`${EXIT_CODE:-none}\`).
-
-          The comparison is report-only by design: the baselines are
-          environment-sensitive (font rendering, browser and OS version), so a
-          diff here is not a failure. Download the \`visual-regression-diff\`
-          artifact from [this run](${RUN_URL}) for the actual/expected/diff
-          images.
+          ${artifact_note}
 
           If the diff is a deliberate design change, refresh the baselines by
           dispatching the **update-visual-baselines** workflow with
