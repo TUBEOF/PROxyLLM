@@ -59,25 +59,63 @@ func TestLoadMasterKey_RefusalFlag(t *testing.T) {
 
 	t.Run("generation errors still refuse", func(t *testing.T) {
 		// An unwritable parent makes the persisted write fail after the key
-		// was generated: refusal with no key, no generated flag.
+		// was generated. Root and filesystems without permission checks
+		// ignore the 0500 mode, so the expectation follows what this
+		// environment actually allows — the writable case asserts the
+		// first-start outcome the same call then takes, nothing is skipped.
 		dir := t.TempDir()
 		unwritable := filepath.Join(dir, "ro")
-		if err := os.Mkdir(unwritable, 0o500); err != nil && runtime.GOOS != "windows" {
+		if err := os.Mkdir(unwritable, 0o500); err != nil {
 			t.Fatal(err)
 		}
-		if runtime.GOOS == "windows" {
-			t.Skip("POSIX permission model required")
-		}
-		// 0500 for a test temp dir is safe (below the 64-bit uid range) —
-		// the point is that the WRITE inside it fails, so the load path
-		// refuses with no key and no generated flag.
 		t.Cleanup(func() { _ = os.Chmod(unwritable, 0o700) }) //nolint:gosec // test temp dir, restored after the run
+		probe := filepath.Join(unwritable, "probe")
+		writable := os.WriteFile(probe, []byte("p"), 0o600) == nil
+		_ = os.Remove(probe)
 		key, generated, err := LoadMasterKey("", false, filepath.Join(unwritable, "master.key"))
+		if !writable {
+			if err == nil {
+				t.Fatal("an unwritable key dir must fail the write")
+			}
+			if generated || key != nil {
+				t.Errorf("failed generation reported generated=%v key=%v, want false/nil", generated, key != nil)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("a writable key dir must produce the first-start key, got %v", err)
+		}
+		if len(key) != 32 || !generated {
+			t.Fatalf("first start must hand out a generated 32-byte key, got %d bytes generated=%v", len(key), generated)
+		}
+	})
+
+	t.Run("a key path through a file component refuses", func(t *testing.T) {
+		// A regular file in place of a directory component makes the key
+		// look-up fail with an error that is not "missing": the loader must
+		// refuse without claiming a generation.
+		dir := t.TempDir()
+		blocker := filepath.Join(dir, "blocker")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		key, generated, err := LoadMasterKey("", false, filepath.Join(blocker, "master.key"))
+		if runtime.GOOS == "windows" {
+			// Windows reports the blocked look-up as a missing path, so the
+			// loader generates normally there; the non-missing branch is the
+			// POSIX shape. Still assert what this call actually does —
+			// either an error or a generated key, never a bare success.
+			if (err != nil && key == nil) || (err == nil && generated && len(key) == 32) {
+				return
+			}
+			t.Fatalf("blocked key path: err %v, generated %v, key %d bytes", err, generated, len(key))
+			return
+		}
 		if err == nil {
-			t.Fatal("an unwritable key dir must fail the write")
+			t.Fatal("a key path through a file must refuse")
 		}
 		if generated || key != nil {
-			t.Errorf("failed generation reported generated=%v key=%v, want false/nil", generated, key != nil)
+			t.Errorf("refusal reported generated=%v key=%v, want false/nil", generated, key != nil)
 		}
 	})
 }

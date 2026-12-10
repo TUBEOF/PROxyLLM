@@ -63,21 +63,32 @@ func LoadMasterKey(envValue string, envSet bool, path string) ([]byte, bool, err
 		// First start: generate the key and persist with 0600. A
 		// world-readable EXISTING file is left alone on the read path
 		// above — the warning for that lives with the caller.
-		key := make([]byte, 32)
-		if _, err := io.ReadFull(rand.Reader, key); err != nil {
-			return nil, false, fmt.Errorf("storage: generate master key: %w", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, false, fmt.Errorf("storage: create key dir: %w", err)
-		}
-		if err := os.WriteFile(path, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
-			return nil, false, fmt.Errorf("storage: write master key: %w", err)
+		key, err := generateKeyFile(path)
+		if err != nil {
+			return nil, false, err
 		}
 		return key, true, nil
 
 	default:
 		return nil, false, fmt.Errorf("storage: stat master key: %w", err)
 	}
+}
+
+// generateKeyFile creates the keyfile at path: a fresh 32-byte key written
+// hex-encoded with 0600, creating a missing parent with 0700. The error
+// values are refused by LoadMasterKey, never handed out with a key.
+func generateKeyFile(path string) ([]byte, error) {
+	key := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+		return nil, fmt.Errorf("storage: generate master key: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("storage: create key dir: %w", err)
+	}
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
+		return nil, fmt.Errorf("storage: write master key: %w", err)
+	}
+	return key, nil
 }
 
 // decodeMasterKey accepts a 32-byte master key encoded as hex (exactly

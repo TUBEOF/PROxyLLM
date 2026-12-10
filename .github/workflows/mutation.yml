@@ -71,7 +71,6 @@ jobs:
           PY
           head -3 survival-summary.txt
       - name: upload report
-      - name: upload report
         if: always()
         uses: actions/upload-artifact@v7
         with:
