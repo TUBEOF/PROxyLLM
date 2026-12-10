@@ -274,3 +274,29 @@ func TestCompat_InjectWebTools(t *testing.T) {
 		t.Errorf("tools = %v, want the declared family converted and only web_fetch injected", names)
 	}
 }
+
+// Emulation off removes a server tool; a forced tool_choice naming either the
+// tool or its family must be reset to auto, or the upstream sees a dangling
+// name and answers a tool-not-found 400.
+func TestCompat_OffRewritesForcedToolChoice(t *testing.T) {
+	for _, name := range []string{"search_tool", "web_search"} {
+		t.Run(name, func(t *testing.T) {
+			out, _, err := routing.ApplyCompat(
+				routing.Compat{ServerToolEmulation: routing.EmulationOff},
+				ir.Request{
+					Model:      "m",
+					Tools:      []ir.Tool{{Name: "search_tool", Type: "web_search_20250305"}},
+					ToolChoice: &ir.ToolChoice{Type: ir.ToolChoiceTool, Name: name},
+				})
+			if err != nil {
+				t.Fatalf("ApplyCompat: %v", err)
+			}
+			if len(out.Tools) != 0 {
+				t.Errorf("tools = %+v, want the server tool removed", out.Tools)
+			}
+			if out.ToolChoice == nil || out.ToolChoice.Type != ir.ToolChoiceAuto || out.ToolChoice.Name != "" {
+				t.Errorf("tool_choice naming %q = %+v, want auto/empty after the tool was removed", name, out.ToolChoice)
+			}
+		})
+	}
+}

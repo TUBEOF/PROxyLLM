@@ -260,16 +260,12 @@ func (p *EmulatorPool) attemptOrder(list []EmulatorEntry) []EmulatorEntry {
 	now := p.clock()
 	healthy := make([]EmulatorEntry, 0, len(list))
 	cooling := 0
-	identified := 0
 	for _, e := range list {
 		if e.ID == "" || p.healthy(e.ID, now) {
 			healthy = append(healthy, e)
 			continue
 		}
 		cooling++
-		if e.ID != "" {
-			identified++
-		}
 	}
 	if len(healthy) == 0 && cooling > 0 {
 		return list // every account is cooling: probe them all, in order

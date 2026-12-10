@@ -5,7 +5,7 @@ BINARY := proxyllm
 # vet/test/lint runs. The explicit list is also what CI uses.
 GO_PKGS := ./cmd/... ./internal/... ./webui
 
-.PHONY: build test test-race lint lint-tool fmt vet run clean docker webui-install webui-build webui-lint webui-typecheck webui-assets check-tests
+.PHONY: build test test-race lint lint-tool fmt vet run clean docker webui-install webui-build webui-lint webui-typecheck webui-test webui-assets check-tests
 
 # The golangci-lint version CI pins (ci.yml, golangci-lint-action). Bumped
 # together with that pin or not at all: a linter newer or older than the gate
@@ -76,6 +76,9 @@ webui-lint:
 
 webui-typecheck:
 	cd webui && npm run typecheck
+
+webui-test:
+	cd webui && npm test
 
 # Full asset pipeline: install (when node_modules is absent), build, then
 # embed via the normal Go build.

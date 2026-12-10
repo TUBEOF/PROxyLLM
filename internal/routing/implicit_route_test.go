@@ -341,3 +341,31 @@ func newStubCredentialed(id string, credentialed bool) *stubCredentialedProvider
 }
 
 func (s *stubCredentialedProvider) HasCredential() bool { return s.credentialed }
+
+// A chain emptied by BOTH a cooldown and a configurational gap is not a
+// retryable overload: healthSkipped && !nonHealthSkipped must be false, so the
+// surface answers the non-retryable 404.
+func TestImplicitRoute_MixedSkipsAreNoRoute(t *testing.T) {
+	reg := provider.NewRegistry()
+	reg.Register(&stubProvider{id: "acc-cool", caps: provider.Capabilities{Tools: true}})
+	reg.Register(&stubProvider{id: "acc-blind", caps: provider.Capabilities{}}) // no Tools
+
+	h := routing.NewHealthTracker()
+	for range 3 {
+		h.ReportFailure("acc-cool")
+	}
+	r := newImplicitRouter(t, []routing.Rule{{
+		MatchModel: "m", Chain: []string{"acc-cool", "acc-blind"}, Priority: 100, Enabled: true,
+	}}, reg, fakeModelLookup{}, routing.WithHealth(h))
+
+	_, _, err := r.ResolveChainFor("m", provider.Capabilities{Tools: true})
+	if err == nil {
+		t.Fatal("chain resolved, want a rejection")
+	}
+	if errors.Is(err, routing.ErrChainOverloaded) {
+		t.Errorf("err = %v, want ErrNoRoute: a capability gap alongside a cooldown is not retryable", err)
+	}
+	if !errors.Is(err, routing.ErrNoRoute) {
+		t.Errorf("err = %v, want ErrNoRoute", err)
+	}
+}

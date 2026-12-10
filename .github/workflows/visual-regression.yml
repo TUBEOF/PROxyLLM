@@ -21,8 +21,26 @@
 name: visual-regression
 
 on:
+  # The fixture server embeds real server code (webui/e2e/fixturesrv), so a Go
+  # change can break the console without touching webui/. Run on main too.
+  push:
+    branches: [main]
+    paths:
+      - 'internal/**'
+      - 'webui/src/**'
+      - 'webui/e2e/**'
+      - 'webui/public/**'
+      - 'webui/index.html'
+      - 'webui/*.config.ts'
+      - 'webui/*.config.js'
+      - 'webui/package.json'
+      - 'webui/package-lock.json'
+      - 'webui/embed.go'
+      - 'webui/**/*.css'
+      - '.github/workflows/visual-regression.yml'
   pull_request:
     paths:
+      - 'internal/**'
       - 'webui/src/**'
       - 'webui/e2e/**'
       - 'webui/public/**'
@@ -78,7 +96,16 @@ jobs:
       # by construction, not by a filter.
       - name: assertions (design rules + log behaviour + models surface + setup + polish)
         working-directory: webui
-        run: npx playwright test -c playwright.config.ts e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts
+        run: npx playwright test -c playwright.config.ts e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts
+
+      # Every spec must be referenced by some step above or below; a new file
+      # that nobody lists otherwise sits in the tree and never runs.
+      - name: every spec file is wired into a step
+        run: |
+          for f in webui/e2e/*.spec.ts; do
+            grep -qF "e2e/$(basename "$f")" .github/workflows/visual-regression.yml \
+              || { echo "::error::$f is not run by any workflow step"; exit 1; }
+          done
 
       # Phase 2 — REPORTING ONLY. Exit codes are captured and OR'd, the step
       # always succeeds, and the outcome travels in a step output. Not

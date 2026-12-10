@@ -6,8 +6,10 @@
 // is asserted:
 //
 //   - a deleted test file
-//   - fewer assertions in a modified test file
+//   - fewer assertions in a modified test file (direct or through a helper
+//     that takes *testing.T as its first argument)
 //   - a newly added skip
+//   - a test function whose first statement is a bare return
 //   - a tautology
 //
 // It also reports, without failing, assertions that re-encode a production
@@ -40,14 +42,18 @@ import (
 // assertionPattern counts the ways a Go test states a fact, and the ways a
 // Playwright spec does. Deliberately call-shaped: a bare word would count prose.
 var (
-	goAssertion    = regexp.MustCompile(`\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\b`)
-	tsAssertion    = regexp.MustCompile(`\bexpect\s*\(`)
-	goSkip         = regexp.MustCompile(`\bt\.Skip(f|Now)?\s*\(`)
-	tsSkip         = regexp.MustCompile(`\b(test|describe|it)\.(skip|todo)\b|\.(skip|only)\s*\(`)
-	tautology      = regexp.MustCompile(`expect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)|assert\.True\s*\(\s*true\s*\)|if\s+1\s*!=\s*1`)
-	isTestFile     = regexp.MustCompile(`_test\.go$|/[^/]+\.spec\.ts$`)
-	reEncodedProd  = regexp.MustCompile(`(?i)#\s*(re-?implements|mirrors|same as)\b`)
-	reEncodedProd2 = regexp.MustCompile(`(?i)//\s*the (same|identical) (condition|predicate|check)`)
+	goAssertion = regexp.MustCompile(`\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\b`)
+	// A check routed through a helper (assertStatus(t, rr, 200)) states a fact
+	// too; counting only t.* misses every test written that way.
+	goHelperAssertion = regexp.MustCompile(`\b[A-Za-z_]\w*\s*\(\s*t\s*[,)]`)
+	goTestFunc        = regexp.MustCompile(`^func (Test[A-Za-z0-9_]*)\s*\([^)]*\)\s*\{(.*)$`)
+	tsAssertion       = regexp.MustCompile(`\bexpect\s*\(`)
+	goSkip            = regexp.MustCompile(`\bt\.Skip(f|Now)?\s*\(`)
+	tsSkip            = regexp.MustCompile(`\b(test|describe|it)\.(skip|todo)\b|\.(skip|only)\s*\(`)
+	tautology         = regexp.MustCompile(`expect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)|assert\.True\s*\(\s*true\s*\)|if\s+1\s*!=\s*1`)
+	isTestFile        = regexp.MustCompile(`_test\.go$|/[^/]+\.spec\.ts$`)
+	reEncodedProd     = regexp.MustCompile(`(?i)#\s*(re-?implements|mirrors|same as)\b`)
+	reEncodedProd2    = regexp.MustCompile(`(?i)//\s*the (same|identical) (condition|predicate|check)`)
 )
 
 type finding struct {
@@ -193,9 +199,17 @@ func compareFile(file, before, after string) (findings, warnings []finding) {
 	// name that reads like one, must not count — otherwise rewriting a comment
 	// looks like weakening a test.
 	was, now := len(counter.FindAllString(code(before), -1)), len(counter.FindAllString(code(after), -1))
+	if counter == goAssertion {
+		was += len(goHelperAssertion.FindAllString(code(before), -1))
+		now += len(goHelperAssertion.FindAllString(code(after), -1))
+	}
 	if now < was {
 		findings = append(findings, finding{file,
 			fmt.Sprintf("assertions went from %d to %d", was, now)})
+	}
+	if empty := newlyEmptyTests(before, after); len(empty) > 0 {
+		findings = append(findings, finding{file,
+			"test function starts with return: " + strings.Join(empty, ", ")})
 	}
 	if len(skip.FindAllString(code(after), -1)) > len(skip.FindAllString(code(before), -1)) {
 		findings = append(findings, finding{file, "a skip was added"})
@@ -216,8 +230,56 @@ func compareFile(file, before, after string) (findings, warnings []finding) {
 	return findings, warnings
 }
 
-// newSkips looks at the added lines of the whole diff for a skip that did not
-// exist before — a file-level count can hide one skip replaced by another.
+// newlyEmptyTests lists test functions in after whose first statement is a
+// bare return and that did not already look that way in before. This catches a
+// removed t.Skip rewritten as a silent return, which the skip count cannot see.
+func newlyEmptyTests(before, after string) []string {
+	had := map[string]bool{}
+	for _, name := range firstStatementReturns(before) {
+		had[name] = true
+	}
+	var out []string
+	for _, name := range firstStatementReturns(after) {
+		if !had[name] {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func firstStatementReturns(src string) []string {
+	lines := strings.Split(code(src), "\n")
+	var out []string
+	for i, line := range lines {
+		m := goTestFunc.FindStringSubmatch(strings.TrimSpace(line))
+		if m == nil {
+			continue
+		}
+		// One-line body: func TestX(t *testing.T) { return }.
+		if rest := strings.TrimSpace(m[2]); rest != "" {
+			if isBareReturn(rest) {
+				out = append(out, m[1])
+			}
+			continue
+		}
+		for _, next := range lines[i+1:] {
+			if s := strings.TrimSpace(next); s != "" {
+				if isBareReturn(s) {
+					out = append(out, m[1])
+				}
+				break
+			}
+		}
+	}
+	return out
+}
+
+func isBareReturn(line string) bool {
+	fields := strings.Fields(line)
+	return len(fields) > 0 && fields[0] == "return"
+}
+
+// newSkips looks at the added lines of the whole diff for a skip that did not// exist before — a file-level count can hide one skip replaced by another.
 func newSkips(diffLines []string) []finding {
 	var out []finding
 	file := ""

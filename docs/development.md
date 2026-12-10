@@ -117,7 +117,7 @@ unknown event types — through the real HTTP path rather than a mock of it.
 
 ```bash
 cd webui && npm run dev        # dev server against a running proxy
-make webui-lint webui-typecheck
+make webui-lint webui-typecheck webui-test
 ```
 
 The design system is not optional: `design/DESIGN.md` states the rules,

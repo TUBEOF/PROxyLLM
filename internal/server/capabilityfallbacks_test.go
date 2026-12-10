@@ -743,3 +743,61 @@ func TestServer_VisionFallbackIgnoresTheVisionModelsContextWindow(t *testing.T) 
 		t.Error("the conversation body was forwarded to the vision model")
 	}
 }
+
+// resolveCaptionConfig had no test at all: every stored setting is optional and
+// falls back to the built-in default.
+func TestResolveCaptionConfig_ReadsEveryBranch(t *testing.T) {
+	ctx := t.Context()
+	st := openServerStore(t)
+
+	// Nothing stored: every field keeps its zero value (the built-in default).
+	cfg := resolveCaptionConfig(ctx, st)
+	if cfg.Prompt != "" || cfg.TaskAware != nil || cfg.Timeout != 0 ||
+		cfg.VisionTool != nil || cfg.VisionPlaceholderTemplate != "" {
+		t.Fatalf("defaults = %+v, want zero values", cfg)
+	}
+
+	for k, v := range map[string]string{
+		captionPromptKey:    "  describe this image  ",
+		captionTaskAwareKey: "0",
+		captionTimeoutMSKey: "1500",
+		visionToolKey:       "0",
+		visionTemplateKey:   "[{n}] {caption}",
+	} {
+		if err := st.SetConfigValue(ctx, k, v); err != nil {
+			t.Fatalf("set %s: %v", k, err)
+		}
+	}
+
+	cfg = resolveCaptionConfig(ctx, st)
+	if cfg.Prompt != "  describe this image  " {
+		t.Errorf("prompt = %q, want the stored value verbatim", cfg.Prompt)
+	}
+	if cfg.TaskAware == nil || *cfg.TaskAware {
+		t.Errorf("task aware = %v, want explicit false", cfg.TaskAware)
+	}
+	if cfg.Timeout != 1500*time.Millisecond {
+		t.Errorf("timeout = %v, want 1.5s", cfg.Timeout)
+	}
+	if cfg.VisionTool == nil || *cfg.VisionTool {
+		t.Errorf("vision tool = %v, want explicit false", cfg.VisionTool)
+	}
+	if cfg.VisionPlaceholderTemplate != "[{n}] {caption}" {
+		t.Errorf("template = %q, want the stored value", cfg.VisionPlaceholderTemplate)
+	}
+
+	// A malformed timeout and an explicit "1" for task awareness.
+	if err := st.SetConfigValue(ctx, captionTimeoutMSKey, "nope"); err != nil {
+		t.Fatalf("set timeout: %v", err)
+	}
+	if err := st.SetConfigValue(ctx, captionTaskAwareKey, "1"); err != nil {
+		t.Fatalf("set task aware: %v", err)
+	}
+	cfg = resolveCaptionConfig(ctx, st)
+	if cfg.Timeout != 0 {
+		t.Errorf("timeout = %v after a malformed value, want the default 0", cfg.Timeout)
+	}
+	if cfg.TaskAware == nil || !*cfg.TaskAware {
+		t.Errorf("task aware = %v, want explicit true", cfg.TaskAware)
+	}
+}

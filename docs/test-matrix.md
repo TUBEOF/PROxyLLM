@@ -140,6 +140,12 @@ wire. `test_gates.py` is the gate's negative self-test. Today `answer`, `recall`
 and `long` shards; the remaining scenarios are skipped with their reason, so
 the omission is visible on every run instead of silent.
 
+The workflow also runs weekly (and on a `workflow_dispatch` with
+`cli_versions = latest`) with the unpinned `latest` releases of the three CLIs,
+and writes the installed versions to the run summary. The pinned versions
+remain the PR and push gate; the weekly run is the early warning that a new
+CLI release changed the wire.
+
 The nine extra adapters (aider, cline, crush, goose, gptme,
 open-interpreter, kimi, openhands, qwen) were removed in v2.0.0: they were
 the main source of CI flakes, and those tools remain usable through the

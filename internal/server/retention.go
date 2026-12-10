@@ -57,49 +57,7 @@ const (
 // runRetention prunes captured payloads, old request/child rows and expired
 // sessions — once at startup and then hourly, until ctx is cancelled.
 func runRetention(ctx context.Context, store *storage.Store, logger *slog.Logger) {
-	prune := func() {
-		days := defaultPayloadRetentionDays
-		// A malformed or unreadable setting keeps the default: store noise must
-		// not silently turn retention off.
-		if v, ok, err := store.GetConfigValue(ctx, payloadRetentionKey); err == nil && ok {
-			if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
-				if n > maxRetentionDays {
-					n = maxRetentionDays
-				}
-				days = n
-			}
-		}
-		cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
-		n, err := store.PruneRequestPayloads(ctx, cutoff)
-		if err != nil {
-			logger.Error("captured-payload prune failed; rows stay until the next sweep", "error", err)
-		} else if n > 0 {
-			logger.Info("pruned captured request payloads", "rows", n, "older_than_days", days)
-		}
-
-		logDays := defaultRequestLogRetentionDays
-		if v, ok, err := store.GetConfigValue(ctx, requestLogRetentionKey); err == nil && ok {
-			if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
-				if n > maxRetentionDays {
-					n = maxRetentionDays
-				}
-				logDays = n
-			}
-		}
-		logCutoff := time.Now().Add(-time.Duration(logDays) * 24 * time.Hour).Unix()
-		if n, err := store.PruneRequestLogs(ctx, logCutoff); err != nil {
-			logger.Error("request-log prune failed; rows stay until the next sweep", "error", err)
-		} else if n > 0 {
-			logger.Info("pruned request logs", "rows", n, "older_than_days", logDays)
-		}
-
-		if n, err := store.PurgeExpiredSessions(ctx, time.Now().Unix()); err != nil {
-			logger.Error("expired-session prune failed", "error", err)
-		} else if n > 0 {
-			logger.Info("pruned expired sessions", "rows", n)
-		}
-	}
-
+	prune := func() { retentionSweep(ctx, store, logger) }
 	prune()
 	ticker := time.NewTicker(payloadRetentionInterval)
 	defer ticker.Stop()
@@ -110,5 +68,50 @@ func runRetention(ctx context.Context, store *storage.Store, logger *slog.Logger
 		case <-ticker.C:
 			prune()
 		}
+	}
+}
+
+// retentionSweep is one pass of the retention policy. Split out of the ticker
+// loop so a test can run it once with a live context.
+func retentionSweep(ctx context.Context, store *storage.Store, logger *slog.Logger) {
+	days := defaultPayloadRetentionDays
+	// A malformed or unreadable setting keeps the default: store noise must
+	// not silently turn retention off.
+	if v, ok, err := store.GetConfigValue(ctx, payloadRetentionKey); err == nil && ok {
+		if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
+			if n > maxRetentionDays {
+				n = maxRetentionDays
+			}
+			days = n
+		}
+	}
+	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
+	n, err := store.PruneRequestPayloads(ctx, cutoff)
+	if err != nil {
+		logger.Error("captured-payload prune failed; rows stay until the next sweep", "error", err)
+	} else if n > 0 {
+		logger.Info("pruned captured request payloads", "rows", n, "older_than_days", days)
+	}
+
+	logDays := defaultRequestLogRetentionDays
+	if v, ok, err := store.GetConfigValue(ctx, requestLogRetentionKey); err == nil && ok {
+		if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
+			if n > maxRetentionDays {
+				n = maxRetentionDays
+			}
+			logDays = n
+		}
+	}
+	logCutoff := time.Now().Add(-time.Duration(logDays) * 24 * time.Hour).Unix()
+	if n, err := store.PruneRequestLogs(ctx, logCutoff); err != nil {
+		logger.Error("request-log prune failed; rows stay until the next sweep", "error", err)
+	} else if n > 0 {
+		logger.Info("pruned request logs", "rows", n, "older_than_days", logDays)
+	}
+
+	if n, err := store.PurgeExpiredSessions(ctx, time.Now().Unix()); err != nil {
+		logger.Error("expired-session prune failed", "error", err)
+	} else if n > 0 {
+		logger.Info("pruned expired sessions", "rows", n)
 	}
 }
