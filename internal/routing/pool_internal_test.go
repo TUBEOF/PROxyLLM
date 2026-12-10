@@ -205,3 +205,41 @@ func TestEmulatorPool_AnonymousPoolRecordsNoAttempts(t *testing.T) {
 		}
 	}
 }
+
+// attemptOrder's keep-list is decided by (healthy == 0 && cooling > 0): the
+// four truth-table combinations, each asserted directly.
+func TestEmulatorPool_AttemptOrder(t *testing.T) {
+	now := time.Unix(1_760_000_000, 0)
+	list := []EmulatorEntry{{ID: "a"}, {ID: "b"}}
+	cases := []struct {
+		name    string
+		cooling []string
+		want    []string
+	}{
+		{"none cooling keeps all", nil, []string{"a", "b"}},
+		{"some cooling keeps only the healthy", []string{"a"}, []string{"b"}},
+		{"all cooling returns the full probe list", []string{"a", "b"}, []string{"a", "b"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := newPoolWithClock(list, nil, &now)
+			for _, id := range tc.cooling {
+				pool.circuits[id] = &emuCircuit{until: now.Add(time.Minute)}
+			}
+			got := pool.attemptOrder(list)
+			if len(got) != len(tc.want) {
+				t.Fatalf("attemptOrder = %v, want %v", got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i].ID != tc.want[i] {
+					t.Errorf("attemptOrder[%d] = %q, want %q", i, got[i].ID, tc.want[i])
+				}
+			}
+		})
+	}
+
+	// Empty list: healthy == 0 && cooling == 0 is false, so it stays empty.
+	if got := newPoolWithClock(nil, nil, &now).attemptOrder(nil); len(got) != 0 {
+		t.Errorf("attemptOrder(nil) = %v, want empty", got)
+	}
+}
