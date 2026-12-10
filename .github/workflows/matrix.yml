@@ -19,14 +19,9 @@ on:
       - "go.sum"
       - ".github/test-matrix/**"
       - ".github/workflows/matrix.yml"
+  # Every pull request: a required check that only sometimes reports cannot be
+  # required. The push filter stays, so a docs-only push does not rerun it.
   pull_request:
-    paths:
-      - "internal/**"
-      - "cmd/**"
-      - "go.mod"
-      - "go.sum"
-      - ".github/test-matrix/**"
-      - ".github/workflows/matrix.yml"
   workflow_dispatch:
 
 permissions:
@@ -58,7 +53,9 @@ jobs:
       - name: Manifest gate (cells and tests must agree)
         run: python3 -I .github/test-matrix/check_manifest.py
       - name: Protocol conformance matrix (run twice for determinism)
-        run: go test ./internal/e2e/ -run 'TestMatrix_' -v -count=2
+        # The matrix exercises streaming, so it runs under the race detector
+        # like the test job and `make test-race`.
+        run: go test -race ./internal/e2e/ -run 'TestMatrix_' -v -count=2
 
   cli-matrix-gate:
     # The M2 manifest, the driver's SCENARIOS and the workflow must agree; a
