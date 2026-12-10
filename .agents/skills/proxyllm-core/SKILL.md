@@ -49,6 +49,7 @@ One package: `go test ./internal/translate/...`. One test:
 - Vendor wire facts (capability strings, error codes) live in configuration,
   not constants.
 - Conventional commits, subject ≤ 72 chars, imperative, English.
+- Comments/commit bodies speak as the code does — never reference planning artifacts (task letters or numbers); a comment explains the behavior it guards.
 - A `route_trace` schema change is additive and lands with the two tests that
   pin the version.
 - Docs a change touches land in the same change (`docs/README.md` is the
