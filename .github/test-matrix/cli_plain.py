@@ -1368,12 +1368,31 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
     streaming = STREAMING[cli]
     ms_reset(mockserver)
     mock_pinned_dual(mockserver, cli, [(t1, "Hello.")], WEB_MODEL)
-    # The upstream answers the fetch prompt with a tool call named for the
-    # client's shape: Claude Code ships WebFetch as an ordinary client tool
-    # (the proxy claims it and the ORIGINAL name must be claimed too); the
-    # other CLIs send no web tool at all, so the model row's injected family
-    # (web_fetch) is what the call is named — the pre-existing injected path.
-    call_name = {"claude-code": "WebFetch"}.get(cli, "web_fetch")
+    # Claude Code 2.1.3xx loads its web tools in steps (the 2.1.337 recording
+    # is the reference): request 1 carries no WebFetch/WebSearch, the model
+    # first calls ToolSearch (deferred loading), Claude Code re-declares the
+    # tools, and only the request after that can call WebFetch under its
+    # ORIGINAL name. The ToolSearch pin outprioritizes the fetch pin, so the
+    # first turn-2 request drives the load and the follow-up request the
+    # original-name call. The other CLIs send no web tool at all — the model
+    # row's injected family (web_fetch) is what the call is named there.
+    turns = [(t1, "Hello."), (t2, "")]
+    if cli == "claude-code":
+        toolsearch = {
+            "stopReason": "tool_calls",
+            "toolCalls": [{
+                "id": "call_ts_1",
+                "name": "ToolSearch",
+                "arguments": '{"query":"select:WebFetch,WebSearch","max_results":5}',
+            }],
+        }
+        _mock_expectation(mockserver, dict(toolsearch, streaming=True), 214, times=1,
+                          matcher=pinned_matcher(cli, t2, 1, turns, True), model=WEB_MODEL)
+        _mock_expectation(mockserver, dict(toolsearch, streaming=False), 213, times=1,
+                          matcher=pinned_matcher(cli, t2, 1, turns, False), model=WEB_MODEL)
+        call_name = "WebFetch"
+    else:
+        call_name = "web_fetch"
     tool_call = {
         "stopReason": "tool_calls",
         "toolCalls": [{
@@ -1382,7 +1401,6 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
             "arguments": '{"url":"https://example.test/readme"}',
         }],
     }
-    turns = [(t1, "Hello."), (t2, "")]
     _mock_expectation(mockserver, dict(tool_call, streaming=True), 210, times=1,
                       matcher=pinned_matcher(cli, t2, 1, turns, True), model=WEB_MODEL)
     _mock_expectation(mockserver, dict(tool_call, streaming=False), 209, times=1,
