@@ -31,7 +31,7 @@ func registeredRoutes(t *testing.T) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	for _, file := range []string{"httpapi/httpapi.go", "webui/adminapi.go", "server.go"} {
-		data, err := os.ReadFile(file)
+		data, err := os.ReadFile(file) //nolint:gosec // repo-relative paths from a fixed list
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
 		}

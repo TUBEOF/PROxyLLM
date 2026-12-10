@@ -77,7 +77,7 @@ func toolNames(tools []ir.Tool) []string {
 
 func TestTranslationProperty_ToolListSurvivesEveryDirection(t *testing.T) {
 	formats := wireFormats()
-	rng := rand.New(rand.NewSource(*propertySeed))
+	rng := rand.New(rand.NewSource(*propertySeed)) //nolint:gosec // deterministic by design; the seed is not a secret
 	const iterations = 25
 
 	for _, src := range formats {
