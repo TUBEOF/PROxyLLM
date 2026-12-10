@@ -206,6 +206,9 @@ jobs:
       - name: typecheck (e2e)
         working-directory: webui
         run: npx tsc --noEmit -p tsconfig.e2e.json
+      - name: unit tests
+        working-directory: webui
+        run: npm test
       # npm run build overwrites the committed dist placeholder with the
       # real bundle — required here so the Go embed picks up real assets.
       - name: build SPA

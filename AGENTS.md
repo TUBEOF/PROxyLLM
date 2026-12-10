@@ -45,6 +45,7 @@ WebUI (React + Vite + TypeScript, embedded into the binary):
     make webui-install webui-build   # npm ci && npm run build, then `make build` to embed
     make webui-lint
     make webui-typecheck
+    make webui-test
 
 The Playwright visual baselines are rendered in CI, never locally. The
 assertion suite has no baselines and runs anywhere. Rebuild the fixture
@@ -134,7 +135,7 @@ discovers them too. Skills are the map — `docs/` stays the truth.
 
 - `make fmt && make vet && make lint`, then `make test` — plus `make test-race`
   when anything streaming changed.
-- Touched `webui/src`: `make webui-lint webui-typecheck`.
+- Touched `webui/src`: `make webui-lint webui-typecheck webui-test`.
 - Touched a wire shape: update `docs/reference/translation-matrix.md` in the
   same change.
 - Changed behaviour that `docs/` describes: update the doc in the same change.
