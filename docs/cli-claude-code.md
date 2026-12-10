@@ -191,6 +191,18 @@ with the [translation matrix](reference/translation-matrix.md).
 | WebFetch returns nothing in the console's log | The claim is off — an empty `client_web_tools` mapping in the settings KV leaves the CLI's own tool to the CLI, see [above](#web-tools-webfetch-and-websearch) |
 | Everything for one account fails at once | A cooldown: the Quota page names it, the trace's `skipped` events carry the reason |
 
+## The recorded gateway fields
+
+Claude Code's aliased-model requests (recorded 2.1.337) carry fields the
+proxy handles explicitly, traced on the request row: `output_config.effort`
+routes to a target's own effort knob, `context_management` edits are
+accepted with the recorded `keep: all` traced as the no-op it is, a tool
+definition's `defer_loading` survives an Anthropic round trip verbatim, and
+the `tool_reference` blocks in a ToolSearch result replay byte-exact. The
+`thinking.display: "omitted"` request blanks the answer's thinking text for
+that client — the block stays with its signature; the trace text stays with
+the proxy.
+
 ## Gateway model discovery
 
 With `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`, Claude Code calls

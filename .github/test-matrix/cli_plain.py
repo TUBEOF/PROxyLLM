@@ -1626,6 +1626,108 @@ def scenario_tool_loop_headless(cli: str, manifest: Path, home: Path, base_url: 
         raise AssertionError(f"tool_loop_headless: proxy rows not clean: {bad}")
 
 
+def scenario_toolsearch_flow(cli: str, manifest: Path, home: Path, base_url: str, key: str,
+                             mockserver: str, port: int, since: int) -> None:
+    """Claude Code loads its web tools in steps: the FIRST request carries no
+    WebFetch/WebSearch (only ToolSearch and a placeholder reminder naming the
+    deferred tools), and after the model's ToolSearch round the SECOND request
+    declares them — where the proxy claims and renames them. The model then
+    calls the claimed web_fetch and the proxy serves it through the web-tool
+    account, exactly like the recording shows."""
+    if cli != "claude-code":
+        raise AssertionError("toolsearch_flow is claude-code only (ToolSearch deferred loading)")
+    marker = "TOOLSEARCH-" + secrets.token_hex(4)
+    page_text = f"FENCE{marker} page content"
+    url = "http://127.0.0.1:18999/fixture"
+    t1 = "Use the deferred tools you need and load them, then open the page."
+    t2 = "Now open %s and tell me what is on it." % url
+    final = f"{marker} loaded and read"
+    streaming = STREAMING[cli]
+    ms_reset(mockserver)
+    toolsearch = {
+        "stopReason": "tool_calls",
+        "toolCalls": [{
+            "id": "call_ts_1",
+            "name": "ToolSearch",
+            "arguments": json.dumps({"query": "select:WebFetch,WebSearch"}),
+        }],
+    }
+    turns = [(t1, ""), (t2, "")]
+    _mock_expectation(mockserver, dict(toolsearch, streaming=True), 214, times=1,
+                      matcher=pinned_matcher(cli, t1, 0, turns, True), model=WEB_MODEL)
+    _mock_expectation(mockserver, dict(toolsearch, streaming=False), 213, times=1,
+                      matcher=pinned_matcher(cli, t1, 0, turns, False), model=WEB_MODEL)
+    fetch_call = {
+        "stopReason": "tool_calls",
+        "toolCalls": [{
+            "id": "call_fetch_1",
+            "name": "web_fetch",
+            "arguments": json.dumps({"url": url}),
+        }],
+    }
+    _mock_expectation(mockserver, dict(fetch_call, streaming=True), 212, times=1,
+                      matcher=pinned_matcher(cli, t2, 1, turns, True), model=WEB_MODEL)
+    _mock_expectation(mockserver, dict(fetch_call, streaming=False), 211, times=1,
+                      matcher=pinned_matcher(cli, t2, 1, turns, False), model=WEB_MODEL)
+    mock_http_response(mockserver, "/v2/scrape", 200,
+                       json.dumps({"success": True, "data": {"markdown": page_text}},
+                                  separators=(",", ":")),
+                       100)
+    fetched = json.dumps({"tool_use_id": "call_fetch_1", "content": {
+        "url": url, "source": "text", "media_type": "text/plain", "data": page_text,
+    }}, separators=(",", ":"))
+    for priority, role, stream in ((220, "user", True), (219, "user", False),
+                                   (218, "tool", True), (217, "tool", False)):
+        matcher = {"messages": [{"role": role, "content": fetched}]}
+        if stream:
+            matcher["stream"] = True
+        _mock_expectation(mockserver, {"text": final, "streaming": stream},
+                          priority, matcher=matcher, model=WEB_MODEL)
+    _mock_expectation(mockserver, {"text": "ok", "streaming": True}, 12, model=WEB_MODEL,
+                      matcher={"stream": True})
+    _mock_expectation(mockserver, {"text": "ok", "streaming": False}, 11, model=WEB_MODEL)
+
+    name, run_dir = start_cell(cli, manifest, home, base_url, key, "toolsearch_flow", model=WEB_MODEL)
+    try:
+        submit(name, cli, t1)
+        submit(name, cli, t2)
+        wait_pane(name, marker, 240, "toolsearch flow finish")
+    finally:
+        finish_cell(name, run_dir)
+
+    reqs = ms_requests(mockserver)
+    real = turn_requests(reqs, t1, cli)
+    real2 = turn_requests(reqs, t2, cli)
+    if not real or not real2:
+        raise AssertionError("toolsearch_flow: missing a real turn request "
+                             f"(turn1={len(real)}, turn2={len(real2)})")
+    body1 = _declared_tool_names(real[0])
+    if "ToolSearch" not in body1:
+        raise AssertionError(f"toolsearch_flow: turn 1 declares no ToolSearch: {body1}")
+    leaked = [n for n in body1 if n in ("WebFetch", "WebSearch")]
+    if leaked:
+        raise AssertionError(f"toolsearch_flow: turn 1 already declares {leaked}")
+    body2 = _declared_tool_names(real2[0])
+    for fam in ("web_fetch", "web_search"):
+        if fam not in body2:
+            raise AssertionError(f"toolsearch_flow: turn 2 lost the claimed {fam}: {body2}")
+    leaked2 = [n for n in body2 if n in ("WebFetch", "WebSearch")]
+    if leaked2:
+        raise AssertionError(f"toolsearch_flow: turn 2 still declares the original names: {body2}")
+    if not any(r.get("path") == "/v2/scrape" for r in reqs):
+        raise AssertionError("toolsearch_flow: the claimed fetch never ran through the web-tool account")
+    redispatch = [r for r in reqs if r.get("path") == UPSTREAM_PATH
+                  and marker + " page" in json.dumps(r.get("body"))]
+    if not redispatch:
+        raise AssertionError("toolsearch_flow: no re-dispatched request carries the scraped page")
+    rows = wait_proxy_rows(home, since, 1)
+    if not rows:
+        raise AssertionError("toolsearch_flow: the proxy logged no request row")
+    bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
+    if bad:
+        raise AssertionError(f"toolsearch_flow: proxy rows not clean: {bad}")
+
+
 def _declared_tool_names(request: dict) -> list[str]:
     payload = (request.get("body") or {}).get("json") or {}
     names = []
@@ -1643,6 +1745,7 @@ SCENARIOS.update({
     "fault_truncated": scenario_fault_truncated,
     "fault_malformed_sse": scenario_fault_malformed_sse,
     "web_turn2": scenario_web_turn2,
+    "toolsearch_flow": scenario_toolsearch_flow,
     "multi_turn": scenario_multi_turn,
     "large_output": scenario_large_output,
     "answer_headless": scenario_answer_headless,

@@ -41,11 +41,34 @@ func (Codec) DecodeRequest(raw []byte) (ir.Request, error) {
 		SourceProtocol: "anthropic",
 		Passthrough:    ir.UnknownFields(raw, anthropicRequestFields),
 	}
+	// The recorded gateway controls: an explicit effort rides the IR's
+	// reasoning-effort field (the target encoder maps it), context edits
+	// decode into the typed view the policy traces. Both fields ALSO stay
+	// in the raw passthrough (they are not in anthropicRequestFields), so a
+	// same-protocol round trip still carries the wire shape verbatim.
+	if w.OutputConfig != nil && w.OutputConfig.Effort != "" {
+		req.ReasoningEffort = w.OutputConfig.Effort
+		req.MarkerEffortFromOutputConfig = true
+	}
+	if w.ContextManagement != nil {
+		for _, edit := range w.ContextManagement.Edits {
+			keep := ""
+			if edit.Keep != nil {
+				var ks string
+				if json.Unmarshal(edit.Keep, &ks) == nil {
+					keep = ks
+				}
+			}
+			req.ContextManagement = append(req.ContextManagement, ir.ContextEdit{Type: edit.Type, Keep: keep})
+		}
+	}
+
 	if w.Thinking != nil {
 		req.Thinking = &ir.ThinkingConfig{
 			Enabled:      w.Thinking.Type == "enabled",
 			BudgetTokens: w.Thinking.BudgetTokens,
 			Adaptive:     w.Thinking.Type == "adaptive",
+			Display:      w.Thinking.Display,
 		}
 	}
 	if w.System != nil {
@@ -143,7 +166,7 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 	if req.Thinking != nil {
 		switch {
 		case req.Thinking.Adaptive:
-			w.Thinking = &wireThinking{Type: "adaptive"}
+			w.Thinking = &wireThinking{Type: "adaptive", Display: req.Thinking.Display}
 		case req.Thinking.Enabled:
 			budget = req.Thinking.BudgetTokens
 			if budget <= 0 {
@@ -337,6 +360,10 @@ func (c *wireContent) MarshalJSON() ([]byte, error) {
 }
 
 type wireBlock struct {
+	// Raw is the block's exact wire bytes, captured on decode: a block the
+	// IR does not model (the ToolSearch result's tool_reference blocks)
+	// re-emits verbatim instead of losing its fields to a partial model.
+	Raw          json.RawMessage   `json:"-"`
 	Type         string            `json:"type"`
 	Text         string            `json:"text,omitempty"`
 	Thinking     string            `json:"thinking,omitempty"`
@@ -368,7 +395,8 @@ type wireMessage struct {
 // definition (a dated type string plus its knobs). Server-tool defs carry no
 // input_schema.
 type wireTool struct {
-	Type             string            `json:"type,omitempty"` // server tools only
+	DeferLoading     bool              `json:"defer_loading,omitempty"` // deferred tool (ToolSearch)
+	Type             string            `json:"type,omitempty"`          // server tools only
 	Name             string            `json:"name"`
 	Description      string            `json:"description,omitempty"`
 	InputSchema      json.RawMessage   `json:"input_schema,omitempty"`
@@ -378,6 +406,25 @@ type wireTool struct {
 	UserLocation     *wireUserLocation `json:"user_location,omitempty"`
 	Citations        *wireCitations    `json:"citations,omitempty"`
 	MaxContentTokens int               `json:"max_content_tokens,omitempty"`
+}
+
+// UnmarshalJSON captures the exact block bytes first; every decode below
+// reads the typed fields of an alias, so unknown types keep their unknown
+// members verbatim for the round trip.
+func (b *wireBlock) UnmarshalJSON(data []byte) error {
+	b.Raw = append(json.RawMessage(nil), data...)
+	type alias wireBlock
+	return json.Unmarshal(data, (*alias)(b))
+}
+
+// MarshalJSON re-emits an unknown block's captured bytes; a modeled block
+// serializes from its fields.
+func (b wireBlock) MarshalJSON() ([]byte, error) {
+	if len(b.Raw) > 0 {
+		return append(json.RawMessage(nil), b.Raw...), nil
+	}
+	type alias wireBlock
+	return json.Marshal(alias(b))
 }
 
 type wireUserLocation struct {
@@ -432,6 +479,7 @@ type wireToolChoice struct {
 type wireThinking struct {
 	Type         string `json:"type"`
 	BudgetTokens int    `json:"budget_tokens,omitempty"`
+	Display      string `json:"display,omitempty"`
 }
 
 type wireRequest struct {
@@ -449,6 +497,26 @@ type wireRequest struct {
 	ToolChoice    *wireToolChoice   `json:"tool_choice,omitempty"`
 	Metadata      map[string]string `json:"metadata,omitempty"`
 	ServiceTier   string            `json:"service_tier,omitempty"`
+
+	// The recorded gateway controls (Claude Code 2.1.337's aliased-model
+	// requests carry them).
+	OutputConfig      *wireOutputConfig      `json:"output_config,omitempty"`
+	ContextManagement *wireContextManagement `json:"context_management,omitempty"`
+}
+
+// wireOutputConfig carries the recorded effort knob.
+type wireOutputConfig struct {
+	Effort string `json:"effort,omitempty"`
+}
+
+// wireContextManagement carries the recorded edit list; Keep stays raw so a
+// token-count keep decodes without erroring and reads as unsupported.
+
+type wireContextManagement struct {
+	Edits []struct {
+		Type string          `json:"type"`
+		Keep json.RawMessage `json:"keep"`
+	} `json:"edits"`
 }
 
 // anthropicRequestFields is the set of top-level members the codec
@@ -614,10 +682,11 @@ func usageWithServingDefaults(u ir.Usage) ir.Usage {
 // ServerTool; client tools stay function-shaped.
 func toolFromWire(w wireTool) ir.Tool {
 	t := ir.Tool{
-		Name:        w.Name,
-		Description: w.Description,
-		InputSchema: w.InputSchema,
-		Type:        w.Type,
+		Name:         w.Name,
+		Description:  w.Description,
+		InputSchema:  w.InputSchema,
+		Type:         w.Type,
+		DeferLoading: w.DeferLoading,
 	}
 	if w.Type != "" {
 		st := &ir.ServerToolConfig{
@@ -646,10 +715,11 @@ func toolFromWire(w wireTool) ir.Tool {
 // degraded cross-protocol tool def emits just type+name).
 func toolToWire(t ir.Tool) wireTool {
 	w := wireTool{
-		Type:        t.Type,
-		Name:        t.Name,
-		Description: t.Description,
-		InputSchema: t.InputSchema,
+		DeferLoading: t.DeferLoading,
+		Type:         t.Type,
+		Name:         t.Name,
+		Description:  t.Description,
+		InputSchema:  t.InputSchema,
 	}
 	if st := t.ServerTool; st != nil {
 		w.MaxUses = st.MaxUses
@@ -798,7 +868,11 @@ func partFromBlock(b wireBlock) (ir.Part, bool) {
 		}
 		return tr, true
 	default:
-		return nil, false
+		// An unrecognized block rides the IR verbatim (its captured wire
+		// bytes): a same-protocol round trip preserves it — the ToolSearch
+		// result's tool_reference blocks are the recorded shape. A crossing
+		// codec drops it with the result's text.
+		return ir.UnknownBlockPart{Type: b.Type, Raw: b.Raw}, true
 	}
 }
 
@@ -866,6 +940,10 @@ func serverToolResultToWire(p ir.ServerToolResultPart) wireBlock {
 
 func blockFromPart(p ir.Part) wireBlock {
 	switch pt := p.(type) {
+	case ir.UnknownBlockPart:
+		// Verbatim: the captured wire bytes ride back out exactly as the
+		// client sent them.
+		return wireBlock{Raw: append(json.RawMessage(nil), pt.Raw...)}
 	case ir.TextPart:
 		return wireBlock{Type: "text", Text: pt.Text, CacheControl: cacheControlToWire(pt.CacheControl)}
 	case ir.ThinkingPart:

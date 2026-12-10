@@ -76,6 +76,14 @@ const (
 	// ThinkingBlock refuses thinking requests with a protocol-conform
 	// error (operators opting into strictness).
 	ThinkingBlock = "block"
+
+	// ThinkingDisplayOmitted: the recorded thinking.display value — the
+	// client wants the answer's thinking blocks with EMPTY text (a
+	// signature when the target carries one); the trace text stays with
+	// the proxy. Verified against the shipped CLI 2.1.34x: an empty-text
+	// thinking block with a signature is accepted, answered and never
+	// retried.
+	ThinkingDisplayOmitted = "omitted"
 )
 
 // ServerToolEmulation values.
@@ -126,6 +134,28 @@ func RequireMessages(req ir.Request) error {
 // setting and its applied value).
 func ApplyCompat(c Compat, req ir.Request) (ir.Request, *Trace, error) {
 	trace := &Trace{}
+	capturedEffort := req.ReasoningEffort
+
+	// The gateway request controls a Claude Code aliased-model request
+	// carries are never silent: an explicit effort rides the IR for the
+	// target's own reasoning knob, and a context edit traces its
+	// disposition (keep=all is the accepted no-op: the proxy never
+	// re-carries past turns' thinking, so there is nothing for the edit to
+	// remove; any other keep is served with a note that the edit did not
+	// happen).
+	if req.MarkerEffortFromOutputConfig && capturedEffort != "" {
+		trace.CompatPolicy("reasoning_effort", capturedEffort,
+			"served from the recorded output_config effort")
+	}
+	for _, edit := range req.ContextManagement {
+		if edit.Type == "clear_thinking_20251015" && edit.Keep == "all" {
+			trace.CompatPolicy("context_management", edit.Type,
+				"keep=all: nothing to clear (the proxy does not re-carry past turns' thinking)")
+			continue
+		}
+		trace.CompatPolicy("context_management", edit.Type,
+			"edit not supported: the request is served unchanged")
+	}
 
 	req, err := applyThinking(c, req, trace)
 	if err != nil {
@@ -134,6 +164,15 @@ func ApplyCompat(c Compat, req ir.Request) (ir.Request, *Trace, error) {
 	req = applyClamp(c, req, trace)
 	req = applyCacheControl(c, req, trace)
 	req = applyEmulation(c, req, trace)
+	// The recorded output_config effort is the gateway's own knob, not the
+	// client's thinking parameter: the thinking policies must not sweep it
+	// away with the parameter. A target encoder without an effort knob
+	// ignores the field on its own.
+	if req.MarkerEffortFromOutputConfig && capturedEffort != "" && req.ReasoningEffort != capturedEffort {
+		trace.CompatPolicy("reasoning_effort", capturedEffort,
+			"preserved: the recorded output_config effort is the gateway's own knob")
+		req.ReasoningEffort = capturedEffort
+	}
 	return req, trace, nil
 }
 
@@ -153,8 +192,13 @@ func applyThinking(c Compat, req ir.Request, trace *Trace) (ir.Request, error) {
 	// Record the CLIENT's intent before the policy rewrites the parameter:
 	// every branch below may nil or remap req.Thinking, and the response
 	// path needs to know whether thinking blocks were asked for — see
-	// applyResponseThinking.
+	// applyResponseThinking. The recorded display wish rides the same way:
+	// the marker survives the nil above, so a display=omitted client keeps
+	// getting blank thinking blocks whatever the policy did.
 	req.ThinkingRequested = hasThinking
+	if req.Thinking != nil && req.Thinking.Display == ThinkingDisplayOmitted {
+		req.MarkerThinkingDisplayOmitted = true
+	}
 
 	switch setting {
 	case ThinkingBlock:
@@ -256,6 +300,9 @@ func thinkingAllowed(req ir.Request) bool {
 // reference does not produce for that request.
 func applyResponseThinking(req ir.Request, resp ir.Response, trace *Trace) ir.Response {
 	if thinkingAllowed(req) {
+		if req.MarkerThinkingDisplayOmitted {
+			return omitThinkingText(resp)
+		}
 		return resp
 	}
 	kept := make([]ir.Part, 0, len(resp.Content))
@@ -276,6 +323,19 @@ func applyResponseThinking(req ir.Request, resp ir.Response, trace *Trace) ir.Re
 	return resp
 }
 
+// omitThinkingText blanks the answer's thinking text: the recorded
+// display=omitted contract — the thinking block stays (empty text; the
+// signature rides when the target produced one), the trace text does not
+// reach the client.
+func omitThinkingText(resp ir.Response) ir.Response {
+	for i, part := range resp.Content {
+		if tp, ok := part.(ir.ThinkingPart); ok && tp.Thinking != "" {
+			resp.Content[i] = ir.ThinkingPart{Thinking: "", Signature: tp.Signature}
+		}
+	}
+	return resp
+}
+
 // applyResponseThinkingStream is the streaming half of applyResponseThinking:
 // the failure rides the stream too, so the filter must sit on the events
 // (a client assembles its message from them). Dropped blocks are renumbered
@@ -286,6 +346,9 @@ func applyResponseThinking(req ir.Request, resp ir.Response, trace *Trace) ir.Re
 // like addUsageToStream: a caller that stops reading releases it.
 func applyResponseThinkingStream(ctx context.Context, req ir.Request, in <-chan ir.StreamEvent, trace *Trace) <-chan ir.StreamEvent {
 	if thinkingAllowed(req) {
+		if req.MarkerThinkingDisplayOmitted {
+			return omitThinkingTextStream(ctx, in)
+		}
 		return in
 	}
 	out := make(chan ir.StreamEvent) // unbuffered: backpressure to the caller
@@ -580,4 +643,43 @@ func emulatedToolDescription(family, clientDesc string) string {
 	default:
 		return "Server tool emulated by the proxy (" + family + ")."
 	}
+}
+
+// omitThinkingTextStream is the streaming half of omitThinkingText: the
+// thinking block's text deltas are swallowed (a signature delta rides), and
+// a text-bearing trace is announced once.
+func omitThinkingTextStream(ctx context.Context, in <-chan ir.StreamEvent) <-chan ir.StreamEvent {
+	out := make(chan ir.StreamEvent) // unbuffered: backpressure to the caller
+	go func() {
+		defer close(out)
+		blanked := false
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-in:
+				if !ok {
+					return
+				}
+				if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaThinking && ev.Delta.Text != "" {
+					// The trace text stays with the proxy: the block rides
+					// and the client sees one empty delta (the recorded
+					// omitted contract — the shipped CLI accepts it and
+					// answers without a retry).
+					if !blanked {
+						blanked = true
+						ev.Delta.Text = ""
+					} else {
+						continue
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case out <- ev:
+				}
+			}
+		}
+	}()
+	return out
 }

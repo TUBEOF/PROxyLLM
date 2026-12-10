@@ -119,6 +119,17 @@ func (ThinkingPart) part()         {}
 func (ServerToolUsePart) part()    {}
 func (ServerToolResultPart) part() {}
 
+// UnknownBlockPart carries a wire content block the IR does not model —
+// the ToolSearch result's tool_reference blocks are the recorded example —
+// so a same-protocol round trip preserves it verbatim. A crossing codec
+// drops it with the result's text (no other wire names the block).
+type UnknownBlockPart struct {
+	Type string
+	Raw  json.RawMessage
+}
+
+func (UnknownBlockPart) part() {}
+
 // ServerToolUsePart is an Anthropic server-tool invocation: unlike
 // ToolCallPart it executes on provider infrastructure (or, when emulated, on
 // the proxy's web-tool backend) and needs no client tool_result.
@@ -198,6 +209,17 @@ type UserLocation struct {
 	Timezone string
 }
 
+// ContextEdit is one recorded context_management edit. The clearing edit
+// with keep=all equals what the proxy already does (past turns' thinking is
+// never re-carried): the accepted no-op. Every other keep is served with a
+// trace event naming that the edit did not happen.
+type ContextEdit struct {
+	Type string
+	// Keep is the recorded keep value ("all", a token count, …); "" when
+	// the wire shape was not a plain string.
+	Keep string
+}
+
 // ServerToolConfig carries the server-tool definition knobs the web-tool
 // emulation layer enforces (max_uses, domain filters, user_location,
 // citations, max_content_tokens). All optional; zero values = provider
@@ -230,6 +252,11 @@ type Tool struct {
 	// ServerTool carries the server-tool definition knobs when Type is a
 	// server-tool family; nil for client tools.
 	ServerTool *ServerToolConfig
+
+	// DeferLoading carries a tool definition's defer_loading flag (the
+	// ToolSearch deferred-tools shape): an Anthropic→Anthropic round trip
+	// re-emits it verbatim; a crossing protocol drops it with the tool.
+	DeferLoading bool
 
 	// Emulated marks a tool definition the emulation layer injected
 	// (or converted from a native server-tool def under the
@@ -287,6 +314,12 @@ type ThinkingConfig struct {
 	Enabled      bool
 	BudgetTokens int
 	Adaptive     bool
+
+	// Display is the client's recorded display request ("omitted" — the
+	// answer's thinking blocks must carry empty text, the trace text stays
+	// with the proxy; "summarized" — the client wants the trace text; ""
+	// — the protocol default, text as the target produced it).
+	Display string
 }
 
 // EffortFromBudget maps a thinking budget_tokens to a reasoning-effort level.
@@ -343,6 +376,23 @@ type Request struct {
 	// the first content block as text — Claude Code's web_fetch helper
 	// answers "No response from model" when it is a thinking block instead.
 	ThinkingRequested bool
+
+	// MarkerThinkingDisplayOmitted says the client's thinking parameter
+	// asked display="omitted": the answer's thinking blocks must carry
+	// empty text even when the thinking policies nil the parameter itself.
+	MarkerThinkingDisplayOmitted bool `json:"-"`
+
+	// MarkerEffortFromOutputConfig says the recorded output_config field
+	// (not the chat wire's reasoning_effort) carried the request's effort:
+	// the compatibility policies must not strip the gateway's own knob
+	// together with the client's thinking parameter.
+	MarkerEffortFromOutputConfig bool `json:"-"`
+
+	// ContextManagement holds the recorded context_management edits. No
+	// codec re-encodes the field: the same-protocol raw passthrough carries
+	// the wire field verbatim, so this typed view exists for the policy's
+	// disposition only.
+	ContextManagement []ContextEdit `json:"-"`
 
 	// Cross-protocol request controls. These are explicit (not Passthrough)
 	// because at least two wire families understand them; each encoder maps
