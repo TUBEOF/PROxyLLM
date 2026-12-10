@@ -1,0 +1,52 @@
+name: fuzz
+
+# The fuzz targets only run their seed corpus under `go test`; fuzzing starts
+# with -fuzz. Nothing enabled it, so run each target weekly (and on demand).
+# A crasher Go writes to testdata/fuzz/<target>/ is uploaded as the artifact.
+
+on:
+  schedule:
+    - cron: '17 3 * * 1' # Mondays 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pkg: internal/routing
+            target: FuzzEmulatedCallAnswer
+          - pkg: internal/routing
+            target: FuzzWebFetchDomainGate
+          - pkg: internal/translate/anthropic
+            target: FuzzAnthropicStreamDecode
+          - pkg: internal/translate/ollama
+            target: FuzzOllamaEncodeRequest
+          - pkg: internal/translate/ollama
+            target: FuzzOllamaStreamDecode
+          - pkg: internal/translate/openai
+            target: FuzzOpenAIChatDecodeRequest
+          - pkg: internal/translate/openai
+            target: FuzzResponsesDecodeRequest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: fuzz ${{ matrix.target }}
+        run: go test -run='^$' -fuzz='${{ matrix.target }}' -fuzztime=60s ./${{ matrix.pkg }}
+      - name: upload corpus
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: ${{ matrix.pkg }}/testdata/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
