@@ -412,8 +412,15 @@ def mock_pinned_dual(mockserver: str, cli: str, turns: list[tuple[str, str]],
 
 
 def mock_fallback(mockserver: str, text: str, streaming: bool, model: str = MODEL) -> None:
-    _mock_expectation(mockserver, {"text": text, "streaming": streaming}, 10,
-                      matcher={"stream": True} if streaming else None, model=model)
+    # The fallback answers WHATEVER shape the CLI sends: the streaming flag
+    # describes the scenario's own turns, but a utility call of the same CLI
+    # may use the other wire mode (the newer CLIs stream their auxiliary
+    # small-model requests); answering the wrong mode makes the proxy read a
+    # stream that ends without a terminal event. Both shapes, one text.
+    _mock_expectation(mockserver, {"text": text, "streaming": True}, 10,
+                      matcher={"stream": True}, model=model)
+    _mock_expectation(mockserver, {"text": text, "streaming": False}, 9,
+                      model=model)
 
 
 def turn_requests(reqs: list[dict], prompt: str, cli: str = "",
