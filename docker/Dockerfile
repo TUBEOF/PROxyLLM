@@ -4,7 +4,7 @@
 # not the committed dist placeholder. Pinned to the same node major CI and
 # the workflows use (26); deps from the lockfile only (npm ci, never npm
 # install).
-FROM node:26.13.1-alpine AS webui
+FROM node:26.14.0-alpine AS webui
 
 WORKDIR /src/webui
 COPY webui/package.json webui/package-lock.json ./
