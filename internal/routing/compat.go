@@ -489,6 +489,10 @@ func applyEmulation(c Compat, req ir.Request, trace *Trace) ir.Request {
 
 	kept := make([]ir.Tool, 0, len(req.Tools))
 	removed, converted, claimed := 0, 0, 0
+	// claimedAliases carries the rename the claim performed (original client
+	// name → family): a model may still call the tool under the client's
+	// original name, and the emulation loop claims those too — never silent.
+	var claimedAliases map[string]string
 	// A forced tool_choice must follow the rename: a request that forces a
 	// tool the proxy no longer sends (or sends under a family name) gets a
 	// dangling name, and a strict upstream answers a tool-not-found 400.
@@ -515,6 +519,10 @@ func applyEmulation(c Compat, req ir.Request, trace *Trace) ir.Request {
 					choiceRewritten = true
 				}
 				kept = append(kept, emulatedToolDef(f, tool.Description, &ir.ServerToolConfig{}))
+				if claimedAliases == nil {
+					claimedAliases = map[string]string{}
+				}
+				claimedAliases[tool.Name] = f
 				claimed++
 				continue
 			}
@@ -571,6 +579,7 @@ func applyEmulation(c Compat, req ir.Request, trace *Trace) ir.Request {
 	}
 
 	req.Tools = kept
+	req.ClientToolAliases = claimedAliases
 	choiceNote := ""
 	if choiceRewritten {
 		choiceNote = "; tool_choice followed the served tool name"

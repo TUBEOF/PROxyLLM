@@ -45,7 +45,7 @@ from before the field existed, which are read as version 1.
 | `failover` | The walk moved to the next chain entry | `from`, `to`, `reason` |
 | `capability_fallback` | The capability fallback was consulted (an image described, or a fallback rejected) | `capability`, `provider_id`, `reason` |
 | `image_caption` | An image was replaced by a description | `provider_id`, `latency_ms`, `usage`, `cache_hit` |
-| `emulated_tool` | A server-tool call was answered by a web-tool account | `provider_id`, `to`, `reason` |
+| `emulated_tool` | A server-tool call was answered by a web-tool account (`to` names the tool), or a status notice about the emulation loop itself (`to` is `emulation_loop`: a mixed response, the round cap, or the loop's time budget — rendered as "Emulation", not a web-tool call). The `provider_id` names the answering account; the legacy ENV-configured emulator has no account row and is named by its fixed identity `env-firecrawl`. A failed call names the accounts the walk reached in its `reason` ("(tried accounts: …)") | `provider_id`, `to`, `reason` |
 | `emulated_tool_attempt` | One account's outcome inside an emulated call (v7) | `provider_id`, `to`, `reason` |
 | `analyze_image` | The vision `analyze_image` tool answered (ADR-018): the image + the model's own prompt went to a vision model. A declined call (mixed with client tool calls) carries the decline in `reason` instead of a model | `provider_id`, `model`, `latency_ms`, `usage`, `reason` |
 | `rejected` | The request ended without an answer, with the reason | `reason` |
@@ -74,7 +74,11 @@ terminal). `class` is the failure classification — `rate_limit`,
 ## Sub-operations come from the trace
 
 Some steps a request takes are worth their own log row: a failover, a
-capability fallback walk, an emulated web-tool call. They are **derived
+capability fallback walk, an emulated web-tool call, and a status notice
+about the emulation loop (kind `emulation_status`). Every `emulated_tool`
+row names an account as its provider, or — on a failed call — carries a
+detail that begins with `error`; an all-empty walk names the last account
+it reached. They are **derived
 from the trace by one mapping** (the same mapping the console uses), so the
 log page and the trace cannot disagree. A derived row inherits the
 request's own facts — its protocol and client key — and carries what the

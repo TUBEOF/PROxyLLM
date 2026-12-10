@@ -35,6 +35,11 @@ const (
 	// the tool name, Detail the invocation summary (query/url, outcome).
 	OpEmulatedTool OpKind = "emulated_tool"
 
+	// OpEmulationStatus: a notice about the emulation loop itself — a mixed
+	// response, the round cap, or the loop's time budget. Not a web-tool
+	// call: the row says what happened to the loop, never what a call did.
+	OpEmulationStatus OpKind = "emulation_status"
+
 	// OpAnalyzeImage: the analyze_image tool answered — the routed model's
 	// own question was sent to a vision model (ADR-018).
 	OpAnalyzeImage OpKind = "analyze_image"
@@ -161,8 +166,15 @@ func ChildOps(events []Event) []ChildOp {
 				Usage:      ev.Usage,
 			})
 		case EventEmulatedTool:
+			kind := OpEmulatedTool
+			if ev.To == emulationLoopTool {
+				// A loop notice, not a tool call: it tells what ended the
+				// loop (mixed response, round cap, time budget), so it gets
+				// its own row kind.
+				kind = OpEmulationStatus
+			}
 			ops = append(ops, ChildOp{
-				Kind: OpEmulatedTool,
+				Kind: kind,
 				To:   ev.To, Detail: ev.Reason,
 				// The emulating account that answered, so the row names the web
 				// provider and account actually used. Model stays empty: the

@@ -137,10 +137,36 @@ bug, not a client configuration issue. A forced `tool_choice` follows the
 rename (and degrades to `auto` when `server_tool_emulation=off` removes the
 definition).
 
-Claude Code 2.1.x loads tool schemas on demand (`ToolSearch`). In some turns it
-executes its own `WebSearch`/`WebFetch` client-side even when the proxy already
-claimed the definition; that is not a proxy failure — the live test reports it
-as `model_behavior`.
+**The model calling the tool under its original client name** (`tool_use`
+named `WebFetch`) happens when conversation history still names it the
+client's way. Since the proxy renamed the definition in the same request, it
+claims such a call too: the emulator answers it and the client receives the
+family's `server_tool_use` result blocks — never a `tool_use` named `WebFetch`
+(which would make Claude Code run the fetch itself). Each rename is a trace
+`alias` event. With the claim off (an empty `client_web_tools` mapping) the
+call passes through untouched as the client's own tool.
+
+Claude Code 2.1.x loads tool schemas on demand (`ToolSearch`): its **first
+request of a session carries neither `WebFetch` nor `WebSearch`** — the names
+appear only inside a hint text — and only after a `ToolSearch` round do both
+stand in the tool list, where the claim rewrites them. Tool search is on by
+default behind a gateway since Claude Code 2.1.304. In some turns the CLI
+executes its own `WebSearch`/`WebFetch` client-side even when the proxy
+already claimed the definition; that is not a proxy failure — the live test
+reports it as `model_behavior`.
+
+## The emulation rows in the log
+
+- `emulated_tool` rows name the web-tool account that served a call. The
+  legacy env-configured emulator (no account row) is named `env-firecrawl`;
+  a failed call names the accounts the walk reached ("(tried accounts: …)")
+  in its detail.
+- `emulation_status` rows are notices about the emulation loop itself, never
+  tool calls: a **mixed response** (the model also called a client tool, the
+  proxy answers its own calls once without re-dispatch), the **round cap**
+  (the loop's internal `emulation_loop` round limit reached), or the **time
+  budget** (`emulation_total_budget` exhausted). The console labels them
+  "Emulation".
 
 ## Images (paste and screenshots)
 

@@ -1353,6 +1353,93 @@ def scenario_web_turn2(cli: str, manifest: Path, home: Path, base_url: str, key:
         raise AssertionError(f"web_turn2: proxy rows not clean: {bad}")
 
 
+def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: str, key: str,
+                               mockserver: str, port: int, since: int) -> None:
+    """The model calls the CLAIMED web tool under its ORIGINAL client name
+    (tool_use "WebFetch" after the proxy renamed the definition to web_fetch):
+    the proxy must claim that call too — serve the fetch through the web-tool
+    account, re-dispatch with the page, and never hand a "WebFetch" tool_use
+    back to a client that would then fetch on its own."""
+    marker = "ORIG-" + secrets.token_hex(4)
+    page_text = f"FENCE{marker} readme content"
+    t1 = "Hello there."
+    t2 = "Use your web fetch tool to read https://example.test/readme for me."
+    final = f"{marker} fetched"
+    streaming = STREAMING[cli]
+    ms_reset(mockserver)
+    mock_pinned_dual(mockserver, cli, [(t1, "Hello.")], WEB_MODEL)
+    # The upstream answers the fetch prompt with a tool call named for the
+    # client's shape: Claude Code ships WebFetch as an ordinary client tool
+    # (the proxy claims it and the ORIGINAL name must be claimed too); the
+    # other CLIs send no web tool at all, so the model row's injected family
+    # (web_fetch) is what the call is named — the pre-existing injected path.
+    call_name = {"claude-code": "WebFetch"}.get(cli, "web_fetch")
+    tool_call = {
+        "stopReason": "tool_calls",
+        "toolCalls": [{
+            "id": "call_fetch_1",
+            "name": call_name,
+            "arguments": '{"url":"https://example.test/readme"}',
+        }],
+    }
+    turns = [(t1, "Hello."), (t2, "")]
+    _mock_expectation(mockserver, dict(tool_call, streaming=True), 210, times=1,
+                      matcher=pinned_matcher(cli, t2, 1, turns, True), model=WEB_MODEL)
+    _mock_expectation(mockserver, dict(tool_call, streaming=False), 209, times=1,
+                      matcher=pinned_matcher(cli, t2, 1, turns, False), model=WEB_MODEL)
+    mock_http_response(mockserver, "/v2/scrape", 200,
+                       json.dumps({"success": True, "data": {"markdown": page_text}},
+                                  separators=(",", ":")),
+                       100)
+    # The re-dispatch carries the fetched page. Same double pin as web_turn2:
+    # the OpenAI-chat rewrite emits a role:"tool" message, other routes fold
+    # the result into user content.
+    fetched = tool_result_json("call_fetch_1", page_text)
+    for priority, role, stream in ((220, "user", True), (219, "user", False),
+                                   (218, "tool", True), (217, "tool", False)):
+        matcher = {"messages": [{"role": role, "content": fetched}]}
+        if stream:
+            matcher["stream"] = True
+        _mock_expectation(mockserver, {"text": final, "streaming": stream},
+                          priority, matcher=matcher, model=WEB_MODEL)
+    _mock_expectation(mockserver, {"text": "ok", "streaming": True}, 12, model=WEB_MODEL,
+                      matcher={"stream": True})
+    _mock_expectation(mockserver, {"text": "ok", "streaming": False}, 11, model=WEB_MODEL)
+
+    name, run_dir = start_cell(cli, manifest, home, base_url, key, "web_original_name", model=WEB_MODEL)
+    try:
+        submit(name, cli, t1)
+        wait_pane(name, "Hello.", 120, "original-name turn 1")
+        submit(name, cli, t2)
+        wait_pane(name, marker, 180, "original-name turn 2")
+    finally:
+        finish_cell(name, run_dir)
+
+    reqs = ms_requests(mockserver)
+    if not any(r.get("path") == "/v2/scrape" for r in reqs):
+        raise AssertionError("web_original_name: the proxy never served the fetch "
+                             "(the WebFetch-named call was not claimed by the emulation)")
+    redispatch = [r for r in reqs if r.get("path") == UPSTREAM_PATH
+                  and marker[5:] + " readme" in json.dumps(r.get("body"))]
+    if not redispatch:
+        raise AssertionError("web_original_name: no re-dispatched request carries the fetched page")
+    rows = wait_proxy_rows(home, since, 1)
+    if not rows:
+        raise AssertionError("web_original_name: the proxy logged no request row")
+    bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
+    if bad:
+        raise AssertionError(f"web_original_name: proxy rows not clean: {bad}")
+
+
+def tool_result_json(tool_use_id: str, text: str) -> str:
+    """The exact model-facing fetch result payload the proxy re-dispatches
+    (resultPayloadForModel's web_fetch shape, compact, key order = struct)."""
+    return json.dumps({"tool_use_id": tool_use_id, "content": {
+        "url": "https://example.test/readme", "source": "text",
+        "media_type": "text/plain", "data": text,
+    }}, separators=(",", ":"))
+
+
 # The CLI's own tool that reads the seeded work/notes.txt. The file's marker
 # must ride the tool result back into the re-dispatched conversation. Names and
 # argument shapes verified against the pinned builds (codex 0.166.0 declares
@@ -1746,6 +1833,7 @@ SCENARIOS.update({
     "fault_malformed_sse": scenario_fault_malformed_sse,
     "web_turn2": scenario_web_turn2,
     "toolsearch_flow": scenario_toolsearch_flow,
+    "web_original_name": scenario_web_original_name,
     "multi_turn": scenario_multi_turn,
     "large_output": scenario_large_output,
     "answer_headless": scenario_answer_headless,

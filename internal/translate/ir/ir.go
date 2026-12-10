@@ -394,6 +394,14 @@ type Request struct {
 	// disposition only.
 	ContextManagement []ContextEdit `json:"-"`
 
+	// ClientToolAliases maps claimed client tool names (e.g. WebFetch) to the
+	// emulated web-tool family the compat layer renamed their definition to
+	// (e.g. web_fetch). The emulation loop consults it so a model call still
+	// using the ORIGINAL client name is claimed by the proxy, not surfaced to
+	// the client as a tool_use it never declared. Set only by the compat
+	// policy; no codec decodes or emits it.
+	ClientToolAliases map[string]string `json:"-"`
+
 	// Cross-protocol request controls. These are explicit (not Passthrough)
 	// because at least two wire families understand them; each encoder maps
 	// what its protocol supports and leaves the rest to the trace.

@@ -152,7 +152,7 @@ func emulators(list []EmulatorEntry) []Emulator {
 
 // Search answers one web_search invocation, walking the family list.
 func (p *EmulatorPool) Search(ctx context.Context, query string, st ir.ServerToolConfig) ([]ir.WebSearchResultItem, error) {
-	out, _, err := p.SearchTraced(ctx, query, st, nil)
+	out, _, _, err := p.SearchTraced(ctx, query, st, nil)
 	return out, err
 }
 
@@ -160,11 +160,12 @@ func (p *EmulatorPool) Search(ctx context.Context, query string, st ir.ServerToo
 // in the trace, reporting which account answered. It is a concrete method (not
 // part of the Emulator interface) so the executor can pass the trace when the
 // configured emulator is a pool; a single emulator has no walk to report and
-// keeps using the plain method.
-func (p *EmulatorPool) SearchTraced(ctx context.Context, query string, st ir.ServerToolConfig, trace *Trace) ([]ir.WebSearchResultItem, string, error) {
+// keeps using the plain method. The third return names the accounts the walk
+// reached (comma-joined) — what a failed or all-empty walk reports in the row.
+func (p *EmulatorPool) SearchTraced(ctx context.Context, query string, st ir.ServerToolConfig, trace *Trace) ([]ir.WebSearchResultItem, string, string, error) {
 	list := p.searchSnapshot()
 	var out []ir.WebSearchResultItem
-	by, err := p.walk(list, trace, "web_search", func(e Emulator) (bool, error) {
+	answeredBy, tried, err := p.walk(list, trace, "web_search", func(e Emulator) (bool, error) {
 		found, err := e.Search(ctx, query, st)
 		if err != nil {
 			// Leave out as it is: a failed attempt has no answer to offer.
@@ -174,22 +175,23 @@ func (p *EmulatorPool) SearchTraced(ctx context.Context, query string, st ir.Ser
 		// An empty result set is a successful answer with nothing in it.
 		return len(found) == 0, nil
 	})
-	return out, by, err
+	return out, answeredBy, tried, err
 }
 
 // Fetch answers one web_fetch invocation, walking the family list.
 func (p *EmulatorPool) Fetch(ctx context.Context, url string, st ir.ServerToolConfig) (*ir.WebFetchContent, error) {
-	out, _, err := p.FetchTraced(ctx, url, st, nil)
+	out, _, _, err := p.FetchTraced(ctx, url, st, nil)
 	return out, err
 }
 
-// FetchTraced is Fetch with the account walk recorded in the trace.
-func (p *EmulatorPool) FetchTraced(ctx context.Context, url string, st ir.ServerToolConfig, trace *Trace) (*ir.WebFetchContent, string, error) {
+// FetchTraced is Fetch with the account walk recorded in the trace. The third
+// return names the accounts the walk reached (comma-joined).
+func (p *EmulatorPool) FetchTraced(ctx context.Context, url string, st ir.ServerToolConfig, trace *Trace) (*ir.WebFetchContent, string, string, error) {
 	p.mu.RLock()
 	list := append([]EmulatorEntry(nil), p.fetch...)
 	p.mu.RUnlock()
 	var out *ir.WebFetchContent
-	by, err := p.walk(list, trace, "web_fetch", func(e Emulator) (bool, error) {
+	answeredBy, tried, err := p.walk(list, trace, "web_fetch", func(e Emulator) (bool, error) {
 		page, err := e.Fetch(ctx, url, st)
 		if err != nil {
 			return false, err
@@ -199,7 +201,7 @@ func (p *EmulatorPool) FetchTraced(ctx context.Context, url string, st ir.Server
 		// could not serve — is empty, not an answer.
 		return page == nil || strings.TrimSpace(page.Data) == "", nil
 	})
-	return out, by, err
+	return out, answeredBy, tried, err
 }
 
 // walk tries each account in order with a three-way outcome:
@@ -219,15 +221,20 @@ func (p *EmulatorPool) FetchTraced(ctx context.Context, url string, st ir.Server
 // methods, so every existing implementation and fake is unaffected.
 //
 // It returns the id of the account that ANSWERED (non-empty), for the caller's
-// trace detail: "" when none did.
-func (p *EmulatorPool) walk(list []EmulatorEntry, trace *Trace, tool string, try func(Emulator) (empty bool, err error)) (string, error) {
+// trace detail: "" when none did — alongside the comma-joined ids of every
+// account the walk reached, which is what a failed or all-empty walk reports.
+func (p *EmulatorPool) walk(list []EmulatorEntry, trace *Trace, tool string, try func(Emulator) (empty bool, err error)) (string, string, error) {
 	var last error
 	answeredEmpty := false
 	answeredBy := ""
+	var tried []string
 
 	for _, e := range p.attemptOrder(list) {
 		if e.Emulator == nil {
 			continue
+		}
+		if e.ID != "" {
+			tried = append(tried, e.ID)
 		}
 		empty, err := try(e.Emulator)
 		if err != nil {
@@ -240,15 +247,16 @@ func (p *EmulatorPool) walk(list []EmulatorEntry, trace *Trace, tool string, try
 		if !empty {
 			p.noteAttempt(trace, tool, e.ID, "answered")
 			answeredBy = e.ID
-			return answeredBy, nil
+			return answeredBy, strings.Join(tried, ", "), nil
 		}
 		p.noteAttempt(trace, tool, e.ID, "empty")
 		answeredEmpty = true
 	}
+	joined := strings.Join(tried, ", ")
 	if answeredEmpty {
-		return "", nil
+		return "", joined, nil
 	}
-	return "", last
+	return "", joined, last
 }
 
 // attemptOrder returns the accounts to try, in list order, with cooling
@@ -285,7 +293,9 @@ func (p *EmulatorPool) healthy(id string, now time.Time) bool {
 // failed emuFailureThreshold times in a row, doubling the window up to the
 // ceiling.
 func (p *EmulatorPool) reportFailure(id string) {
-	if id == "" {
+	if id == "" || id == EnvEmulatorName {
+		// No account row (or the env emulator's fixed identity): nothing to
+		// circuit — the env path has no account state and must stay reachable.
 		return
 	}
 	p.circuitsMu.Lock()

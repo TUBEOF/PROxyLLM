@@ -35,6 +35,10 @@ type Emulator interface {
 // operators bound invocations with max_uses.
 const maxEmulationRounds = 32
 
+// emulationLoopTool is the pseudo tool name the three loop notices carry in
+// their trace event ("emulation_loop") — distinguishable from a real call.
+const emulationLoopTool = "emulation_loop"
+
 // emulatedToolInput is the documented input object of both web tool
 // families: query for web_search, url for web_fetch.
 type emulatedToolInput struct {
@@ -92,6 +96,7 @@ func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry,
 
 	for round := 0; ; round++ {
 		usage = addUsage(usage, resp.Usage)
+		resp = claimAliasCalls(resp, defs, req.ClientToolAliases, trace)
 
 		// Split the response's tool calls: web-tool emulations (answered via
 		// the emulator), the vision tool (answered via the vision fallbacks,
@@ -146,14 +151,14 @@ func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry,
 				}
 			}
 			if answered > 0 {
-				trace.EmulatedTool("emulation_loop", "",
+				trace.EmulatedTool(emulationLoopTool, "",
 					fmt.Sprintf("mixed response: answered %d emulated call(s) without re-dispatch", answered), 0)
 			}
 			resp = respWithContent(resp, parts)
 			return finishEmulated(resp, synth, usage), nil
 		}
 		if round >= maxEmulationRounds {
-			trace.EmulatedTool("emulation_loop", "",
+			trace.EmulatedTool(emulationLoopTool, "",
 				fmt.Sprintf("round cap %d reached; returning last upstream response", maxEmulationRounds), 0)
 			return finishEmulated(dropUnansweredEmulated(resp, defs, state, trace,
 				"not answered: emulation round cap reached"), synth, usage), nil
@@ -163,7 +168,7 @@ func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry,
 		// request ends with it rather than with an error — the same posture the
 		// round cap takes.
 		if ctx.Err() != nil {
-			trace.EmulatedTool("emulation_loop", "",
+			trace.EmulatedTool(emulationLoopTool, "",
 				"emulation budget exhausted ("+e.cfg.EmulationTotalBudget.String()+
 					"); returning what the tools answered so far", 0)
 			return finishEmulated(dropUnansweredEmulated(resp, defs, state, trace,
@@ -247,13 +252,13 @@ func (e *Executor) answerEmulated(ctx context.Context, call ir.ToolCallPart, st 
 		if strings.TrimSpace(in.Query) == "" {
 			return fail(errCodeInvalidToolInput, "missing query")
 		}
-		items, by, err := searchVia(callCtx, emu, in.Query, st, trace)
+		items, by, tried, err := searchVia(callCtx, emu, in.Query, st, trace)
 		if err != nil {
-			return fail(errCodeEmulatorUnavailable, "emulator search failed: "+callErrReason(callCtx, err, e.cfg.EmulationCallBudget))
+			return fail(errCodeEmulatorUnavailable, "emulator search failed"+triedNote(tried)+": "+callErrReason(callCtx, err, e.cfg.EmulationCallBudget))
 		}
 		res.Search = items
 		uses[call.Name]++
-		trace.EmulatedTool(call.Name, by, emuSummary(fmt.Sprintf("query %q → %d result(s)", in.Query, len(items)), by), elapsed())
+		trace.EmulatedTool(call.Name, rowAccount(by, tried), emuSummary(fmt.Sprintf("query %q → %d result(s)", in.Query, len(items)), by), elapsed())
 
 	case "web_fetch":
 		if strings.TrimSpace(in.URL) == "" {
@@ -269,9 +274,9 @@ func (e *Executor) answerEmulated(ctx context.Context, call ir.ToolCallPart, st 
 		if !allowed {
 			return fail(code, "url rejected by domain filters")
 		}
-		fc, by, err := fetchVia(callCtx, emu, in.URL, st, trace)
+		fc, by, tried, err := fetchVia(callCtx, emu, in.URL, st, trace)
 		if err != nil {
-			return fail(errCodeEmulatorUnavailable, "emulator fetch failed: "+callErrReason(callCtx, err, e.cfg.EmulationCallBudget))
+			return fail(errCodeEmulatorUnavailable, "emulator fetch failed"+triedNote(tried)+": "+callErrReason(callCtx, err, e.cfg.EmulationCallBudget))
 		}
 		// An account that has nothing to give hands back a non-nil page with
 		// no content: Firecrawl answers HTTP 200 even for a page it could not
@@ -285,7 +290,7 @@ func (e *Executor) answerEmulated(ctx context.Context, call ir.ToolCallPart, st 
 		// untouched: it decides which ACCOUNT serves the call, not what the
 		// client is told.
 		if fc == nil || strings.TrimSpace(fc.Data) == "" {
-			return fail(errCodeURLNotAccessible, "the page could not be retrieved")
+			return fail(errCodeURLNotAccessible, "the page could not be retrieved"+triedNote(tried))
 		}
 		// max_content_tokens bounds what enters the context (reference:
 		// "If the fetched content exceeds this limit, the tool truncates
@@ -311,7 +316,7 @@ func (e *Executor) answerEmulated(ctx context.Context, call ir.ToolCallPart, st 
 		}
 		res.Fetch = fc
 		uses[call.Name]++
-		trace.EmulatedTool(call.Name, by, emuSummary("fetched "+in.URL, by), elapsed())
+		trace.EmulatedTool(call.Name, rowAccount(by, tried), emuSummary("fetched "+in.URL, by), elapsed())
 
 	default:
 		return fail(errCodeInvalidToolInput, "unknown emulated tool "+call.Name)
@@ -408,24 +413,54 @@ func (e *Executor) answerEmulatedRound(
 	return parts, results, usage
 }
 
+// EnvEmulatorName is the fixed identity the trace names for the single
+// (non-pool) emulator the production wiring attaches — the ENV-Firecrawl
+// path. An env-configured emulator has no account row to attribute the call
+// to, so the trace must not leave the provider column empty either.
+const EnvEmulatorName = "env-firecrawl"
+
 // searchVia and fetchVia call the emulator, using the pool's traced variants
 // when the configured emulator IS a pool. The interface stays two methods (a
 // single emulator has no account walk to report), and the pool records each
-// account's outcome in the trace while telling the caller which one answered.
-func searchVia(ctx context.Context, emu Emulator, query string, st ir.ServerToolConfig, trace *Trace) ([]ir.WebSearchResultItem, string, error) {
+// account's outcome in the trace while telling the caller which one answered
+// and which it reached.
+func searchVia(ctx context.Context, emu Emulator, query string, st ir.ServerToolConfig, trace *Trace) ([]ir.WebSearchResultItem, string, string, error) {
 	if p, ok := emu.(*EmulatorPool); ok {
 		return p.SearchTraced(ctx, query, st, trace)
 	}
 	items, err := emu.Search(ctx, query, st)
-	return items, "", err
+	return items, EnvEmulatorName, "", err
 }
 
-func fetchVia(ctx context.Context, emu Emulator, url string, st ir.ServerToolConfig, trace *Trace) (*ir.WebFetchContent, string, error) {
+func fetchVia(ctx context.Context, emu Emulator, url string, st ir.ServerToolConfig, trace *Trace) (*ir.WebFetchContent, string, string, error) {
 	if p, ok := emu.(*EmulatorPool); ok {
 		return p.FetchTraced(ctx, url, st, trace)
 	}
 	page, err := emu.Fetch(ctx, url, st)
-	return page, "", err
+	return page, EnvEmulatorName, "", err
+}
+
+// triedNote phrases the accounts a failed walk reached (" (tried accounts:
+// a, b)") — "" when the walk reached none.
+func triedNote(tried string) string {
+	if tried == "" {
+		return ""
+	}
+	return " (tried accounts: " + tried + ")"
+}
+
+// rowAccount picks the account an emulated-tool row names: the one that
+// answered, else the last account the walk reached (an all-empty answer comes
+// from that one), else "".
+func rowAccount(by, tried string) string {
+	if by != "" {
+		return by
+	}
+	if tried == "" {
+		return ""
+	}
+	ids := strings.Split(tried, ", ")
+	return ids[len(ids)-1]
 }
 
 // emuSummary appends the account that answered, when the walk named one. The
@@ -574,6 +609,32 @@ func dropUnansweredEmulated(resp ir.Response, defs map[string]ir.Tool, state *vi
 		surfaced = append(surfaced, part)
 	}
 	return respWithContent(resp, surfaced)
+}
+
+// claimAliasCalls rewrites tool calls that arrived under a claimed client
+// tool's ORIGINAL name (e.g. WebFetch) to the emulated family (web_fetch), so
+// the loop claims them like any other emulated call. A model does this when
+// conversation history still names the tool the client's way, though the
+// definition the proxy served says the family name. Every rename is traced —
+// never silent.
+func claimAliasCalls(resp ir.Response, defs map[string]ir.Tool, aliases map[string]string, trace *Trace) ir.Response {
+	for i, part := range resp.Content {
+		call, ok := part.(ir.ToolCallPart)
+		if !ok || call.Name == "" {
+			continue
+		}
+		if _, emulated := defs[call.Name]; emulated {
+			continue
+		}
+		if family := aliases[call.Name]; family != "" && defs[family].Emulated {
+			original := call.Name
+			call.Name = family
+			resp.Content[i] = call
+			trace.add(Event{Type: EventAlias, From: original, To: family,
+				Reason: "emulated call answered under the original client tool name"})
+		}
+	}
+	return resp
 }
 
 // respWithContent returns resp with its content replaced (the mixed-corner

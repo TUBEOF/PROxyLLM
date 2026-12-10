@@ -90,7 +90,9 @@ export function eventTitle(ev: TraceEvent, names?: Map<string, string>): string 
     case 'rotation':
       return `Rotation ${arrow(ev.from, ev.to)}`;
     case 'emulated_tool':
-      return `Emulated ${ev.to || 'tool'}`;
+      // The emulation_loop pseudo-tool is a status notice about the loop
+      // itself (mixed response, round cap, time budget), not a web-tool call.
+      return ev.to === 'emulation_loop' ? 'Emulation' : `Emulated ${ev.to || 'tool'}`;
     case 'rejected':
       return 'Rejected';
     case 'capability_fallback':
@@ -130,6 +132,7 @@ function eventSeverity(ev: TraceEvent): string {
     case 'capability_fallback':
       return 'sev-warn';
     case 'emulated_tool':
+      if (ev.to === 'emulation_loop') return 'sev-warn';
       return 'sev-up';
     default:
       return 'sev-info';
@@ -211,6 +214,8 @@ export function childTitle(c: ChildLog): string {
       return 'Image caption';
     case 'emulated_tool':
       return `Web tool: ${c.to_ref || '—'}`;
+    case 'emulation_status':
+      return 'Emulation';
     default:
       return c.kind;
   }
