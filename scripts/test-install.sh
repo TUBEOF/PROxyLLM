@@ -111,9 +111,10 @@ awk '/^\[features\]/{f=1;next} /^\[/{f=0} f && /^web_search = true/{found=1} END
 awk '/^\[profiles\.p\]/{f=1;next} /^\[/{f=0} f && /^model = "gpt-5"/{found=1} END{exit !found}' "$CODEX" \
   || fail "Codex: a profile's own model key was removed"
 
-grep -q '"providers"' "$OPENCODE" || fail "OpenCode providers key missing (the documented shape)"
-grep -q '"package": "@opencode/ai/providers/openai-compatible"' "$OPENCODE" \
-  || fail "OpenCode package missing"
+grep -q '"provider"' "$OPENCODE" || fail "OpenCode provider key missing (the documented shape)"
+grep -q '"npm": "@ai-sdk/openai-compatible"' "$OPENCODE" \
+  || fail "OpenCode npm package missing"
+grep -q '"options"' "$OPENCODE" || fail "OpenCode options block missing"
 grep -q '"baseURL"' "$OPENCODE" || fail "OpenCode baseURL missing"
 grep -q "$KEY" "$OPENCODE" || fail "OpenCode config must carry the key (the file is 0600)"
 perms=$(stat -c %a "$OPENCODE" 2>/dev/null || stat -f %p "$OPENCODE")
@@ -176,7 +177,7 @@ menu_pick() {
   # The keys ride stdin from a file (KEY_FD=0); the menu answers on its
   # stdout, drawn to stderr. The pipeline is never a set -e tripwire: its
   # result shows up in the assertions below.
-  printf "$1" | KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+  printf '%b' "$1" | KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
     source "'"$ROOT"'/scripts/install.sh"
     KEY_FD=0
     s=$(menu_choose "pick:" '"$2"') || s="<esc>"
@@ -201,6 +202,23 @@ m=$(KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
     printf %s "$s"' <"$WORK/menu.keys" 2>/dev/null || true)
 [ "$m" = "a, c" ] || fail "multi menu picked $m, want a, c"
 pass "keyboard menus: arrows, j/k, Enter, Space, Escape"
+
+# A remembered value list (the state's "clis") preselects the multi marks;
+# a single menu ignores it.
+printf '\r' >"$WORK/menu.pre.keys"
+m=$(KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    KEY_FD=0
+    s=$(MENU_PRE="a, c" menu_choose -m "pick:" a b c) || s="<esc>"
+    printf %s "$s"' <"$WORK/menu.pre.keys" 2>/dev/null || true)
+[ "$m" = "a, c" ] || fail "MENU_PRE did not preselect (got $m)"
+m=$(KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    KEY_FD=0
+    s=$(MENU_PRE="b" menu_choose "pick:" a b c) || s="<esc>"
+    printf %s "$s"' <"$WORK/menu.pre.keys" 2>/dev/null || true)
+[ "$m" = "a" ] || fail "MENU_PRE leaked into the single menu (got $m)"
+pass "keyboard menus: MENU_PRE preselects multi only"
 
 # --- the key never leaves the files it belongs to ---
 if grep -q "$KEY" "$HOME_DIR/.config/proxyllm/installer.json"; then

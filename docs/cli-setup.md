@@ -37,7 +37,7 @@ environment:
 |---|---|---|
 | Claude Code | `~/.claude/settings.json` | `env`: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` |
 | Codex | `~/.codex/config.toml` | `model`, `model_provider = "proxyllm"`, `model_reasoning_effort`, `[model_providers.proxyllm]` (`base_url`, `wire_api = "responses"`, `env_key = "PROXYLLM_API_KEY"`, `model_catalog_url`), `[features] api_key_model_discovery = true` |
-| OpenCode | `~/.config/opencode/opencode.json` | `providers.proxyllm` (`package: "@opencode/ai/providers/openai-compatible"`, `settings.baseURL`, `settings.apiKey`, `models`, max 20) and the default `model` |
+| OpenCode | `~/.config/opencode/opencode.json` | `provider.proxyllm` (`npm: "@ai-sdk/openai-compatible"`, `options.baseURL`, `options.apiKey`, `models`, max 20) and the default `model` |
 
 The client key is written to Claude Code's settings and to the OpenCode
 provider block — both files are `chmod 600` and carry the credential by

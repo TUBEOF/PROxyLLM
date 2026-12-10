@@ -87,7 +87,7 @@ read_key() {
 # (a real terminal opened read-write), else on stderr — a key fd that is a
 # plain file or pipe answers reads only.
 menusay() {
-  printf '%s\n' "$*" >&"${KEY_FD:-$TTY_FD}" 2>/dev/null ||
+  printf '%s\n' "$*" >"${KEY_FD:-$TTY_FD}" 2>/dev/null ||
     printf '%s\n' "$*" >&2
 }
 
@@ -108,6 +108,27 @@ menu_choose() {
   local sel=${MENU_START:-0}
   [ "$sel" -ge "$n" ] && sel=0
   local i key marks="" redraw=$(( n + 1 ))
+  if [ "$multi" = 1 ] && [ -n "${MENU_PRE:-}" ]; then
+    # MENU_PRE (csv of item values) preselects the multi marks; unknown
+    # values are ignored. A single menu never preselects.
+    local -a want=()
+    # Entries may carry the joiner's space ("a, c"); match trimmed values.
+    IFS=',' read -r -a want <<<"$MENU_PRE"
+    for i in "${!want[@]}"; do
+      want[i]="${want[i]#"${want[i]%%[![:space:]]*}"}"
+      want[i]="${want[i]%"${want[i]##*[![:space:]]}"}"
+    done
+    local k on
+    for i in "${!items[@]}"; do
+      on=0
+      for k in "${!want[@]}"; do
+        [ "${want[k]}" = "${items[i]}" ] && on=1
+      done
+      marks+="$on"
+    done
+  else
+    while (( ${#marks} < n )); do marks+="0"; done
+  fi
   while (( ${#marks} < n )); do marks+="0"; done
   while :; do
     printf '\033[%dA\033[J' "$redraw" 2>/dev/null | menusay ""
@@ -215,8 +236,21 @@ select_clis() {
   fi
   # Arrow-key multi-select; Escape or Enter-with-nothing leaves nothing
   # selected (the caller prints a summary and offers the rerun).
+  # Preselect the remembered CLIs that are still detected; Enter accepts
+  # them as they stand.
+  local -a remembered=()
+  local pre="" d c
+  if [ -n "$STATE_CLIS" ]; then
+    # Reads both join styles: space (older state) and comma.
+    IFS=',' read -r -a remembered <<<"${STATE_CLIS// /,}"
+    for c in "${remembered[@]}"; do
+      for d in "${DETECTED[@]}"; do
+        [ "$c" = "$d" ] && pre="${pre:+$pre,}$c"
+      done
+    done
+  fi
   local picked
-  if ! picked=$(menu_choose -m "Select the CLIs to configure (space toggles, Enter confirms):" \
+  if ! picked=$(MENU_PRE="$pre" menu_choose -m "Select the CLIs to configure (space toggles, Enter confirms):" \
       "${DETECTED[@]}"); then
     return
   fi
@@ -254,12 +288,13 @@ pick_haiku_model() {
 }
 
 choose_model() {
-  # choose_model MAIN_SUGGESTION PRESELECT — the menu lists the proxy's
-  # models; Enter accepts the highlighted one (the remembered choice when
-  # it is in the list, else the suggestion). Without a key fd the
-  # suggestion is the answer.
-  local default="$1" pre="${2:-}" pick
-  if ! pick=$(menu_choose "Model (Enter accepts the highlighted one):" $MODELS); then
+  # choose_model MAIN_SUGGESTION — the menu lists the proxy's models; Enter
+  # accepts the highlighted one; without a key fd the suggestion is the
+  # answer.
+  local default="$1" pick
+  local -a items=()
+  readarray -t items <<<"$MODELS"
+  if ! pick=$(menu_choose "Model (Enter accepts the highlighted one):" "${items[@]}"); then
     printf '%s\n' "$default"
     return
   fi
@@ -269,12 +304,12 @@ choose_model() {
 # MENU_START_FROM prints the menu start index for a remembered model
 # (0 when it is absent — the suggestion leads).
 MENU_START_FROM() {
-  local want="$1" list="$2" i=0
-  [ -n "$want" ] || { printf 0; return; }
+  local needle="$1" haystack="$2" i=0
+  [ -n "$needle" ] || { printf 0; return; }
   while IFS= read -r m; do
-    if [ "$m" = "$want" ]; then printf '%s' "$i"; return; fi
+    if [ "$m" = "$needle" ]; then printf '%s' "$i"; return; fi
     i=$((i + 1))
-  done <<<"$list"
+  done <<<"$haystack"
   printf 0
 }
 
@@ -508,21 +543,21 @@ else:
         data = json.loads(text)
     except ValueError:
         sys.exit("error: existing opencode.json is not valid JSON")
-providers = data.setdefault("providers", {})
+providers = data.setdefault("provider", {})
 models = {}
 for name in os.environ["OPENCODE_MODELS"].splitlines()[:20]:
     if name:
         models[name] = {}
 entry = {
+    "npm": "@ai-sdk/openai-compatible",
     "name": "PROxyLLM",
-    "package": "@opencode/ai/providers/openai-compatible",
-    "settings": {
+    "options": {
         "baseURL": os.environ["OPENCODE_BASE"] + "/v1",
     },
     "models": models,
 }
 if os.environ["OPENCODE_KEY"]:
-    entry["settings"]["apiKey"] = os.environ["OPENCODE_KEY"]
+    entry["options"]["apiKey"] = os.environ["OPENCODE_KEY"]
 providers["proxyllm"] = entry
 data["model"] = "proxyllm/" + os.environ["OPENCODE_MODEL"]
 with open(path, "w", encoding="utf-8") as fh:
@@ -731,7 +766,7 @@ state_save() {
 import json, os, sys
 data = {"url": os.environ["S_URL"], "model": os.environ["S_MODEL"],
         "effort": os.environ["S_EFFORT"],
-        "clis": [c for c in os.environ["S_CLIS"].split(",") if c]}
+        "clis": [c.strip() for c in os.environ["S_CLIS"].replace(" ", ",").split(",") if c.strip()]}
 if os.environ["S_SMALL"] != "":
     data["small_model"] = os.environ["S_SMALL"]
 os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
@@ -807,12 +842,14 @@ verify() {
   [ "$DRY_RUN" = 1 ] && return 0
   local body model
   model="${STATE_MODEL_PICKED:-$(printf '%s\n' "$MODELS" | head -n 1)}"
-  body=$(curl -fsS --max-time 30 -X POST "$PROXY_URL/v1/chat/completions" \
+  if body=$(curl -fsS --max-time 30 -X POST "$PROXY_URL/v1/chat/completions" \
       -H "Authorization: Bearer $PROXY_KEY" \
       -H "Content-Type: application/json" \
-      -d "{\"model\":\"$model\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}" ) \
-    && log "Verify: one completion answered through the proxy (model $model)." \
-    || log "Verify: the one-token probe failed — check the proxy log before starting the CLIs."
+      -d "{\"model\":\"$model\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}"); then
+    log "Verify: one completion answered through the proxy (model $model)."
+  else
+    log "Verify: the one-token probe failed — check the proxy log before starting the CLIs."
+  fi
 }
 
 # closing_page prints the start command per configured CLI.
