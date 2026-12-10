@@ -15,12 +15,15 @@ import (
 // start; malformed values error, never silently default.
 
 func TestLoadMasterKey_EnvHex(t *testing.T) {
-	key, _, err := LoadMasterKey(strings.Repeat("ab", 32), true, "")
+	key, generated, err := LoadMasterKey(strings.Repeat("ab", 32), true, "")
 	if err != nil {
 		t.Fatalf("ENV hex: %v", err)
 	}
 	if len(key) != 32 {
 		t.Errorf("key length: got %d", len(key))
+	}
+	if generated {
+		t.Error("an ENV-supplied key must not report as generated — the caller warns on generated-over-existing-data")
 	}
 }
 
@@ -40,11 +43,11 @@ func TestLoadMasterKey_EnvBase64(t *testing.T) {
 }
 
 func TestLoadMasterKey_EnvMalformed(t *testing.T) {
-	if _, _, err := LoadMasterKey("not-hex-not-base64!!!", true, ""); err == nil {
-		t.Error("malformed ENV key must error")
+	if _, generated, err := LoadMasterKey("not-hex-not-base64!!!", true, ""); err == nil || generated {
+		t.Errorf("malformed ENV key = (generated %v, err %v), want an error and not generated", generated, err)
 	}
-	if _, _, err := LoadMasterKey("abcd", true, ""); err == nil {
-		t.Error("short ENV key must error (32 bytes required)")
+	if _, generated, err := LoadMasterKey("abcd", true, ""); err == nil || generated {
+		t.Errorf("short ENV key = (generated %v, err %v), want an error and not generated", generated, err)
 	}
 }
 
@@ -52,12 +55,15 @@ func TestLoadMasterKey_KeyfileGenerated(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "master.key")
 
-	key, _, err := LoadMasterKey("", false, path)
+	key, generated, err := LoadMasterKey("", false, path)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	if len(key) != 32 {
 		t.Errorf("generated key length: %d", len(key))
+	}
+	if !generated {
+		t.Error("a first-start keyfile must report as generated")
 	}
 
 	// File exists, 0600, and re-loading returns the SAME key.
