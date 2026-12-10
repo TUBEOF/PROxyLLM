@@ -10,27 +10,43 @@ curl -fsSL -o install.sh https://raw.githubusercontent.com/TUBEOF/PROxyLLM/main/
 bash install.sh
 ```
 
-## What it asks and what it writes
+## The pass
 
-1. **Proxy URL** (default `http://localhost:8080`) and a client key
-   (`pk_…`, hidden input). It probes `GET /v1/models`; on failure it stops
-   before writing anything.
-2. **Installed CLIs** via `command -v claude codex opencode`; missing ones are
-   named with their official install link.
-3. **Selection** by number (`1 3`), `all` or `none`.
-4. Per CLI: a default model from the probe (Claude Code prefers an id
-   containing `claude`/`anthropic` for its gateway picker), then:
+One pass, keyboard-driven (arrow keys move, Enter picks, Space toggles a
+multi-select, Escape steps back); the non-interactive path answers from the
+environment:
+
+1. **Connect** — the proxy URL (default `http://localhost:8080`, the last
+   run's answer preselected) and the client key (hidden input). The installer
+   probes `GET /v1/models`; on failure it stops before writing anything.
+2. **CLIs** — a multi-select menu of the detected ones (`claude`, `codex`,
+   `opencode`); missing ones are named with their official install link.
+3. **Per CLI** — model, then (where the CLI has one) the small-helper model
+   and the reasoning effort. Every menu starts on the last run's choice.
+4. **Configure?** — one confirmation before anything is written.
+5. **Write** — see the merge rules below.
+6. **Verify** — one real one-token completion through the proxy with the
+   chosen model; a failed start surfaces here, not in the CLI's first
+   session.
+7. **Closing page** — the start command per CLI: `claude`, `codex` (which
+   reads `PROXYLLM_API_KEY` from the environment), `opencode`.
+
+## What it writes
 
 | CLI | File | What is written |
 |---|---|---|
 | Claude Code | `~/.claude/settings.json` | `env`: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` |
 | Codex | `~/.codex/config.toml` | `model`, `model_provider = "proxyllm"`, `model_reasoning_effort`, `[model_providers.proxyllm]` (`base_url`, `wire_api = "responses"`, `env_key = "PROXYLLM_API_KEY"`, `model_catalog_url`), `[features] api_key_model_discovery = true` |
-| OpenCode | `~/.config/opencode/opencode.json` | `provider.proxyllm` (OpenAI-compatible package, `baseURL`, static `models` blocks, max 20) and the default `model` |
+| OpenCode | `~/.config/opencode/opencode.json` | `providers.proxyllm` (`package: "@opencode/ai/providers/openai-compatible"`, `settings.baseURL`, `settings.apiKey`, `models`, max 20) and the default `model` |
 
-The client key is written to Claude Code's settings (that file carries the
-credential by design) and **never** to Codex or OpenCode: both read it from
-the `PROXYLLM_API_KEY` environment variable. Existing keys you set yourself are
-preserved; the installer changes only the keys above.
+The client key is written to Claude Code's settings and to the OpenCode
+provider block — both files are `chmod 600` and carry the credential by
+design. Codex reads `PROXYLLM_API_KEY` from the environment (its
+`env_key`): the installer offers to append the export to the shell startup
+file (`~/.bashrc` / `~/.zshrc`), and never writes the key into `config.toml`.
+
+Choices (URL, models, effort, the selected CLIs — never the key) persist in
+`~/.config/proxyllm/installer.json` and come back preselected.
 
 ## Flags and environment
 
@@ -44,7 +60,7 @@ preserved; the installer changes only the keys above.
 |---|---|
 | `PROXYLLM_URL` | proxy base URL |
 | `PROXYLLM_API_KEY` | the `pk_…` client key |
-| `PROXYLLM_CLIS` | comma list, e.g. `claude,codex` (skips detection and prompts) |
+| `PROXYLLM_CLIS` | comma list, e.g. `claude,codex` (skips detection and menus) |
 
 Non-interactive example:
 
@@ -60,12 +76,14 @@ PROXYLLM_CLIS=claude,codex bash install.sh --yes
 - **Codex**: the top-level `model`, `model_provider` and
   `model_reasoning_effort` lines are replaced, the `[model_providers.proxyllm]`
   table is replaced, and `api_key_model_discovery` is set under `[features]`.
-  All other tables and keys survive. Comments inside the managed block are
-  marked `# managed by PROxyLLM: begin/end`.
-- **OpenCode**: the `provider.proxyllm` object and the default `model` are
-  replaced; other providers and settings survive.
-- Every write starts with `file.bak.<epoch>`, and the result is `chmod 600`
-  where the format allows.
+  All other tables and keys survive. The managed block is marked
+  `# managed by PROxyLLM: begin/end`.
+- **OpenCode**: the `providers.proxyllm` object and the default `model` are
+  replaced using the documented shape (`providers` / `package` /
+  `settings`, verified against the OpenCode provider docs —
+  opencode.ai/docs/providers); other providers and settings survive.
+- Every write starts with `file.bak.<epoch>`, and files carrying the key are
+  `chmod 600`.
 - A second run is byte-identical (idempotent).
 
 ## Limits
@@ -74,10 +92,6 @@ PROXYLLM_CLIS=claude,codex bash install.sh --yes
 - No Windows support; use WSL.
 - JSON editing needs `python3`; the model list can also be read with `jq`.
   Without either, the script stops with a clear message.
-- OpenCode's `@opencode-ai/openai-compatible` package and the `models` block
-  layout are the documented v2 layout (verified against the OpenCode docs at
-  the time of writing). If your OpenCode build uses the v1 provider layout,
-  edit `opencode.json` by hand; the proxy side is unchanged.
 
 ## After installing
 

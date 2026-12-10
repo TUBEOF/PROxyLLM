@@ -21,7 +21,8 @@ readonly MARK_BEGIN="# managed by PROxyLLM: begin"
 readonly MARK_END="# managed by PROxyLLM: end"
 readonly PROXY_URL_DEFAULT="http://localhost:8080"
 
-PROXY_URL="${PROXYLLM_URL:-}"
+PROXY_URL=""
+URL_SAVED=""
 PROXY_KEY="${PROXYLLM_API_KEY:-}"
 CLIS_ENV="${PROXYLLM_CLIS:-}"
 DRY_RUN=0
@@ -38,9 +39,10 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 TTY_FD=""
 if [ -t 0 ]; then
   TTY_FD=0
-elif ( exec </dev/tty ) 2>/dev/null; then
+elif ( exec <>/dev/tty ) 2>/dev/null; then
+  # Read-write: the menus draw on the same fd the answers come from.
   TTY_FD=9
-  exec 9</dev/tty
+  exec 9<>/dev/tty
 fi
 ask() {
   [ -n "$TTY_FD" ] ||
@@ -53,59 +55,111 @@ ask_secret() {
   read -rs "$1" <&"$TTY_FD" || die "could not read an answer"
 }
 
-usage() {
-  cat <<'EOF'
-Usage: install.sh [--dry-run] [--uninstall] [--yes]
+# --- keyboard menus ------------------------------------------------------
 
-  --dry-run    print the file changes instead of writing them
-  --uninstall  remove the blocks this script wrote (backups are kept)
-  --yes        accept defaults; use PROXYLLM_URL / PROXYLLM_API_KEY /
-               PROXYLLM_CLIS for the answers
-
-Environment: PROXYLLM_URL, PROXYLLM_API_KEY, PROXYLLM_CLIS (comma list).
-EOF
-}
-
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) DRY_RUN=1 ;;
-    --uninstall) UNINSTALL=1 ;;
-    --yes|-y) ASSUME_YES=1 ;;
-    -h|--help) usage; exit 0 ;;
-    *) die "unknown argument: $arg (try --help)" ;;
+# read_key prints one logical key: up | down | enter | space | esc. Arrow
+# keys arrive as 3-byte escape sequences on a real terminal; plain j/k work
+# too. Nothing is printed for keys the menus ignore.
+read_key() {
+  local k next
+  IFS= read -rsn1 k <&"${KEY_FD:-$TTY_FD}" || { printf enter; return; }
+  case "$k" in
+    $'\x1b')
+      if IFS= read -rsn1 -t 0.01 next <&"${KEY_FD:-$TTY_FD}" 2>/dev/null && [ "$next" = "[" ]; then
+        IFS= read -rsn1 -t 0.1 next <&"${KEY_FD:-$TTY_FD}" 2>/dev/null || next=""
+        case "$next" in
+          A|D) printf up ;;
+          B|C) printf down ;;
+          *) printf esc ;;
+        esac
+      else
+        printf esc
+      fi ;;
+    ""|$'\r') printf enter ;;
+    " ") printf space ;;
+    k) printf up ;;
+    j) printf down ;;
+    *) : ;;
   esac
-done
-
-# --- prerequisites and JSON helpers --------------------------------------
-
-command -v curl >/dev/null 2>&1 || die "curl is required"
-have_python=0
-if command -v python3 >/dev/null 2>&1; then
-  have_python=1
-elif ! command -v jq >/dev/null 2>&1; then
-  die "python3 or jq is required to read the proxy model list"
-fi
-
-json_ids() {
-  if [ "$have_python" = 1 ]; then
-    python3 -c 'import json,sys
-d=json.load(sys.stdin)
-for m in d.get("data", []):
-    if isinstance(m, dict) and m.get("id"):
-        print(m["id"])'
-  else
-    jq -r '.data[].id // empty'
-  fi
 }
 
-# --- input --------------------------------------------------------------
+# menusay draws one menu line on the key fd when that fd accepts writes
+# (a real terminal opened read-write), else on stderr — a key fd that is a
+# plain file or pipe answers reads only.
+menusay() {
+  printf '%s\n' "$*" >&"${KEY_FD:-$TTY_FD}" 2>/dev/null ||
+    printf '%s\n' "$*" >&2
+}
+
+# menu_choose [-m] QUESTION ITEM… — draws an interactive list on the key fd.
+#   single: arrows move, Enter picks (printed on stdout), Escape exits 9 and
+#           the caller answers from the environment (non-interactive path).
+#   -m:     the highlighted item's Space toggles it ([x] marks), Enter
+#           confirms; the chosen items print comma-separated ("" = none).
+# Keys come from KEY_FD (tests feed them from a file) or the terminal.
+menu_choose() {
+  local multi=0 question
+  if [ "${1:-}" = "-m" ]; then multi=1; shift; fi
+  question="$1"
+  shift
+  local -a items=("$@")
+  [ -n "${KEY_FD:-$TTY_FD}" ] || return 9
+  local n=${#items[@]}
+  local sel=${MENU_START:-0}
+  [ "$sel" -ge "$n" ] && sel=0
+  local i key marks="" redraw=$(( n + 1 ))
+  while (( ${#marks} < n )); do marks+="0"; done
+  while :; do
+    printf '\033[%dA\033[J' "$redraw" 2>/dev/null | menusay ""
+    redraw=$n
+    menusay "$question"
+    for i in "${!items[@]}"; do
+      local m=""
+      if [ "$multi" = 1 ]; then
+        if [ "${marks:i:1}" = "1" ]; then m='[x] '; else m='[ ] '; fi
+      fi
+      if [ "$i" = "$sel" ]; then
+        menusay "\033[7m> $m${items[i]}\033[0m"
+      else
+        menusay "  $m${items[i]}"
+      fi
+    done
+    key="$(read_key)"
+    case "$key" in
+      up) sel=$(( (sel + n - 1) % n )) ;;
+      down) sel=$(( (sel + 1) % n )) ;;
+      space)
+        if [ "$multi" = 1 ]; then
+          marks="${marks:0:$sel}$(( 1 - ${marks:$sel:1} ))${marks:$((sel + 1))}"
+        fi ;;
+      enter)
+        if [ "$multi" = 0 ]; then
+          printf '%s\n' "${items[$sel]}"
+          return 0
+        fi
+        local out="" sep=""
+        for i in "${!items[@]}"; do
+          if [ "${marks:i:1}" = "1" ]; then
+            out="$out$sep${items[$i]}"
+            sep=", "
+          fi
+        done
+        [ -z "$out" ] && return 9
+        printf '%s\n' "$out"
+        return 0 ;;
+      esc) return 9 ;;
+    esac
+  done
+}
+
+# --- input ---------------------------------------------------------------
 
 ask_url() {
   if [ -n "$PROXY_URL" ]; then return; fi
-  if [ "$ASSUME_YES" = 1 ]; then PROXY_URL="$PROXY_URL_DEFAULT"; return; fi
-  printf 'Proxy URL [%s]: ' "$PROXY_URL_DEFAULT"
+  if [ "$ASSUME_YES" = 1 ]; then PROXY_URL="${STATE_URL:-$PROXY_URL_DEFAULT}"; return; fi
+  printf 'Proxy URL [%s]: ' "${STATE_URL:-$PROXY_URL_DEFAULT}"
   ask PROXY_URL
-  PROXY_URL="${PROXY_URL:-$PROXY_URL_DEFAULT}"
+  PROXY_URL="${PROXY_URL:-${STATE_URL:-$PROXY_URL_DEFAULT}}"
 }
 
 ask_key() {
@@ -159,22 +213,21 @@ select_clis() {
     SELECTED=("${DETECTED[@]}")
     return
   fi
-  log "Detected CLIs:"
-  i=1
-  for c in "${DETECTED[@]}"; do log "  $i) $c"; i=$((i + 1)); done
-  log 'Select one or more (e.g. "1 3", "all", "none"):'
-  ask choice
-  case "$choice" in
-    all) SELECTED=("${DETECTED[@]}") ;;
-    none|"") return ;;
-    *)
-      for n in $choice; do
-        case "$n" in ''|*[!0-9]*) die "invalid selection: $n" ;; esac
-        [ "$n" -ge 1 ] && [ "$n" -le "${#DETECTED[@]}" ] || die "selection out of range: $n"
-        SELECTED+=("${DETECTED[$((n - 1))]}")
-      done
-      ;;
-  esac
+  # Arrow-key multi-select; Escape or Enter-with-nothing leaves nothing
+  # selected (the caller prints a summary and offers the rerun).
+  local picked
+  if ! picked=$(menu_choose -m "Select the CLIs to configure (space toggles, Enter confirms):" \
+      "${DETECTED[@]}"); then
+    return
+  fi
+  if [ -z "$picked" ]; then
+    return
+  fi
+  IFS=',' read -r -a SELECTED <<<"$picked"
+  local j
+  for j in "${!SELECTED[@]}"; do
+    SELECTED[j]="${SELECTED[j]# }"; SELECTED[j]="${SELECTED[j]#\ }"
+  done
 }
 
 # --- model choice -------------------------------------------------------
@@ -201,28 +254,28 @@ pick_haiku_model() {
 }
 
 choose_model() {
-  local default="$1" m i n cand
-  if [ "$ASSUME_YES" = 1 ] || [ -n "$CLIS_ENV" ]; then
+  # choose_model MAIN_SUGGESTION PRESELECT — the menu lists the proxy's
+  # models; Enter accepts the highlighted one (the remembered choice when
+  # it is in the list, else the suggestion). Without a key fd the
+  # suggestion is the answer.
+  local default="$1" pre="${2:-}" pick
+  if ! pick=$(menu_choose "Model (Enter accepts the highlighted one):" $MODELS); then
     printf '%s\n' "$default"
     return
   fi
-  log "Available models:" >&2
-  i=1
-  while IFS= read -r m; do log "  $i) $m" >&2; i=$((i + 1)); done <<<"$MODELS"
-  printf 'Default model [%s]: ' "$default" >&2
-  ask m
-  [ -n "$m" ] || { printf '%s\n' "$default"; return; }
-  case "$m" in
-    *[!0-9]*) printf '%s\n' "$m" ;;
-    *)
-      n=1
-      while IFS= read -r cand; do
-        if [ "$n" = "$m" ]; then printf '%s\n' "$cand"; return; fi
-        n=$((n + 1))
-      done <<<"$MODELS"
-      printf '%s\n' "$default"
-      ;;
-  esac
+  printf '%s\n' "$pick"
+}
+
+# MENU_START_FROM prints the menu start index for a remembered model
+# (0 when it is absent — the suggestion leads).
+MENU_START_FROM() {
+  local want="$1" list="$2" i=0
+  [ -n "$want" ] || { printf 0; return; }
+  while IFS= read -r m; do
+    if [ "$m" = "$want" ]; then printf '%s' "$i"; return; fi
+    i=$((i + 1))
+  done <<<"$list"
+  printf 0
 }
 
 # --- file application ---------------------------------------------------
@@ -317,9 +370,23 @@ install_claude() {
     warn "Claude Code settings need python3 for the JSON merge; skipping"
     return
   fi
-  CLAUDE_MAIN=$(pick_claude_model)
-  CLAUDE_HAIKU=$(pick_haiku_model "$CLAUDE_MAIN")
-  CLAUDE_MAIN=$(choose_model "$CLAUDE_MAIN")
+  local suggest; suggest=$(pick_claude_model)
+  if [ "$ASSUME_YES" = 1 ] || [ -n "$CLIS_ENV" ]; then
+    CLAUDE_MAIN="$suggest"
+  else
+    MENU_START=$(MENU_START_FROM "$suggest" "$MODELS")
+    CLAUDE_MAIN=$(choose_model "$suggest")
+  fi
+  local small_suggest; small_suggest=$(pick_haiku_model "$CLAUDE_MAIN")
+  if [ "$ASSUME_YES" = 1 ] || [ -n "$CLIS_ENV" ]; then
+    CLAUDE_HAIKU="$small_suggest"
+  else
+    MENU_START=$(MENU_START_FROM "${STATE_SMALL_MODEL:-$small_suggest}" "$MODELS")
+    CLAUDE_HAIKU=$(choose_model "$small_suggest")
+    # The small model may equal the main model — that is the operator's
+    # choice; the env key only exists to name a cheaper helper model.
+    [ -n "$CLAUDE_HAIKU" ] || CLAUDE_HAIKU="$small_suggest"
+  fi
   propose "$(claude_settings)" claude_merge
   log "Claude Code: model $CLAUDE_MAIN, small-fast $CLAUDE_HAIKU"
 }
@@ -402,14 +469,21 @@ codex_unmerge() {
 }
 
 install_codex() {
-  local answer
-  CODEX_MODEL=$(choose_model "$(printf '%s\n' "$MODELS" | head -n 1)")
-  CODEX_EFFORT="medium"
-  if [ "$ASSUME_YES" != 1 ] && [ -z "$CLIS_ENV" ]; then
-    printf 'Codex reasoning effort [low/medium/high/xhigh] (medium): ' >&2
-    ask answer
-    case "$answer" in low|medium|high|xhigh) CODEX_EFFORT="$answer" ;; esac
+  local suggest; suggest=$(printf '%s\n' "$MODELS" | head -n 1)
+  if [ "$ASSUME_YES" = 1 ] || [ -n "$CLIS_ENV" ]; then
+    CODEX_MODEL="$suggest"
+  else
+    MENU_START=$(MENU_START_FROM "${STATE_MODEL:-$suggest}" "$MODELS")
+    CODEX_MODEL=$(choose_model "$suggest")
   fi
+  CODEX_EFFORT="${STATE_EFFORT:-medium}"
+  if [ "$ASSUME_YES" != 1 ] && [ -z "$CLIS_ENV" ]; then
+    MENU_START=0
+    local e
+    e=$(menu_choose "Reasoning effort:" low medium high xhigh) || e="${STATE_EFFORT:-medium}"
+    CODEX_EFFORT="$e"
+  fi
+  EFFORT_PICKED="$CODEX_EFFORT"
   propose "$(codex_config)" codex_merge
   log "Codex: model $CODEX_MODEL, effort $CODEX_EFFORT"
 }
@@ -419,7 +493,7 @@ install_codex() {
 opencode_config() { printf '%s/.config/opencode/opencode.json' "$HOME"; }
 
 opencode_merge() {
-  OPENCODE_BASE="$PROXY_URL" OPENCODE_MODEL="$OPENCODE_MAIN" OPENCODE_MODELS="$MODELS" \
+  OPENCODE_BASE="$PROXY_URL" OPENCODE_MODEL="$OPENCODE_MAIN" OPENCODE_MODELS="$MODELS" OPENCODE_KEY="$OPENCODE_KEY" \
     python3 - "$1" <<'PY'
 import json, os, sys
 path = sys.argv[1]
@@ -434,17 +508,22 @@ else:
         data = json.loads(text)
     except ValueError:
         sys.exit("error: existing opencode.json is not valid JSON")
-providers = data.setdefault("provider", {})
+providers = data.setdefault("providers", {})
 models = {}
 for name in os.environ["OPENCODE_MODELS"].splitlines()[:20]:
     if name:
         models[name] = {}
-providers["proxyllm"] = {
-    "npm": "@opencode-ai/openai-compatible",
+entry = {
     "name": "PROxyLLM",
-    "options": {"baseURL": os.environ["OPENCODE_BASE"] + "/v1"},
+    "package": "@opencode/ai/providers/openai-compatible",
+    "settings": {
+        "baseURL": os.environ["OPENCODE_BASE"] + "/v1",
+    },
     "models": models,
 }
+if os.environ["OPENCODE_KEY"]:
+    entry["settings"]["apiKey"] = os.environ["OPENCODE_KEY"]
+providers["proxyllm"] = entry
 data["model"] = "proxyllm/" + os.environ["OPENCODE_MODEL"]
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(data, fh, indent=2)
@@ -466,6 +545,11 @@ if isinstance(providers, dict):
     providers.pop("proxyllm", None)
     if not providers:
         data.pop("provider", None)
+providers = data.get("providers")
+if isinstance(providers, dict):
+    providers.pop("proxyllm", None)
+    if not providers:
+        data.pop("providers", None)
 model = data.get("model")
 if isinstance(model, str) and model.startswith("proxyllm/"):
     data.pop("model", None)
@@ -480,11 +564,71 @@ install_opencode() {
     warn "OpenCode config needs python3 for the JSON merge; skipping"
     return
   fi
-  OPENCODE_MAIN=$(choose_model "$(printf '%s\n' "$MODELS" | head -n 1)")
+  local suggest; suggest=$(printf '%s\n' "$MODELS" | head -n 1)
+  if [ "$ASSUME_YES" = 1 ] || [ -n "$CLIS_ENV" ]; then
+    OPENCODE_MAIN="$suggest"
+  else
+    MENU_START=$(MENU_START_FROM "${STATE_MODEL:-$suggest}" "$MODELS")
+    OPENCODE_MAIN=$(choose_model "$suggest")
+  fi
+  OPENCODE_KEY="$PROXY_KEY"
   propose "$(opencode_config)" opencode_merge
-  log "OpenCode: model proxyllm/$OPENCODE_MAIN"
-  log "OpenCode: export PROXYLLM_API_KEY=<your pk key>, or run 'opencode auth login proxyllm'"
+  log "OpenCode: model proxyllm/$OPENCODE_MAIN (key rides the config file)"
 }
+
+# --- shell rc export ------------------------------------------------------
+
+# rc_file picks the operator's startup file the shell actually reads.
+rc_file() {
+  case "${SHELL##*/}" in
+    zsh) printf '%s/.zshrc' "$HOME" ;;
+    *) printf '%s/.bashrc' "$HOME" ;;
+  esac
+}
+
+# offer_rc_export asks once and appends the export block to the shell rc —
+# the environment is what Codex reads its credential from. A rc that already
+# sets the variable is left alone.
+offer_rc_export() {
+  local answer f
+  f=$(rc_file)
+  if [ "$DRY_RUN" = 1 ]; then
+    log "--- would append the PROXYLLM_API_KEY export to $f"
+    return 0
+  fi
+  [ -n "${KEY_FD:-$TTY_FD}" ] || return 0
+  local answer
+  answer=$(menu_choose "Write the export PROXYLLM_API_KEY line to $f?" \
+      "Write it" "Skip it") || return 0
+  case "$answer" in "Skip it"|Ab*|ab*) return 0 ;; esac
+  if grep -q 'PROXYLLM_API_KEY' "$f" 2>/dev/null; then
+    log "$(basename "$f") already sets PROXYLLM_API_KEY — left alone"
+    return 0
+  fi
+  {
+    printf '\n# managed by PROxyLLM: begin\n'
+    printf 'export PROXYLLM_API_KEY=%q\n' "$PROXY_KEY"
+    printf '# managed by PROxyLLM: end\n'
+  } >>"$f"
+  log "export line written to $f"
+}
+
+# uninstall_rc removes the managed export block only.
+uninstall_rc() {
+  local f
+  f=$(rc_file)
+  [ -f "$f" ] || return 0
+  grep -q '# managed by PROxyLLM: begin' "$f" || return 0
+  if [ "$DRY_RUN" = 1 ]; then log "--- would remove the PROxyLLM export block from $f"; return 0; fi
+  cp -p "$f" "$f.bak.$(date +%s)"
+  awk '
+    /^# managed by PROxyLLM: begin$/ { skip = 1; next }
+    /^# managed by PROxyLLM: end$/ { skip = 0; next }
+    skip { next }
+    { print }
+  ' "$f" >"$f.new" && mv "$f.new" "$f"
+  log "cleaned $f"
+} 
 
 uninstall_opencode() {
   local f
@@ -498,11 +642,110 @@ uninstall_opencode() {
   log "cleaned $f"
 }
 
+usage() {
+  cat <<'EOF'
+Usage: install.sh [--dry-run] [--uninstall] [--yes]
+
+  --dry-run    print the file changes instead of writing them
+  --uninstall  remove the blocks this script wrote (backups are kept)
+  --yes        accept defaults; use PROXYLLM_URL / PROXYLLM_API_KEY /
+               PROXYLLM_CLIS for the answers
+
+Environment: PROXYLLM_URL, PROXYLLM_API_KEY, PROXYLLM_CLIS (comma list).
+EOF
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    --uninstall) UNINSTALL=1 ;;
+    --yes|-y) ASSUME_YES=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $arg (try --help)" ;;
+  esac
+done
+
+# --- prerequisites and JSON helpers --------------------------------------
+
+command -v curl >/dev/null 2>&1 || die "curl is required"
+have_python=0
+if command -v python3 >/dev/null 2>&1; then
+  have_python=1
+elif ! command -v jq >/dev/null 2>&1; then
+  die "python3 or jq is required to read the proxy model list"
+fi
+
+# json_ids prints the model ids the proxy's /v1/models answered with.
+json_ids() {
+  if [ "$have_python" = 1 ]; then
+    python3 -c 'import json,sys
+d=json.load(sys.stdin)
+for m in d.get("data", []):
+    if isinstance(m, dict) and m.get("id"):
+        print(m["id"])'
+  else
+    jq -r '.data[].id // empty'
+  fi
+}
+
+# --- remembered choices ---------------------------------------------------
+
+# state_load sets STATE_* from ~/.config/proxyllm/installer.json. Never the
+# key: the state file is where a "what did I pick last time" preference
+# lives; the key answers only the run that asked for it.
+state_load() {
+  STATE_URL="" STATE_MODEL="" STATE_SMALL_MODEL="" STATE_EFFORT="" STATE_CLIS=""
+  local f="${STATE_FILE:-$HOME/.config/proxyllm/installer.json}"
+  [ -f "$f" ] || return 0
+  [ "$have_python" = 1 ] || return 0
+  local parsed
+  parsed=$(python3 - "$f" <<'PYSTATE'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+def shq(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+for key in ("url", "model", "small_model", "effort"):
+    v = d.get(key)
+    if isinstance(v, str) and v:
+        print("STATE_" + key.upper() + "=" + shq(v))
+v = d.get("clis")
+if isinstance(v, list) and v:
+    print("STATE_CLIS=" + shq(",".join(v)))
+PYSTATE
+) && eval "$parsed"
+}
+
+# state_save persists the run's choices (URL, models, effort, CLIs) — the
+# key never rides this file.
+state_save() {
+  local f="${STATE_FILE:-$HOME/.config/proxyllm/installer.json}"
+  [ "$have_python" = 1 ] || return 0
+  [ -n "$URL_SAVED" ] || return 0
+  S_URL="$URL_SAVED" S_MODEL="${STATE_MODEL_PICKED:-}" \
+    S_SMALL="${SMALL_MODEL_PICKED:-}" S_EFFORT="${EFFORT_PICKED:-}" \
+    S_CLIS="${SELECTED[*]:-}" \
+    python3 - "$f" <<'PYSAVE'
+import json, os, sys
+data = {"url": os.environ["S_URL"], "model": os.environ["S_MODEL"],
+        "effort": os.environ["S_EFFORT"],
+        "clis": [c for c in os.environ["S_CLIS"].split(",") if c]}
+if os.environ["S_SMALL"] != "":
+    data["small_model"] = os.environ["S_SMALL"]
+os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
+json.dump(data, open(sys.argv[1], "w", encoding="utf-8"), indent=2, sort_keys=True)
+open(sys.argv[1], "a", encoding="utf-8").write("\n")
+PYSAVE
+}
+
 # --- main ---------------------------------------------------------------
 
 main() {
   local ok
   if [ "$UNINSTALL" = 1 ]; then
+    state_load >/dev/null 2>&1 || true
     uninstall_claude
     if [ -f "$(codex_config)" ]; then
       if [ "$DRY_RUN" = 1 ]; then
@@ -514,11 +757,22 @@ main() {
       fi
     fi
     uninstall_opencode
+    uninstall_rc
+    local sf="${STATE_FILE:-$HOME/.config/proxyllm/installer.json}"
+    if [ -f "$sf" ]; then
+      if [ "$DRY_RUN" = 1 ]; then log "--- would remove $sf"; else rm -f "$sf"; log "removed $sf"; fi
+    fi
     return
   fi
 
+  state_load
+  if [ "$ASSUME_YES" != 1 ]; then
+    PROXY_URL="$STATE_URL"
+  fi
+  PROXY_URL="${PROXY_URL:-${PROXYLLM_URL:-}}"
   ask_url
   PROXY_URL="${PROXY_URL%/}"
+  URL_SAVED="$PROXY_URL"
   ask_key
   probe
   select_clis
@@ -526,24 +780,57 @@ main() {
   if [ "${#SELECTED[@]}" -eq 0 ]; then log "Nothing selected."; return; fi
   if [ "$DRY_RUN" != 1 ] && [ "$ASSUME_YES" != 1 ] && [ -z "$CLIS_ENV" ]; then
     log "About to configure: ${SELECTED[*]}"
-    printf 'Continue? [Y/n] '
-    ask ok
-    case "$ok" in n|N|no|NO) log "aborted"; exit 0 ;; esac
+    local choice
+    choice=$(menu_choose "Configure the selected CLIs?" "Configure them" "Abort") ||
+      { log "aborted"; exit 0; }
+    case "$choice" in Abort) log "aborted"; exit 0 ;; esac
   fi
 
   for cli in "${SELECTED[@]}"; do
     case "$cli" in
-      claude) install_claude ;;
-      codex) install_codex ;;
-      opencode) install_opencode ;;
+      claude) install_claude; STATE_MODEL_PICKED="$CLAUDE_MAIN";
+        [ -n "${CLAUDE_HAIKU:-}" ] && SMALL_MODEL_PICKED="$CLAUDE_HAIKU" ;;
+      codex) install_codex; STATE_MODEL_PICKED="$CODEX_MODEL" ;;
+      opencode) install_opencode; STATE_MODEL_PICKED="$OPENCODE_MAIN" ;;
     esac
   done
+  case " ${SELECTED[*]} " in *" codex "*) offer_rc_export ;; esac
+  state_save
 
-  log ""
-  log "Done. Start each CLI and check its first request in the PROxyLLM Logs page."
-  case " ${SELECTED[*]} " in *" claude "*) log "  Claude Code: claude" ;; esac
-  case " ${SELECTED[*]} " in *" codex "*) log "  Codex:       export PROXYLLM_API_KEY=<pk key>; codex" ;; esac
-  case " ${SELECTED[*]} " in *" opencode "*) log "  OpenCode:    opencode" ;; esac
+  verify
+  closing_page
 }
 
-main
+# verify asks the proxy for one real (one-token) completion with the chosen
+# model, so a broken start surfaces here instead of in the CLI's first run.
+verify() {
+  [ "$DRY_RUN" = 1 ] && return 0
+  local body model
+  model="${STATE_MODEL_PICKED:-$(printf '%s\n' "$MODELS" | head -n 1)}"
+  body=$(curl -fsS --max-time 30 -X POST "$PROXY_URL/v1/chat/completions" \
+      -H "Authorization: Bearer $PROXY_KEY" \
+      -H "Content-Type: application/json" \
+      -d "{\"model\":\"$model\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}" ) \
+    && log "Verify: one completion answered through the proxy (model $model)." \
+    || log "Verify: the one-token probe failed — check the proxy log before starting the CLIs."
+}
+
+# closing_page prints the start command per configured CLI.
+closing_page() {
+  log ""
+  log "Done. Start each CLI and check its first request in the PROxyLLM Logs page."
+  local ok
+  for ok in "${SELECTED[@]}"; do
+    case "$ok" in
+      claude) log "  Claude Code: claude" ;;
+      codex) log "  Codex:       codex (reads PROXYLLM_API_KEY from the environment)" ;;
+      opencode) log "  OpenCode:    opencode" ;;
+    esac
+  done
+  log "Choices are preselected next time: $HOME/.config/proxyllm/installer.json (never the key)."
+}
+
+# The test harness sources this file without running it.
+if [ "${PROXYLLM_INSTALLER_NO_RUN:-0}" != "1" ]; then
+  main
+fi

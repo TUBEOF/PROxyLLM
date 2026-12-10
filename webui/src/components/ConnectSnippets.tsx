@@ -146,8 +146,9 @@ api_key  = ${apiKey}`,
       {tab !== 'generic' && (
         <div className="connect-snippet">
           <p className="hint">
-            Or let the installer write this file: it asks for the key (this snippet embeds it), keeps a backup and can
-            undo itself. Export <code>PROXYLLM_API_KEY</code> first; the installer never prints it.
+            Or let the installer run one pass: menus for the CLIs and models (it remembers your
+            choices), a preview, a write with backups, and a one-token verification request.
+            Export <code>PROXYLLM_API_KEY</code> first so it can verify; the installer never prints it.
           </p>
           <pre>{installer}</pre>
           <button
