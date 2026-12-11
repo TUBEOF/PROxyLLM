@@ -85,10 +85,15 @@ read_key() {
 
 # menusay draws one menu line on the key fd when that fd accepts writes
 # (a real terminal opened read-write), else on stderr — a key fd that is a
-# plain file or pipe answers reads only.
+# plain file or pipe answers reads only. The descriptor-number redirection
+# stays inside the brace group so stderr rides the GROUP, not the
+# redirection itself (shellcheck SC2261 flags a 2>/dev/null beside a
+# word-redirection; the fd form is what keeps the number a descriptor).
 menusay() {
-  printf '%s\n' "$*" >"${KEY_FD:-$TTY_FD}" 2>/dev/null ||
+  local out="${KEY_FD:-$TTY_FD}"
+  if ! { printf '%s\n' "$*" >&"$out"; } 2>/dev/null; then
     printf '%s\n' "$*" >&2
+  fi
 }
 
 # menu_choose [-m] QUESTION ITEM… — draws an interactive list on the key fd.

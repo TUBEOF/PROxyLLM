@@ -220,6 +220,45 @@ m=$(KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
 [ "$m" = "a" ] || fail "MENU_PRE leaked into the single menu (got $m)"
 pass "keyboard menus: MENU_PRE preselects multi only"
 
+# --- menusay draws where the key fd writes, and only there ---
+# A key fd that accepts writes draws the menu lines on it (a real pty);
+# one that does not (the read-only fd 0 of the menu harness above) falls
+# back to stderr. Bash must never re-read a descriptor number as a FILE
+# name — that regression writes the menu into files named "0"/"9" in the
+# working directory and draws nothing.
+grep -q 'pick:' "$WORK/menu.err" ||
+  fail "a read-only key fd must send the menu text to stderr"
+ttyout=$(cd "$WORK" && KEY_FD=9 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    # The writable case: fd 9 is open for writing (a real pty arrives as
+    # fd 9 read-write; here anything writable stands in after the source).
+    exec 9>&1
+    menusay "pick:"' 2>"$WORK/menusay.err" || true)
+# fd 9 is duped to a writable descriptor, so the line went THERE, nowhere
+# near a file named "9", and the stderr fallback stayed silent.
+printf %s "$ttyout" | grep -q 'pick:' || fail "menusay did not draw on the writable key fd"
+[ ! -e "$WORK/menusay.err" ] || [ ! -s "$WORK/menusay.err" ] ||
+  fail "menusay duplicated its output on stderr: $(cat "$WORK/menusay.err")"
+printf '\r' >"$WORK/menu.tty.keys"
+(cd "$WORK" && KEY_FD=9 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    KEY_FD=9
+    menu_choose "pick:" a b c' <"$WORK/menu.tty.keys" >/dev/null 2>"$WORK/menu.tty.err" || true)
+# The key fd 9 is another plain closed fd 0? No: a non-writable key fd
+# still answers (stdin here) and the text lands on stderr, with no stray
+# file named "0" or "9" beside them.
+for f in "$WORK/0" "$WORK/9"; do
+  [ ! -e "$f" ] || fail "menusay left a stray file named $(basename "$f") in the working directory"
+done
+grep -q 'pick:' "$WORK/menu.tty.err" || fail "the non-writable key fd did not fall back to stderr"
+pass "menusay draws on the key fd (or stderr) and never on a file named 0/9"
+
+# No stray file anywhere in the tree the installer runs from, either — the
+# pty section above ran TTY_FD=0 against a real tty in "$ROOT".
+for f in "$ROOT/0" "$ROOT/9"; do
+  [ ! -e "$f" ] || fail "a stray file named $(basename "$f") was left in $ROOT"
+done
+
 # --- the key never leaves the files it belongs to ---
 if grep -q "$KEY" "$HOME_DIR/.config/proxyllm/installer.json"; then
   fail "the state file contains the client key"
