@@ -1,0 +1,28 @@
+# CI watchdog: GitHub drops pull_request events sporadically, and a PR whose
+# head never produced the CI runs (ci, matrix, visual-regression) then hangs
+# in queued forever. On a schedule and on demand, every open PR head with no
+# run of one of the three workflows gets that workflow dispatched on its
+# branch (see .github/scripts/ci-watchdog.sh; only missing runs from a proven
+# pull_request history are dispatched, so nothing green is re-run and
+# path-filtered branches are left alone).
+name: ci-watchdog
+
+on:
+  schedule:
+    - cron: '23 */2 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  redispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Re-dispatch the CI trio for heads without runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/ci-watchdog.sh
