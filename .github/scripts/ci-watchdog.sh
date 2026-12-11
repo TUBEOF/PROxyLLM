@@ -19,7 +19,10 @@ gh pr list --repo "$REPO" --state open --limit 50 --json number,headRefName \
     # stays untouched — that silence is not a defect this job can judge.
     if [ -z "$(gh api "repos/$REPO/actions/workflows/$wf/runs?head_sha=$sha&per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null)" ] &&
        old=$(gh api "repos/$REPO/actions/workflows/$wf/runs?branch=$branch&per_page=1" --jq '.workflow_runs[0] | "\(.id) \(.head_sha)"' 2>/dev/null) &&
-       [ -n "$old" ] && [ "$(echo "$old" | awk '{print $2}')" != "$sha" ]; then
+       [ -n "$old" ] && [ "$(echo "$old" | awk '{print $2}')" != "$sha" ] &&
+       # An older run of unknown provenance (head_sha null) proves nothing
+       # about what this branch's pushes should run — never rescue on it.
+       [ "$(echo "$old" | awk '{print $2}')" != "null" ]; then
       echo "dispatching $wf for $branch (head $sha last ran on $(echo "$old" | awk '{print $2}'))"
       case $wf in
         matrix.yml) gh workflow run "$wf" --repo "$REPO" --ref "$branch" -f cli_versions=pinned ;;
