@@ -173,14 +173,15 @@ func TestChatStreamEncode_ErrorEvent(t *testing.T) {
 	}
 	wire := encodeChatAll(t, evs)
 
-	// Round trip: the decoder opens the implicit text block on the first
-	// chunk, so the terminal error comes back as the third event.
+	// Round trip: the error terminates the stream; the text block opens
+	// lazily, so an error-only stream carries no content block (the wire
+	// reference describes no empty text block before an error).
 	got := testutil.DrainStreamDecoder(t, oa.NewStreamDecoder(strings.NewReader(string(wire))))
-	if len(got) != 3 || got[0].Type != ir.Start || got[1].Type != ir.BlockStart || got[2].Type != ir.Error {
-		t.Fatalf("events = %+v, want start + block-start + error", got)
+	if len(got) != 2 || got[0].Type != ir.Start || got[1].Type != ir.Error {
+		t.Fatalf("events = %+v, want start + error", got)
 	}
-	if got[2].Error == nil || got[2].Error.Type != "server_error" || got[2].Error.Message != "boom" {
-		t.Errorf("error = %+v", got[2].Error)
+	if got[1].Error == nil || got[1].Error.Type != "server_error" || got[1].Error.Message != "boom" {
+		t.Errorf("error = %+v", got[1].Error)
 	}
 }
 

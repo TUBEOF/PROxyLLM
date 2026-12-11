@@ -175,7 +175,8 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 	var terminalUsage *ir.Usage
 	var streamErr *ir.UpstreamError
 	var answer strings.Builder
-	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer)
+	counts := &streamBlocks{}
+	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer, counts)
 	// Capture the answer the client streamed (see capture.go).
 	captureResponseText(ctx, req.Model, answer.String())
 	// Mid-stream outcome correction (4a): dispatch success was reported
@@ -183,10 +184,17 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 	// a breaker failure.
 	latency := time.Since(start).Milliseconds()
 	status := http.StatusOK
+	// features.blocks: the answer's block sequence rides the row.
+	if meta := metaFromCtx(ctx); meta != nil && counts.present() {
+		meta.blocks = counts
+	}
 	var errMsg string
 	if streamErr != nil {
 		// ErrorRedacted contract: credential shapes never persist raw.
 		errMsg = redactUpstreamMessage(streamErr.Message)
+		// The dispatch succeeded, so the row needs this event to read as a
+		// mid-stream failure (never as an ordinary dispatch outcome).
+		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
 	}
 	// An abandoned request is still logged — it really happened — but it is
 	// neither a success nor a failure for the provider, because nothing was
@@ -230,6 +238,16 @@ func readBody(w http.ResponseWriter, r *http.Request, ew errorWriter) ([]byte, b
 // maxBodyBytes caps request bodies (input validation).
 const maxBodyBytes = 32 << 20
 
+// streamBlocks counts the content blocks a relayed stream carried — the
+// features.blocks field on the request row ("de(n)kt, keine Ausgabe, denkt
+// weiter" reports read off it: thinking:N text:M).
+type streamBlocks struct {
+	thinking, text int
+}
+
+// recorded on the row only when the answer actually had blocks.
+func (c *streamBlocks) present() bool { return c != nil && c.thinking+c.text > 0 }
+
 // relayStream forwards canonical events to the client encoder until the
 // upstream channel closes, capturing the terminal usage and any terminal
 // error for the request-log row. Mid-stream errors keep HTTP 200 (the SSE
@@ -242,7 +260,7 @@ const maxBodyBytes = 32 << 20
 // answer accumulates the streamed text for the log's payload capture; a nil
 // builder skips the accumulation (the caller that does not want the answer
 // pays nothing for it).
-func relayStream(ctx context.Context, ch <-chan ir.StreamEvent, enc translate.StreamEncoder, terminalUsage **ir.Usage, streamErr **ir.UpstreamError, clientModel string, answer *strings.Builder) {
+func relayStream(ctx context.Context, ch <-chan ir.StreamEvent, enc translate.StreamEncoder, terminalUsage **ir.Usage, streamErr **ir.UpstreamError, clientModel string, answer *strings.Builder, counts *streamBlocks) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -250,6 +268,14 @@ func relayStream(ctx context.Context, ch <-chan ir.StreamEvent, enc translate.St
 		case ev, ok := <-ch:
 			if !ok {
 				return
+			}
+			if counts != nil {
+				switch ev.Part.(type) {
+				case ir.ThinkingPart:
+					counts.thinking++
+				case ir.TextPart:
+					counts.text++
+				}
 			}
 			if ev.Type == ir.Start {
 				if ev.Response == nil {

@@ -129,7 +129,11 @@ func (a *api) streamOllama(w http.ResponseWriter, r *http.Request, keyID string,
 	var terminalUsage *ir.Usage
 	var streamErr *ir.UpstreamError
 	var answer strings.Builder
-	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer)
+	counts := &streamBlocks{}
+	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer, counts)
+	if meta := metaFromCtx(ctx); meta != nil && counts.present() {
+		meta.blocks = counts
+	}
 	captureResponseText(ctx, req.Model, answer.String())
 
 	var errMsg string

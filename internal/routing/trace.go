@@ -308,6 +308,16 @@ func (t *Trace) Reject(reason string) {
 	t.add(Event{Type: EventRejected, Reason: reason})
 }
 
+// StreamFailed records a failure the serving layer observed on a stream that
+// already delivered its first byte: class stream_error, position mid_stream —
+// terminal by the no-failover-after-first-byte rule. The executor reported
+// the dispatch success, so without this event the request row would read as
+// an ordinary success (or name the error text with no classification).
+func (t *Trace) StreamFailed(providerID, message string) {
+	t.add(Event{Type: EventFailed, ProviderID: providerID,
+		Class: ClassStreamError, FailurePosition: MidStream, Reason: message})
+}
+
 // Events returns a copy of the recorded events, in order.
 func (t *Trace) Events() []Event {
 	t.mu.Lock()

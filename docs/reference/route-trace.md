@@ -54,8 +54,12 @@ from before the field existed, which are read as version 1.
 byte (`pre_stream`, retryable) from one **after** it (`mid_stream`,
 terminal). `class` is the failure classification — `rate_limit`,
 `server_error`, `capability_gap`, `context_window_exceeded`, `transport`,
-`content_filter`, `insufficient_quota`, `client_error` — documented in the
-[error model](../api/errors.md#failure-classification).
+`content_filter`, `insufficient_quota`, `client_error`, `stream_error` —
+documented in the
+[error model](../api/errors.md#failure-classification). `stream_error` is
+recorded by the serving layer: the dispatch itself succeeded and the
+failure happened after the stream had delivered content, so the executor's
+own attempt never saw it.
 
 ## Version history
 

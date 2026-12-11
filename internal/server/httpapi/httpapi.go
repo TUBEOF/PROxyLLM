@@ -533,7 +533,7 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 		Usage:         usageRaw,
 	}
 	if meta != nil {
-		row.Features = marshalFeatures(meta.Features)
+		row.Features = marshalFeatures(meta.Features, meta.blocks)
 		row.Protocol = meta.Protocol
 		row.ConvKey = meta.ConvKey
 		if meta.ConvKey != "" {

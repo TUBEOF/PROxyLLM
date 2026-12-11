@@ -20,17 +20,18 @@ import (
 // wire chunk can map to zero, one, or two canonical events, so decoded
 // events queue and Read hands them out one at a time. The machine:
 //   - the first chunk (role assistant, typically empty content) → Start
-//     (usage stays zero until the final usage chunk) + BlockStart(text)
+//     (usage stays zero until the final usage chunk); the text block opens
+//     LAZILY on the first content delta — no empty text blocks
 //   - content deltas → Delta(text); empty content deltas skipped
 //   - reasoning deltas (`delta.reasoning` / `delta.reasoning_content`,
 //     OpenAI-compat thinking providers — Ollama emits `reasoning`, see
-//     ollama/ollama#17911) BUFFER: fragments accumulate in arrival order
-//     and flush as ONE thinking block (BlockStart/Delta/BlockStop) right
-//     before the stream's terminal events. The Anthropic/IR wire cannot
-//     re-open a closed content block, and reasoning fragments can arrive
-//     interleaved with content (a class of OpenAI-compat upstreams emits
-//     them that way), so a fragment-position replay would fragment the
-//     text — the buffered single-block shape is lossless and wire-conform.
+//     ollama/ollama#17911) BUFFER: fragments accumulate in arrival order.
+//     The trace flushes BEFORE the first content or tool block the upstream
+//     follows it with (upstream order), and whatever remains buffers to the
+//     stream's end — fragments after the content (interleaved or arriving
+//     after finish_reason) merge into the end-of-stream trace, never into a
+//     re-opened block. The Anthropic/IR wire cannot re-open a closed content
+//     block, so a fragment-position replay mid-text would fragment the text.
 //   - tool_calls entries assemble by index: a new index closes the
 //     open block and opens a tool_use block (ID/name on the first entry);
 //     argument fragments → Delta(tool_input)
@@ -140,14 +141,13 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 		return
 	}
 	if !d.started {
-		// First chunk: Start (usage zero until the final usage chunk) +
-		// BlockStart(text). Content in the same chunk is handled below.
+		// First chunk: Start (usage zero until the final usage chunk). The
+		// TEXT BLOCK OPENS LAZILY (on the first content delta) — an eager
+		// open would announce an empty text block to thinking-only answers
+		// and precede a buffered reasoning trace the upstream emitted first.
 		d.started = true
-		d.openBlock = 0
-		d.blockCnt = 1
 		d.queue = append(d.queue,
-			ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: w.ID, Model: w.Model}},
-			ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}})
+			ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: w.ID, Model: w.Model}})
 	}
 	if len(w.Choices) == 0 {
 		d.emitUsage(w.Usage)
@@ -155,14 +155,11 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 	}
 	ch := w.Choices[0]
 	if ch.Delta != nil && ch.Delta.Reasoning != "" {
-		// Buffered: flushed as one thinking block before the terminal
-		// events (see the type doc — the IR cannot re-open a closed
-		// block, and interleaving must not fragment the text). A
-		// pathological trace beyond maxReasoningBuffer is truncated:
-		// a mid-stream flush would violate block sequencing (the text
-		// block is still open — Anthropic SSE forbids a new
-		// content_block_start before the open block's stop), and memory
-		// must stay bounded.
+		// Buffered: flushed before the first content block the upstream
+		// follows it with (upstream order), or at the stream's end — a
+		// pathological trace beyond maxReasoningBuffer is truncated (see
+		// the type doc). A mid-text-buffer flush would violate block
+		// sequencing and fragment the text.
 		if d.reasoning.Len() < maxReasoningBuffer {
 			d.reasoning.WriteString(ch.Delta.Reasoning)
 		}
@@ -173,7 +170,13 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 	}
 	if ch.Delta != nil && ch.Delta.Content.Str != nil && *ch.Delta.Content.Str != "" {
 		// Content delta; only while a text block is open (a tool block
-		// having been opened means the text block was closed).
+		// having been opened means the text block was closed). The buffered
+		// reasoning trace — the upstream's trace normally precedes its
+		// answer — flushes FIRST, before this block opens.
+		if len(d.toolBlocks) == 0 && d.openBlock < 0 {
+			d.flushReasoning()
+			d.openTextBlock()
+		}
 		if d.openBlock >= 0 && len(d.toolBlocks) == 0 {
 			d.queue = append(d.queue, ir.StreamEvent{Type: ir.Delta, Index: d.openBlock,
 				Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: *ch.Delta.Content.Str}})
@@ -183,18 +186,15 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 		// Content and tool_calls are independent members of one chunk —
 		// both must be processed (before the tool call opens its block, the
 		// content delta rides the still-open text block).
-		// Parallel tool calls: one chunk can carry several
-		// tool_calls entries, each assembling by its OWN index — loop
-		// over all entries. Blocks stay open until finish_reason: a
-		// later chunk can resume any index (interleaved fragments), so
-		// toolBlocks maps wire index → IR index instead of tracking a
-		// single open call.
+		// A buffered reasoning trace flushes before the first tool block
+		// opens (upstream order: the trace precedes the call).
 		for _, tc := range ch.Delta.ToolCalls {
 			if d.toolBlocks == nil {
 				d.toolBlocks = make(map[int]int)
 			}
 			block, open := d.toolBlocks[tc.Index]
 			if !open {
+				d.flushReasoning()
 				// First entry for this index: close the open text
 				// block, open a tool_use block.
 				if d.openBlock >= 0 {
@@ -242,13 +242,27 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 			d.queue = append(d.queue, ir.StreamEvent{Type: ir.BlockStop, Index: block})
 		}
 		d.toolBlocks = nil
-		// Reasoning flushes after the content blocks close: the trace
-		// block must not interrupt a text block mid-word.
+		// Reasoning buffered so far flushes here — its own trace around the
+		// upstream's terminal marker, before the terminal MessageDelta.
+		// Fragments after finish_reason merge at the stream end instead.
 		d.flushReasoning()
 	}
 	// A chunk may carry usage alongside or without choices (stream_options
 	// include_usage); it closes out the MessageDelta.
 	d.emitUsage(w.Usage)
+}
+
+// openTextBlock lazily opens the text content block at the next IR index. The
+// open used to be eager (announced with the first chunk), which handed the
+// client an empty text block for thinking-only answers and inverted the
+// upstream's block order around the buffered reasoning trace.
+func (d *streamDecoder) openTextBlock() {
+	if d.openBlock >= 0 {
+		return
+	}
+	d.openBlock = d.blockCnt
+	d.blockCnt++
+	d.queue = append(d.queue, ir.StreamEvent{Type: ir.BlockStart, Index: d.openBlock, Part: ir.TextPart{}})
 }
 
 // maxReasoningBuffer bounds the buffered reasoning trace: a runaway upstream
@@ -286,6 +300,11 @@ func (d *streamDecoder) emitUsage(u *wireUsage) {
 		return
 	}
 	d.usageSent = true
+	// The buffered reasoning trace flushes BEFORE the terminal MessageDelta:
+	// the terminal sequence ends with the stop reason, never a thinking
+	// block after it. (A pathological reasoning fragment arriving after the
+	// usage chunk still flushes at [DONE].)
+	d.flushReasoning()
 	d.queue = append(d.queue, d.terminalMessageDelta(usageFromWire(*u)))
 	d.pendingMD = false
 }

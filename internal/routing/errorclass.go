@@ -114,6 +114,14 @@ const (
 	// nobody left to hand a failover to, and never evidence about the
 	// provider — a cancelled request must not cool down a healthy account.
 	ClassClientAbort Class = "client_abort"
+
+	// ClassStreamError: the upstream stream failed after it had already
+	// delivered content (cut without a terminal event, or an error frame
+	// after the first byte). Recorded by the serving layer — the executor
+	// reported the dispatch success, so this event is what keeps the
+	// failure visible on the request row (mid_stream: terminal by the
+	// no-failover-after-first-byte rule).
+	ClassStreamError Class = "stream_error"
 )
 
 // Classification is the outcome of classifying one failed attempt.

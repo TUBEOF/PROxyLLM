@@ -158,7 +158,12 @@ func (a *api) streamMessages(w http.ResponseWriter, r *http.Request, keyID strin
 	var terminalUsage *ir.Usage
 	var streamErr *ir.UpstreamError
 	var answer strings.Builder
-	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer)
+	counts := &streamBlocks{}
+	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer, counts)
+	// features.blocks: the answer's block sequence rides the row.
+	if meta := metaFromCtx(ctx); meta != nil && counts.present() {
+		meta.blocks = counts
+	}
 	// Capture the answer the client streamed (see capture.go).
 	captureResponseText(ctx, req.Model, answer.String())
 	// Mid-stream outcome correction (4a): dispatch success was reported
@@ -168,6 +173,9 @@ func (a *api) streamMessages(w http.ResponseWriter, r *http.Request, keyID strin
 	if streamErr != nil {
 		// ErrorRedacted contract: credential shapes never persist raw.
 		errMsg = redactUpstreamMessage(streamErr.Message)
+		// The dispatch succeeded, so the row needs this event to read as a
+		// mid-stream failure (never as an ordinary dispatch outcome).
+		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
 	}
 	// An abandoned request is still logged — it really happened — but it is
 	// neither a success nor a failure for the provider, because nothing was

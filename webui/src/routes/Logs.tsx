@@ -551,6 +551,12 @@ function LogDetail({ selected, subOps, names, onOpenChild }: { selected: Request
   const features = (selected.features ?? {}) as Record<string, boolean | undefined>;
   const featureKeys = ['streaming', 'tools', 'thinking', 'web_search', 'web_fetch', 'vision'] as const;
   const active = featureKeys.filter((k) => features[k] === true);
+  // The answer's block sequence (features.blocks): the thinking/text counts
+  // the relay saw — the first thing "thought, no output, thought" reports read.
+  const blocks = (features.blocks ?? null) as { thinking?: number; text?: number } | null;
+  const blocksLabel = blocks
+    ? `thinking:${blocks.thinking ?? 0},text:${blocks.text ?? 0}`
+    : null;
   const events = parseEvents(selected.route_trace);
   const alias = aliasHop(selected.route_trace);
   const u = (selected.usage ?? {}) as { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number };
@@ -613,6 +619,12 @@ function LogDetail({ selected, subOps, names, onOpenChild }: { selected: Request
             {active.map((k) => (
               <span key={k} className="badge info">{k}</span>
             ))}
+          </div>
+        )}
+        {blocksLabel !== null && (
+          <div style={{ marginTop: 8 }}>
+            <span className="mono muted">blocks</span>{' '}
+            <span className="mono">{blocksLabel}</span>
           </div>
         )}
       </div>

@@ -204,6 +204,9 @@ func (a *api) streamResponses(w http.ResponseWriter, r *http.Request, keyID stri
 	if streamErr != nil {
 		// ErrorRedacted contract: credential shapes never persist raw.
 		errMsg = redactUpstreamMessage(streamErr.Message)
+		// The dispatch succeeded, so the row needs this event to read as a
+		// mid-stream failure (never as an ordinary dispatch outcome).
+		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
 	}
 	// An abandoned request is still logged — it really happened — but it is
 	// neither a success nor a failure for the provider, because nothing was
