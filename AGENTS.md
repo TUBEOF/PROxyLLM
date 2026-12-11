@@ -118,6 +118,9 @@ discovers them too. Skills are the map — `docs/` stays the truth.
   tests that pin the version.
 - Conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`,
   `refactor:`), subject ≤ 72 characters, imperative, English everywhere.
+- Comments, docs and commit bodies speak as the code does — never reference
+  planning artifacts (task letters/numbers, plan files). A comment explains
+  the behavior it guards, not which work item produced it.
 
 ## WebUI rules that have broken releases before
 

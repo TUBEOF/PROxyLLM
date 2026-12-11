@@ -102,3 +102,33 @@ func TestCompareFileDetectsReturnInsteadOfSkip(t *testing.T) {
 		t.Fatalf("findings = %v, want the bare return reported", findings)
 	}
 }
+
+// A setup helper (openStore(t), newEnv(t)) is bookkeeping, not a check: its
+// removal is not erosion and must not trip the report.
+func TestCompareFile_IgnoresRemovedSetupHelper(t *testing.T) {
+	before := "func TestX(t *testing.T) {\n\tstore := openStore(t)\n\tstore := newEnv(t)\n\tassertStatus(t, rr, 200)\n}\n"
+	after := "func TestX(t *testing.T) {\n\tstore := openStore(t)\n\tassertStatus(t, rr, 200)\n}\n"
+	findings, _ := compareFile("internal/server/webui/adminapi_test.go", before, after)
+	for _, f := range findings {
+		if strings.Contains(f.detail, "assertions went from") {
+			t.Fatalf("a removed setup helper was counted as erosion: %v", findings)
+		}
+	}
+}
+
+// A helper whose NAME carries the check (must*/require*) counts even without
+// being on the fixed list.
+func TestCompareFile_CatchesRemovedMustHelper(t *testing.T) {
+	before := "func TestX(t *testing.T) {\n\tmustDecode(t, b)\n\tassertStatus(t, rr, 200)\n}\n"
+	after := "func TestX(t *testing.T) {\n\tassertStatus(t, rr, 200)\n}\n"
+	findings, _ := compareFile("internal/server/webui/adminapi_test.go", before, after)
+	found := false
+	for _, f := range findings {
+		if strings.Contains(f.detail, "assertions went from 2 to 1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a removed must-helper was not counted: %v", findings)
+	}
+}

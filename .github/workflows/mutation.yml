@@ -1,0 +1,84 @@
+# Manual mutation report: someone changes routing, translation or
+# another package and wants to know which mutants the tests miss. A report —
+# never a merge gate, and never a number to chase: run it for exactly the
+# package you touched, read file/line, close what matters.
+#
+# Scope note (verified against gremlins.dev/latest/usage/commands/unleash/,
+# read 2026-12-10): `gremlins unleash [path]` mutates the Go module below the
+# path it is given — the "package" input is a package DIRECTORY, and the run
+# reports per-mutant locations in the JSON file (--output). Not scheduled, and
+# the job always exits green: a surviving mutant is information, not a failure.
+name: mutation-report
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package directory to mutate (e.g. ./internal/routing)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: install gremlins (pinned)
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0
+      - name: mutate ${{ inputs.package }}
+        id: run
+        shell: bash
+        run: |
+          # Always green: the report is the deliverable. The thresholds are set
+          # to 0 so gremlins itself never fails the step on survived mutants.
+          gremlins unleash "${{ inputs.package }}" \
+            --output mutation-report.json \
+            --threshold-efficacy 0 \
+            --threshold-mcover 0 || exit_code=$?
+          echo "exit_code=${exit_code:-0}" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: summarize survived mutants
+        if: always()
+        run: |
+          # Report shape (gremlins v0.8.0, verified against a real run):
+          # {"files":[{"file_name":…,"mutations":[{"type","status","line",
+          # "column",…}]}…]} with uppercase statuses (KILLED, LIVED,
+          # "NOT COVERED", "TIMED OUT", NOT VIABLE …).
+          python3 - <<'PY' > survival-summary.txt
+          import json
+          with open("mutation-report.json", encoding="utf-8") as f:
+              report = json.load(f)
+          rows = []
+          for entry in report.get("files", []):
+              for m in entry.get("mutations", []):
+                  if m.get("status") == "LIVED":
+                      rows.append((entry.get("file_name", "?"), m.get("line", 0),
+                                   m.get("type", ""), "lived"))
+          rows.sort(key=lambda r: (r[0], r[1]))
+          print(f"# survived mutants the tests neither caught nor executed: {len(rows)}")
+          print("# NOT COVERED mutants are run by 'unleash'; fix coverage for those first")
+          print("# file:line\ttype\tstatus")
+          for f, line, op, status in rows:
+              print(f"{f}:{line}\t{op}\t{status}")
+          PY
+          head -3 survival-summary.txt
+      - name: upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-report-${{ inputs.package }}
+          path: |
+            mutation-report.json
+            survival-summary.txt
+          retention-days: 14
+          # An early failure before any mutant ran must not fail the run for a
+          # missing file — the step result of the mutation run says why.
+          if-no-files-found: warn

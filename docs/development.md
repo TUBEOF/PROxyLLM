@@ -181,6 +181,16 @@ shard. The cells, skip reasons, shards and evidence rules are in
 [Protocol conformance matrix](test-matrix.md); the driver is
 `.github/test-matrix/cli_plain.py`.
 
+### Mutation report
+
+`mutation-report` (`.github/workflows/mutation.yml`) is a manual
+`workflow_dispatch` job that runs gremlins against one package directory
+(the `package` input, e.g. `./internal/routing`). It is report-only: the job
+always exits green, and the uploaded artifact lists the surviving mutants as
+file:line so you can close what matters after you changed routing,
+translation or another package. It never runs on a schedule and is never a
+merge gate.
+
 ## Performance
 
 The end-to-end budgets — proxy-added p99 latency, streaming first-byte

@@ -35,7 +35,9 @@ export default defineConfig({
   use: {
     baseURL: BASE_URL,
     trace: 'retain-on-failure',
-    screenshot: 'off',
+    // Failure evidence rides the artifact: a screenshot of the exact
+    // failing view, not an auto-shot of every happy-path test.
+    screenshot: 'only-on-failure',
     video: 'off',
   },
   projects: [
