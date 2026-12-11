@@ -24,7 +24,8 @@
     "recall_headless",
     "thinking_headless",
     "cancel_headless",
-    "tool_loop_headless"
+    "tool_loop_headless",
+    "toolsearch_flow"
   ],
   "shards": {
     "basic": [
@@ -44,6 +45,7 @@
       "fault_malformed_sse"
     ],
     "web": [
+      "toolsearch_flow",
       "web_turn2"
     ],
     "long": [
@@ -79,6 +81,12 @@
     },
     {
       "client": "codex",
+      "scenario": "toolsearch_flow",
+      "status": "skipped",
+      "note": "ToolSearch is Claude Code's deferred-tool loader; the injected-family path is covered by web_turn2"
+    },
+    {
+      "client": "codex",
       "scenario": "thinking",
       "status": "skipped",
       "note": "plain-start TUI does not enable extended thinking (no thinking field on the upstream request); M1 covers the proxy path"
@@ -155,6 +163,11 @@
     },
     {
       "client": "claude-code",
+      "scenario": "toolsearch_flow",
+      "status": "green"
+    },
+    {
+      "client": "claude-code",
       "scenario": "thinking",
       "status": "skipped",
       "note": "plain-start TUI does not enable extended thinking (no thinking field on the upstream request); M1 covers the proxy path"
@@ -226,6 +239,12 @@
       "client": "opencode",
       "scenario": "web_turn2",
       "status": "green"
+    },
+    {
+      "client": "opencode",
+      "scenario": "toolsearch_flow",
+      "status": "skipped",
+      "note": "ToolSearch is Claude Code's deferred-tool loader; the injected-family path is covered by web_turn2"
     },
     {
       "client": "opencode",
