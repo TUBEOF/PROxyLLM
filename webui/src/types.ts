@@ -409,6 +409,8 @@ export interface AccountUsage {
   fetched_at?: number;
   /** The production prober can scrape this account type. */
   refreshable?: boolean;
+  /** The account's emulated web-tool tally (answered/failed), absent until a call was recorded. */
+  tool_calls?: { ok: number; failed: number } | null;
 }
 export interface AccountUsageResponse {
   accounts: AccountUsage[];

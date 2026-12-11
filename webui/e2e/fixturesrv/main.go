@@ -511,8 +511,14 @@ func seed(ctx context.Context, store *storage.Store, seedData bool) error {
 // parent→sub-op content — including the redaction the real write path
 // applies — is production-shaped rather than a hand-written approximation
 // that could drift from it.
+// fixtureChildren derives a seeded row's sub-operations with the server's
+// own derivation (httpapi.ChildOpsFromTrace), so the fixture's
+// parent→sub-op content — including the redaction the real write path
+// applies — is production-shaped rather than a hand-written approximation
+// that could drift from it. Seeded rows have no latency or event offsets:
+// the write-time fallback is the production shape for a v9 row.
 func fixtureChildren(trace json.RawMessage) []storage.ChildLog {
-	return httpapi.ChildOpsFromTrace(trace)
+	return httpapi.ChildOpsFromTrace(trace, time.Now().Unix(), 0)
 }
 
 // fixturePayload synthesizes the body a seeded child row shows, so the

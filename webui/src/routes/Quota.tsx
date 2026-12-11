@@ -417,6 +417,11 @@ export default function Quota() {
                           </label>
                         </div>
                         <div className="usage-card-meta">
+                          {a.kind === 'web_tool' && a.tool_calls && (
+                            <div className="mono txt-muted">
+                              {a.tool_calls.ok} answered · {a.tool_calls.failed} failed
+                            </div>
+                          )}
                           {a.fetched_at !== undefined && a.fetched_at > 0
                             ? `Updated ${relativeAge(a.fetched_at, nowMs)}`
                             : 'Never fetched'}

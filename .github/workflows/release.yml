@@ -17,6 +17,7 @@ jobs:
   # benchmark job runs the same tests on main non-blocking; here the budget
   # assertions in TestPerfBudgets fail the tag build loudly.
   perf-budgets:
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -27,6 +28,7 @@ jobs:
       - run: go test ./internal/e2e -run TestPerfBudgets -v -count=1
 
   release:
+    timeout-minutes: 45
     needs: [perf-budgets]
     runs-on: ubuntu-24.04
     steps:

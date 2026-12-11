@@ -74,6 +74,7 @@ own attempt never saw it.
 | 7 | `emulated_tool_attempt` (per-account outcomes in a web-tool walk) |
 | 8 | Per-operation facts on the events that describe an operation: token usage, latency, the emulating account, and the caption cache-hit marker |
 | 9 | `analyze_image` (the vision tool's calls, spend and answering model — ADR-018) |
+| 10 | `at_ms` on every event: the offset in milliseconds from the trace's start — what a sub-operation row derives its own timestamp from |
 
 ## Sub-operations come from the trace
 

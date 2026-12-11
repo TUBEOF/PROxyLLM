@@ -17,11 +17,14 @@ import (
 // are pointers (nil = unknown, the UI renders "—").
 type accountUsageDTO struct {
 	AccountID string `json:"account_id"`
-	Type      string `json:"type"`
-	TypeLabel string `json:"type_label,omitempty"`
-	Kind      string `json:"kind,omitempty"`
-	TypeOrder int    `json:"type_order,omitempty"`
-	Name      string `json:"name"`
+	// ToolCalls is the account's emulated web-tool tally, present only for
+	// accounts with recorded calls (the Quota card's calls line).
+	ToolCalls *toolCallsDTO `json:"tool_calls,omitempty"`
+	Type      string        `json:"type"`
+	TypeLabel string        `json:"type_label,omitempty"`
+	Kind      string        `json:"kind,omitempty"`
+	TypeOrder int           `json:"type_order,omitempty"`
+	Name      string        `json:"name"`
 
 	// Enabled is the account's pool switch: a disabled account serves no
 	// traffic, and the card says so rather than showing a cooldown it is not
@@ -115,7 +118,24 @@ func (a *AdminAPI) getAccountUsage(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	// The per-account web-tool call tally (best effort: an unreadable
+	// tally leaves every card without the calls line, never breaks the
+	// endpoint).
+	callCounts := map[string]storage.WebToolCount{}
+	var headless *toolCallsDTO
+	if rows, err := a.store.WebToolCallCounts(r.Context()); err == nil {
+		if unattributed := rows[""]; unattributed.OK+unattributed.Failed > 0 {
+			// A row without a stored account is a data anomaly: surface it as
+			// its own headless card instead of dropping it.
+			headless = &toolCallsDTO{OK: unattributed.OK, Failed: unattributed.Failed}
+		}
+		callCounts = rows
+	}
 	out := make([]accountUsageDTO, 0, len(accts))
+	if headless != nil {
+		out = append(out, accountUsageDTO{AccountID: "(unattributed)",
+			Type: "web_tool", Name: "Web-tool calls without an account", ToolCalls: headless})
+	}
 	for _, acct := range accts {
 		if desc, isType := providerTypeByID(acct.Type); isType && desc.Kind == KindWebTool && !UsageProbeType(acct.Type) {
 			continue // web-tool accounts without a usage probe have no card
@@ -131,6 +151,11 @@ func (a *AdminAPI) getAccountUsage(w http.ResponseWriter, r *http.Request) {
 			entry.TypeLabel = desc.Label
 			entry.Kind = desc.Kind
 			entry.TypeOrder = providerTypeOrder(acct.Type)
+			if desc.Kind == KindWebTool {
+				if c, has := callCounts[acct.ID]; has {
+					entry.ToolCalls = &toolCallsDTO{OK: c.OK, Failed: c.Failed}
+				}
+			}
 		}
 		if blob, ok, err := a.store.GetAccountUsage(r.Context(), acct.ID); err == nil && ok {
 			entry.FetchedAt = blob.FetchedAt
@@ -297,4 +322,11 @@ func (a *AdminAPI) getOverview(w http.ResponseWriter, r *http.Request) {
 		Usage:       usage,
 		Today:       td,
 	})
+}
+
+// toolCallsDTO is the Quota card's calls line: the account's emulated
+// web-tool tally (answered and failed), absent until a call was recorded.
+type toolCallsDTO struct {
+	OK     int64 `json:"ok"`
+	Failed int64 `json:"failed"`
 }

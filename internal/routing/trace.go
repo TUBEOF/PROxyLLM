@@ -19,6 +19,10 @@ type Trace struct {
 	mu     sync.Mutex
 	events []Event
 
+	// start is the first event's time: the zero every event's AtMS offset
+	// is measured from. Set on the first add.
+	start time.Time
+
 	// payloads are the in-memory-only per-sub-operation payloads: what a
 	// failover/emulation/caption step actually sent and received. They ride the
 	// Trace because the Trace is what already reaches the log writer, but they
@@ -140,6 +144,13 @@ type Event struct {
 	Type   EventType `json:"type"`
 	Reason string    `json:"reason,omitempty"`
 
+	// AtMS is the event's offset in milliseconds from the trace's own start.
+	// It is what a sub-operation row derives its own timestamp from — the
+	// row writes when the request logs (after the answer streamed), but the
+	// operation happened when its event did. Absent (0) on v9 rows: the
+	// consumer falls back to the row's write time.
+	AtMS int64 `json:"at_ms,omitempty"`
+
 	// ProviderID is the provider this transition concerns.
 	ProviderID string `json:"provider_id,omitempty"`
 
@@ -189,6 +200,10 @@ func (t *Trace) add(ev Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	ev.ts = time.Now()
+	if t.start.IsZero() {
+		t.start = ev.ts
+	}
+	ev.AtMS = ev.ts.Sub(t.start).Milliseconds()
 	t.events = append(t.events, ev)
 }
 
