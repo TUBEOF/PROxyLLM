@@ -10,7 +10,10 @@ package routing
 // Test doctrine (ADR-006): these cases are derived from the documented
 // meaning of each event type, not from the current implementation's output.
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestChildOps_CleanRequestHasNoOps pins that a request which simply
 // succeeded through its primary provider produces no sub-operations — the
@@ -129,7 +132,7 @@ func TestChildOps_CaptionSubsumesTheConsultation(t *testing.T) {
 // a success and an error carry the same shape.
 func TestChildOps_EmulatedTool(t *testing.T) {
 	events := []Event{
-		{Type: EventEmulatedTool, To: "web_search", Reason: `query "golang" → 5 result(s)`},
+		{Type: EventEmulatedTool, To: "web_search", ProviderID: "acct1", Reason: `query "golang" → 5 result(s) (account "acct1")`},
 		{Type: EventEmulatedTool, To: "web_fetch", Reason: "error url_not_allowed: host not permitted"},
 	}
 
@@ -138,9 +141,9 @@ func TestChildOps_EmulatedTool(t *testing.T) {
 	if len(ops) != 2 {
 		t.Fatalf("ChildOps = %d ops, want 2: %+v", len(ops), ops)
 	}
-	for i, want := range []struct{ tool, detail string }{
-		{"web_search", `query "golang" → 5 result(s)`},
-		{"web_fetch", "error url_not_allowed: host not permitted"},
+	for i, want := range []struct{ tool, detail, provider string }{
+		{"web_search", `query "golang" → 5 result(s) (account "acct1")`, "acct1"},
+		{"web_fetch", "error url_not_allowed: host not permitted", ""},
 	} {
 		if ops[i].Kind != OpEmulatedTool {
 			t.Errorf("ops[%d].Kind = %q, want %q", i, ops[i].Kind, OpEmulatedTool)
@@ -150,6 +153,59 @@ func TestChildOps_EmulatedTool(t *testing.T) {
 		}
 		if ops[i].Detail != want.detail {
 			t.Errorf("ops[%d].Detail = %q, want %q", i, ops[i].Detail, want.detail)
+		}
+		if ops[i].ProviderID != want.provider {
+			t.Errorf("ops[%d].ProviderID = %q, want %q", i, ops[i].ProviderID, want.provider)
+		}
+	}
+}
+
+// TestChildOps_EveryEmulatedToolRowNamesProviderOrError pins the invariant a
+// log line needs to be readable: an emulated-tool row names the account that
+// served it, or — on a failed call — carries a detail that says so. A row
+// with neither is a blind invocation.
+func TestChildOps_EveryEmulatedToolRowNamesProviderOrError(t *testing.T) {
+	events := []Event{
+		{Type: EventEmulatedTool, To: "web_search", ProviderID: "acct1", Reason: `query "q" → 3 result(s) (account "acct1")`},
+		{Type: EventEmulatedTool, To: "web_fetch", ProviderID: "env-firecrawl", Reason: `fetched https://example.com/docs (account "env-firecrawl")`},
+		{Type: EventEmulatedTool, To: "web_fetch", Reason: "error unavailable: emulator fetch failed (tried accounts: acct2): boom"},
+	}
+
+	ops := ChildOps(events)
+
+	if len(ops) != 3 {
+		t.Fatalf("ChildOps = %d ops, want 3: %+v", len(ops), ops)
+	}
+	for i, op := range ops {
+		if op.Kind != OpEmulatedTool {
+			continue
+		}
+		if op.ProviderID == "" && !strings.HasPrefix(op.Detail, "error") {
+			t.Errorf("emulated_tool row %d names no provider and its detail is not an error: %+v", i, op)
+		}
+	}
+}
+
+// TestChildOps_EmulationLoopStatusIsItsOwnRowKind pins that the three
+// emulation-loop notices (a mixed response, the round cap, the time budget)
+// become emulation_status rows — status lines about the loop, not web-tool
+// calls, so they must not read as "Web tool".
+func TestChildOps_EmulationLoopStatusIsItsOwnRowKind(t *testing.T) {
+	events := []Event{
+		{Type: EventEmulatedTool, To: "web_fetch", ProviderID: "acct1", Reason: "fetched https://example.com/docs"},
+		{Type: EventEmulatedTool, To: "emulation_loop", Reason: "mixed response: answered 2 emulated call(s) without re-dispatch"},
+		{Type: EventEmulatedTool, To: "emulation_loop", Reason: "round cap 32 reached; returning last upstream response"},
+		{Type: EventEmulatedTool, To: "emulation_loop", Reason: "emulation budget exhausted (30s); returning what the tools answered so far"},
+	}
+
+	ops := ChildOps(events)
+
+	if len(ops) != 4 {
+		t.Fatalf("ChildOps = %d ops, want 4: %+v", len(ops), ops)
+	}
+	for i, want := range []OpKind{OpEmulatedTool, OpEmulationStatus, OpEmulationStatus, OpEmulationStatus} {
+		if ops[i].Kind != want {
+			t.Errorf("ops[%d].Kind = %q, want %q", i, ops[i].Kind, want)
 		}
 	}
 }

@@ -445,12 +445,12 @@ func buildEmulatorPool(ctx context.Context, accounts []NamedEmulator, envEmulato
 	searchEntries := namedToEmulatorEntries(search)
 	fetchEntries := namedToEmulatorEntries(fetch)
 	if envEmulator != nil {
-		// The legacy ENV path joins both families as the final entry. No account
-		// id: an env-configured emulator has no provider row to name, so the
-		// trace cannot attribute an attempt to it and the per-account circuit
-		// never gates it (see EmulatorPool.attemptOrder).
-		searchEntries = append(searchEntries, routing.EmulatorEntry{Emulator: envEmulator})
-		fetchEntries = append(fetchEntries, routing.EmulatorEntry{Emulator: envEmulator})
+		// The legacy ENV path joins both families as the final entry under its
+		// fixed env-firecrawl identity — no account row, but the trace names
+		// the call's destination all the same. The per-account circuit never
+		// gates it (see EmulatorPool.reportFailure): it has no account state.
+		searchEntries = append(searchEntries, routing.EmulatorEntry{ID: routing.EnvEmulatorName, Emulator: envEmulator})
+		fetchEntries = append(fetchEntries, routing.EmulatorEntry{ID: routing.EnvEmulatorName, Emulator: envEmulator})
 	}
 	return routing.NewEmulatorPoolEntries(searchEntries, fetchEntries)
 }

@@ -155,7 +155,7 @@ func TestEmulatorPool_SearchTracedNamesEachAccount(t *testing.T) {
 	}, nil)
 
 	var trace Trace
-	items, by, err := pool.SearchTraced(context.Background(), "golang", ir.ServerToolConfig{}, &trace)
+	items, by, _, err := pool.SearchTraced(context.Background(), "golang", ir.ServerToolConfig{}, &trace)
 	if err != nil {
 		t.Fatalf("SearchTraced: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestEmulatorPool_SearchTracedNamesEachAccount(t *testing.T) {
 func TestEmulatorPool_AnonymousPoolRecordsNoAttempts(t *testing.T) {
 	pool := NewEmulatorPool([]Emulator{&acctEmulator{}}, nil)
 	var trace Trace
-	if _, by, err := pool.SearchTraced(context.Background(), "q", ir.ServerToolConfig{}, &trace); err != nil {
+	if _, by, _, err := pool.SearchTraced(context.Background(), "q", ir.ServerToolConfig{}, &trace); err != nil {
 		t.Fatalf("SearchTraced: %v", err)
 	} else if by != "" {
 		t.Errorf("answering account = %q, want none (no identity)", by)
