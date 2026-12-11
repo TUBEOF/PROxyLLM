@@ -311,4 +311,4 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: raven-actions/actionlint@v2.2.0
+      - uses: raven-actions/actionlint@v2.3.0
