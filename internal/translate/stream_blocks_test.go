@@ -28,6 +28,8 @@ type blockReport struct {
 	textBlocks     int
 	textWithText   int
 	thinkingText   strings.Builder
+	textContent    strings.Builder
+	signatures     []string
 	droppedWire    []string
 }
 
@@ -63,11 +65,14 @@ func pipe(t *testing.T, src func(io.Reader) translate.StreamDecoder, wire string
 		case ir.Delta:
 			switch ev.Delta.Kind {
 			case ir.DeltaText:
+				r.textContent.WriteString(ev.Delta.Text)
 				if strings.TrimSpace(ev.Delta.Text) != "" {
 					r.textWithText++
 				}
-			case ir.DeltaThinking, ir.DeltaSignature:
+			case ir.DeltaThinking:
 				r.thinkingText.WriteString(ev.Delta.Text)
+			case ir.DeltaSignature:
+				r.signatures = append(r.signatures, ev.Delta.Text)
 			}
 		case ir.Comment:
 			r.droppedWire = append(r.droppedWire, "comment")
@@ -146,6 +151,108 @@ func TestStreamBlocks_AnthropicEmptyTextBetweenThinking(t *testing.T) {
 	}
 	if r.thinkingText.String() != "first second" {
 		t.Errorf("merged thinking = %q, want both fragments", r.thinkingText.String())
+	}
+}
+
+// Case 10b: the same fragmented pair with both chunks carrying their own
+// signature. The reference sends a THOUGHT block ONE signature_delta just
+// before content_block_stop (docs.claude.com streaming, thinking delta), so
+// the merged wire block carries exactly one — the later chunk's, whose
+// signature rides the same position.
+func TestStreamBlocks_MergedThinkingCarriesOneSignature(t *testing.T) {
+	const sig1 = "EqQBCgIYAhIMc2lnLW9mLWZpcnN0"
+	const sig2 = "EqQBCgIYAhIMc2lnLW9mLXNlY29uZA"
+	wire := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"m1","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"first "}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + sig1 + `"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":1}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":""}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"second"}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"` + sig2 + `"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":2}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n")
+	r := pipe(t, an.NewStreamDecoder, wire)
+	if r.thinkingBlocks != 1 {
+		t.Errorf("thinking blocks = %d, want 1", r.thinkingBlocks)
+	}
+	if len(r.signatures) != 1 {
+		t.Errorf("signature deltas = %d (%v), want ONE for the merged thinking block — the reference sends one per block", len(r.signatures), r.signatures)
+	}
+	if len(r.signatures) == 1 && r.signatures[0] != sig2 {
+		t.Errorf("signature = %q, want the later chunk's %q", r.signatures[0], sig2)
+	}
+	if r.thinkingText.String() != "first second" {
+		t.Errorf("merged thinking = %q, want both fragments", r.thinkingText.String())
+	}
+}
+
+// Case 11: a downstream-formatted upstream whose first text delta carries
+// only whitespace and real text follows. The reference text block content
+// is the exact concatenation of the text deltas, so the leading whitespace
+// reaches the client — it only disappears when THIS block never carries
+// anything but whitespace (that block vanishes as before).
+func TestStreamBlocks_TextLeadingWhitespaceKeepsIt(t *testing.T) {
+	wire := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"m1","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\n\n"}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello world"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n")
+	r := pipe(t, an.NewStreamDecoder, wire)
+	if r.textBlocks != 1 {
+		t.Errorf("text blocks = %d, want 1", r.textBlocks)
+	}
+	if got := r.textContent.String(); got != "\n\nHello world" {
+		t.Errorf("text = %q, want the leading whitespace preserved (%q)", got, "\n\nHello world")
 	}
 }
 

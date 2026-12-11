@@ -43,13 +43,16 @@ import (
 // produces but several upstreams emit:
 //   - a TEXT block is announced only once real (non-whitespace) text has
 //     arrived for it — a block the upstream never fills is dropped, and a
-//     whitespace-only separator between blocks vanishes (its fragments ride
-//     nothing);
+//     whitespace-only separator between blocks vanishes; leading
+//     whitespace-only deltas that real text later follows ride that text's
+//     first delta (the reference sends the verbatim text concatenation);
 //   - a THINKING block's stop is held, so a thinking block that follows with
 //     nothing but such vanished separators in between merges into the SAME
 //     block — the reference only produces back-to-back thinking blocks as
 //     one trace between tool calls, and a fragmented pair renders as
-//     "thought, no output, thought" to the client.
+//     "thought, no output, thought" to the client. Each thinking block
+//     carries exactly ONE signature_delta, just before its stop (the
+//     reference's order), so a merged pair serves the later chunk's.
 //
 // All in-between block indexes renumber to stay sequential on the wire.
 type streamEncoder struct {
@@ -69,6 +72,18 @@ type streamEncoder struct {
 	// ends it first.
 	pendingText bool
 	pendingIR   int
+
+	// pendingSpace accumulates the leading whitespace-only deltas of a
+	// hidden text block: real text that follows re-plays them as part of its
+	// first text delta, a block that ends whitespace-only drops them.
+	pendingSpace string
+
+	// heldSig buffers the signature_delta of an open thinking block: the
+	// reference sends one signature just before content_block_stop, so the
+	// encoder holds it until the stop releases and keeps only the later
+	// chunk's when fragments merge.
+	heldSig   string
+	heldSigOK bool
 
 	// heldStop: a thinking block's stop deferred so an adjacent thinking
 	// block can merge into it. wire is the merged block's wire index.
@@ -100,14 +115,27 @@ func (e *streamEncoder) wireOf(irIdx int) (int, bool) {
 }
 
 // releaseHeldStop emits a held thinking stop — any event that would break
-// the adjacent-thinking adjacency needs it gone first.
-func (e *streamEncoder) releaseHeldStop() (string, json.RawMessage, bool, error) {
+// the adjacent-thinking adjacency needs it gone first. The block's buffered
+// signature goes out just before it, the one-sig-before-stop order of the
+// reference.
+func (e *streamEncoder) releaseHeldStop() ([]wireEvent, error) {
 	if !e.heldStop {
-		return "", nil, false, nil
+		return nil, nil
 	}
 	e.heldStop = false
+	var out []wireEvent
+	if e.heldSigOK {
+		e.heldSigOK = false
+		name, data, err := marshal(wireBlockDeltaEvent{Type: "content_block_delta", Index: e.heldWire,
+			Delta: wireStreamDelta{Type: "signature_delta", Signature: e.heldSig}})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, wireEvent{name: name, data: data})
+	}
 	name, data, err := marshal(wireBlockStopEvent{Type: "content_block_stop", Index: e.heldWire})
-	return name, data, true, err
+	out = append(out, wireEvent{name: name, data: data})
+	return out, err
 }
 
 // wireEvent is one event queued by encode().
@@ -154,11 +182,11 @@ func (e *streamEncoder) encode(ev ir.StreamEvent) ([]wireEvent, error) {
 		out = append(out, wireEvent{name: name, data: data})
 	}
 	closeHeld := func() error {
-		name, data, emitted, err := e.releaseHeldStop()
-		if err != nil || !emitted {
+		rels, err := e.releaseHeldStop()
+		if err != nil {
 			return err
 		}
-		push(name, data)
+		out = append(out, rels...)
 		return nil
 	}
 	switch ev.Type {
@@ -221,16 +249,19 @@ func (e *streamEncoder) encode(ev ir.StreamEvent) ([]wireEvent, error) {
 		}
 		push(name, data)
 	case ir.Delta:
+		irIdx := ev.Index // kinds is keyed by the IR index, before any remap
 		d, ok := encodeStreamDelta(ev.Delta)
 		if !ok {
 			// Unknown delta kinds tolerate like unknown wire types: they
 			// relay as wire comments.
 			return []wireEvent{{name: ""}}, nil
 		}
-		// Text on a hidden block opens it — unless the delta is whitespace
-		// only: a whitespace-only separator between blocks is no content.
+		// Text on a hidden block opens it — leading whitespace-only deltas
+		// ride the first real one; a block that ends whitespace-only drops
+		// them as the separator they are.
 		if ev.Delta.Kind == ir.DeltaText && e.pendingText && ev.Index == e.pendingIR {
 			if strings.TrimSpace(ev.Delta.Text) == "" {
+				e.pendingSpace += ev.Delta.Text
 				return nil, nil
 			}
 			if err := closeHeld(); err != nil {
@@ -245,12 +276,22 @@ func (e *streamEncoder) encode(ev ir.StreamEvent) ([]wireEvent, error) {
 				return nil, err
 			}
 			push(name, data)
+			d.Text = e.pendingSpace + d.Text
+			e.pendingSpace = ""
 			ev.Index = wire
 		} else if wire, mapped := e.wireOf(ev.Index); mapped {
 			ev.Index = wire
 		} else {
 			// A delta for a block this encoder never announced (a suppressed
 			// empty/whitespace block): drop the fragment.
+			return nil, nil
+		}
+		// A signature for a thinking block is held: the reference sends one
+		// signature just before the block's stop, and the hold is the same
+		// buffering window that lets fragments merge — the later chunk's
+		// signature replaces, so a merged block still carries exactly one.
+		if ev.Delta.Kind == ir.DeltaSignature && !e.heldStop && e.kinds[irIdx] == "thinking" {
+			e.heldSig, e.heldSigOK = d.Signature, true
 			return nil, nil
 		}
 		name, data, err := marshal(wireBlockDeltaEvent{Type: "content_block_delta", Index: ev.Index, Delta: d})
@@ -263,6 +304,7 @@ func (e *streamEncoder) encode(ev ir.StreamEvent) ([]wireEvent, error) {
 			// The text block never carried text: it vanishes. The thinking
 			// adjacency survives — a held stop (if any) waits on.
 			e.pendingText = false
+			e.pendingSpace = ""
 			return nil, nil
 		}
 		wire, mapped := e.wireOf(ev.Index)
@@ -286,6 +328,7 @@ func (e *streamEncoder) encode(ev ir.StreamEvent) ([]wireEvent, error) {
 			return nil, err
 		}
 		e.pendingText = false
+		e.pendingSpace = ""
 		md := ev.MessageDelta
 		if md == nil {
 			return nil, nil
