@@ -1,6 +1,6 @@
 ---
 name: proxyllm-protocol
-description: Use when changing anything wire-shaped in PROxyLLM — mapping fields between OpenAI, Anthropic, Ollama or SystemOne, writing or editing a codec under internal/translate, adding a protocol, handling SSE stream events, or fixing a translation bug.
+description: Use when changing anything wire-shaped in PROxyLLM — mapping fields between OpenAI, Anthropic or Ollama, writing or editing a codec under internal/translate, adding a protocol, handling SSE stream events, or fixing a translation bug.
 ---
 
 # PROxyLLM protocol layer

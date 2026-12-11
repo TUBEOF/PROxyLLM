@@ -6,7 +6,7 @@ description: Use when starting any task in the PROxyLLM repository — locating 
 # PROxyLLM core map
 
 Single-binary Go LLM proxy: three client surfaces (OpenAI-compatible,
-Anthropic-compatible, decision models) over one canonical IR, so any harness
+Anthropic-compatible, Ollama) over one canonical IR, so any harness
 can run against any upstream model. One fact lives in exactly one place — this
 skill is the map, `docs/` is the truth.
 

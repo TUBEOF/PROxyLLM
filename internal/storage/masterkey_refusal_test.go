@@ -36,14 +36,8 @@ func TestLoadMasterKey_RefusalFlag(t *testing.T) {
 		// Pre-place a valid hex key with the right permissions (the loader
 		// refuses loose ones).
 		body := "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n"
-		if runtime.GOOS != "windows" {
-			if err := os.WriteFile(keyPath, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			if err := os.WriteFile(keyPath, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.WriteFile(keyPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
 		}
 		key, generated, err := LoadMasterKey("", false, keyPath)
 		if err != nil {
@@ -109,7 +103,6 @@ func TestLoadMasterKey_RefusalFlag(t *testing.T) {
 				return
 			}
 			t.Fatalf("blocked key path: err %v, generated %v, key %d bytes", err, generated, len(key))
-			return
 		}
 		if err == nil {
 			t.Fatal("a key path through a file must refuse")
