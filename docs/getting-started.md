@@ -82,6 +82,21 @@ key; the old one stops working immediately) or deleted at any time.
 
 ## Point a client at it
 
+The installer writes the three CLIs' configuration for you (arrow-key menus,
+remembered choices, reversibility):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TUBEOF/PROxyLLM/main/scripts/install.sh | bash
+```
+
+It never installs a CLI — a fresh machine needs one first, then one pass does
+the rest; the details and the manual setup per surface are in
+[CLI setup](cli-setup.md).
+
+Manual instead:
+
+**Claude Code** speaks the Anthropic protocol; this is the whole setup:
+
 **Claude Code** speaks the Anthropic protocol; this is the whole setup:
 
 ```bash

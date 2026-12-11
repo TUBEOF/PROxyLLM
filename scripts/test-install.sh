@@ -84,7 +84,7 @@ model = "gpt-5"
 EOF
 
 # --- install ---
-run_installer --yes >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log"; fail "installer failed"; }
+run_installer --yes >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log"; cat "$WORK/proxy.log" | tail -5; fail "installer failed"; }
 
 CLAUDE="$HOME_DIR/.claude/settings.json"
 CODEX="$HOME_DIR/.codex/config.toml"
@@ -111,9 +111,14 @@ awk '/^\[features\]/{f=1;next} /^\[/{f=0} f && /^web_search = true/{found=1} END
 awk '/^\[profiles\.p\]/{f=1;next} /^\[/{f=0} f && /^model = "gpt-5"/{found=1} END{exit !found}' "$CODEX" \
   || fail "Codex: a profile's own model key was removed"
 
-grep -q '"proxyllm"' "$OPENCODE" || fail "OpenCode provider block missing"
-grep -q '"model": "proxyllm/anthropic/glm-5.3"' "$OPENCODE" || fail "OpenCode default model missing"
-if grep -q "$KEY" "$OPENCODE"; then fail "OpenCode config contains the client key"; fi
+grep -q '"provider"' "$OPENCODE" || fail "OpenCode provider key missing (the documented shape)"
+grep -q '"npm": "@ai-sdk/openai-compatible"' "$OPENCODE" \
+  || fail "OpenCode npm package missing"
+grep -q '"options"' "$OPENCODE" || fail "OpenCode options block missing"
+grep -q '"baseURL"' "$OPENCODE" || fail "OpenCode baseURL missing"
+grep -q "$KEY" "$OPENCODE" || fail "OpenCode config must carry the key (the file is 0600)"
+perms=$(stat -c %a "$OPENCODE" 2>/dev/null || stat -f %p "$OPENCODE")
+[ "$perms" = "600" ] || fail "OpenCode config permissions = $perms, want 600 (it carries the key)"
 pass "installer wrote the three configs"
 
 # --- idempotency ---
@@ -128,7 +133,7 @@ before=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
 run_installer --yes --dry-run >"$WORK/dry.log" 2>&1 || { cat "$WORK/dry.log"; fail "dry run failed"; }
 after=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
 [ "$before" = "$after" ] || fail "--dry-run wrote files"
-grep -q '^--- ' "$WORK/dry.log" || fail "--dry-run printed no diff"
+grep -q '^--- ' "$WORK/dry.log" || { echo '--- dry.log:'; cat "$WORK/dry.log"; fail "--dry-run printed no diff"; }
 pass "--dry-run writes nothing"
 
 # --- the documented `curl … | bash` shape ---
@@ -139,9 +144,16 @@ mkdir -p "$HOME2" "$WORK/bin"
 printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/claude"
 chmod +x "$WORK/bin/claude"
 if command -v script >/dev/null 2>&1; then
-  printf '1\ny\n\n' | PATH="$WORK/bin:$PATH" HOME="$HOME2" \
+  # The menus: Space+Enter selects the CLI, y confirms, Enter accepts the
+  # model and effort menus and the export question. (Arrow keys cannot ride
+  # a plain pipe; the Enter default is the documented keyboard path.)
+  # Keys: Space+Enter selects the CLI, Enter answers each following menu
+  # (confirm, two model menus, effort, export line, opencode model); the
+  # arrow keys cannot ride a plain pipe — the Enter default is the
+  # documented keyboard path.
+  printf ' \r\r\r\r\r\r\r\r\r\n' | PATH="$WORK/bin:$PATH" HOME="$HOME2" \
     PROXYLLM_URL="$BASE" PROXYLLM_API_KEY="$KEY" \
-    script -qec "cat '$ROOT/scripts/install.sh' | bash" /dev/null \
+    timeout 25 script -qec "cat '$ROOT/scripts/install.sh' | bash" /dev/null \
     >"$WORK/pipe.log" 2>&1 || { cat "$WORK/pipe.log"; fail "piped interactive run failed"; }
   grep -q "$BASE" "$HOME2/.claude/settings.json" 2>/dev/null \
     || { cat "$WORK/pipe.log"; fail "piped interactive run wrote no Claude settings"; }
@@ -158,5 +170,102 @@ if grep -q '"proxyllm"' "$OPENCODE"; then fail "uninstall left the OpenCode prov
 grep -q '^approval_policy = "never"' "$CODEX" || fail "uninstall removed a user top-level key"
 grep -q '^model = "gpt-5"' "$CODEX" || fail "uninstall removed a profile's model key"
 pass "uninstall removed the managed blocks"
+
+# --- keyboard menus driven from a file (the key fd reads a file, not a tty) ---
+echo "debug: reached menu section"
+menu_pick() {
+  # The keys ride stdin from a file (KEY_FD=0); the menu answers on its
+  # stdout, drawn to stderr. The pipeline is never a set -e tripwire: its
+  # result shows up in the assertions below.
+  printf '%b' "$1" | KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    KEY_FD=0
+    s=$(menu_choose "pick:" '"$2"') || s="<esc>"
+    printf %s "$s"' >"$WORK/menu.out" 2>"$WORK/menu.err" || true
+  cat "$WORK/menu.out"
+}
+
+m=$(menu_pick '\x1b[B\r' 'a b c')           # down then Enter → the second item
+[ "$m" = "b" ] || fail "arrow-down menu picked $m"
+m=$(menu_pick 'j\r' 'a b c')                  # j then Enter → the second item
+[ "$m" = "b" ] || fail "j navigation picked $m"
+m=$(menu_pick '\r' 'a b c')                   # Enter on the first item
+[ "$m" = "a" ] || fail "enter picked $m"
+m=$(menu_pick '\x1b' 'a b c')                 # Escape cancels
+[ "$m" = "<esc>" ] || fail "escape did not cancel (got $m)"
+# Space marks a; down, down marks c (skipping b); Enter confirms.
+printf ' \x1b[B\x1b[B \r' >"$WORK/menu.keys"
+m=$(KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    KEY_FD=0
+    s=$(menu_choose -m "pick:" a b c) || s="<esc>"
+    printf %s "$s"' <"$WORK/menu.keys" 2>/dev/null || true)
+[ "$m" = "a, c" ] || fail "multi menu picked $m, want a, c"
+pass "keyboard menus: arrows, j/k, Enter, Space, Escape"
+
+# A remembered value list (the state's "clis") preselects the multi marks;
+# a single menu ignores it.
+printf '\r' >"$WORK/menu.pre.keys"
+m=$(KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    KEY_FD=0
+    s=$(MENU_PRE="a, c" menu_choose -m "pick:" a b c) || s="<esc>"
+    printf %s "$s"' <"$WORK/menu.pre.keys" 2>/dev/null || true)
+[ "$m" = "a, c" ] || fail "MENU_PRE did not preselect (got $m)"
+m=$(KEY_FD=0 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    KEY_FD=0
+    s=$(MENU_PRE="b" menu_choose "pick:" a b c) || s="<esc>"
+    printf %s "$s"' <"$WORK/menu.pre.keys" 2>/dev/null || true)
+[ "$m" = "a" ] || fail "MENU_PRE leaked into the single menu (got $m)"
+pass "keyboard menus: MENU_PRE preselects multi only"
+
+# --- menusay draws where the key fd writes, and only there ---
+# A key fd that accepts writes draws the menu lines on it (a real pty);
+# one that does not (the read-only fd 0 of the menu harness above) falls
+# back to stderr. Bash must never re-read a descriptor number as a FILE
+# name — that regression writes the menu into files named "0"/"9" in the
+# working directory and draws nothing.
+grep -q 'pick:' "$WORK/menu.err" ||
+  fail "a read-only key fd must send the menu text to stderr"
+ttyout=$(cd "$WORK" && KEY_FD=9 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    # The writable case: fd 9 is open for writing (a real pty arrives as
+    # fd 9 read-write; here anything writable stands in after the source).
+    exec 9>&1
+    menusay "pick:"' 2>"$WORK/menusay.err" || true)
+# fd 9 is duped to a writable descriptor, so the line went THERE, nowhere
+# near a file named "9", and the stderr fallback stayed silent.
+printf %s "$ttyout" | grep -q 'pick:' || fail "menusay did not draw on the writable key fd"
+[ ! -e "$WORK/menusay.err" ] || [ ! -s "$WORK/menusay.err" ] ||
+  fail "menusay duplicated its output on stderr: $(cat "$WORK/menusay.err")"
+printf '\r' >"$WORK/menu.tty.keys"
+(cd "$WORK" && KEY_FD=9 PROXYLLM_INSTALLER_NO_RUN=1 bash -c '
+    source "'"$ROOT"'/scripts/install.sh"
+    KEY_FD=9
+    menu_choose "pick:" a b c' <"$WORK/menu.tty.keys" >/dev/null 2>"$WORK/menu.tty.err" || true)
+# The key fd 9 is another plain closed fd 0? No: a non-writable key fd
+# still answers (stdin here) and the text lands on stderr, with no stray
+# file named "0" or "9" beside them.
+for f in "$WORK/0" "$WORK/9"; do
+  [ ! -e "$f" ] || fail "menusay left a stray file named $(basename "$f") in the working directory"
+done
+grep -q 'pick:' "$WORK/menu.tty.err" || fail "the non-writable key fd did not fall back to stderr"
+pass "menusay draws on the key fd (or stderr) and never on a file named 0/9"
+
+# No stray file anywhere in the tree the installer runs from, either — the
+# pty section above ran TTY_FD=0 against a real tty in "$ROOT".
+for f in "$ROOT/0" "$ROOT/9"; do
+  [ ! -e "$f" ] || fail "a stray file named $(basename "$f") was left in $ROOT"
+done
+
+# --- the key never leaves the files it belongs to ---
+if grep -q "$KEY" "$HOME_DIR/.config/proxyllm/installer.json"; then
+  fail "the state file contains the client key"
+fi
+for f in "$WORK/install.log" "$WORK/install2.log" "$WORK/dry.log" "$WORK/uninstall.log"; do
+  if grep -q "$KEY" "$f" 2>/dev/null; then fail "the key reached $f"; fi
+done
+pass "the key stayed in its own files"
 
 printf 'installer test: OK\n'

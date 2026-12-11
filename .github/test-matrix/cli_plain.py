@@ -1464,6 +1464,86 @@ def tool_result_json(tool_use_id: str, text: str) -> str:
         "media_type": "text/plain", "data": text,
     }}, separators=(",", ":"))
 
+def scenario_installer(cli: str, manifest: Path, home: Path, base_url: str, key: str,
+                       mockserver: str, port: int, since: int) -> None:
+    """Each CLI starts with the configuration files only the installer writes.
+    The installer runs against the live proxy into a fresh HOME; the CLI then
+    runs headless with an environment that carries NO proxy settings — the
+    written files (and, for Codex, its documented env_key) must be enough to
+    reach the simulated upstream and answer the marker prompt."""
+    installer_name = {"claude-code": "claude"}.get(cli, cli)
+    marker = "INSTALL-" + secrets.token_hex(4)
+    prompt = f"Reply with exactly: {marker}."
+    ms_reset(mockserver)
+    mock_pinned_dual(mockserver, cli, [(prompt, marker)], MODEL)
+    # The installer's own verify probe (a one-token completion) rides the
+    # fallback; the marker answers stay pinned.
+    mock_fallback(mockserver, "ok", True)
+    mock_fallback(mockserver, "ok", False)
+    raw = mock_pinned_dual  # noqa: F841 (documentation anchor)
+
+    spec = _headless_manifest(manifest)
+    args = spec["args"]
+    if cli == "opencode":
+        # OpenCode resolves -m strictly against the provider's model catalog
+        # in the config it runs from (observed 1.19.5), and the installer
+        # writes the REAL model ids the proxy serves. Point -m at one of
+        # those instead of the adapter's synthetic id.
+        args = ["proxyllm/" + MODEL if a == "proxyllm/proxy-chat" else a
+                for a in args]
+    run_dir = home / "clients" / cli / "installer"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    home2 = run_dir / "home"
+    home2.mkdir(parents=True)
+    env2 = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home2),
+        "TERM": "xterm-256color",
+        "LANG": "en_US.UTF-8",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+    }
+    inst = subprocess.run(
+        ["bash", str(REPO / "scripts" / "install.sh"), "--yes"],
+        env={**env2, "PROXYLLM_URL": base_url, "PROXYLLM_API_KEY": key,
+             "PROXYLLM_CLIS": installer_name},
+        capture_output=True, text=True, timeout=180, cwd=str(REPO))
+    if inst.returncode != 0:
+        raise AssertionError(f"installer: exit {inst.returncode}: "
+                             f"{inst.stdout[-400:]}{inst.stderr[-400:]}")
+    if key in inst.stdout + inst.stderr:
+        raise AssertionError("installer: the client key reached the output")
+    files = {
+        "claude-code": home2 / ".claude" / "settings.json",
+        "codex": home2 / ".codex" / "config.toml",
+        "opencode": home2 / ".config" / "opencode" / "opencode.json",
+    }
+    target = files[cli]
+    if not target.exists():
+        raise AssertionError(f"installer: {target} was not written")
+    perm = oct(target.stat().st_mode & 0o777)
+    if cli in ("claude-code", "opencode") and perm != "0o600":
+        raise AssertionError(f"installer: {target} permissions {perm}, want 0600 "
+                             "(the file carries the client key)")
+
+    # The CLI runs from the written files only: no proxy variable in the env.
+    run_env = dict(env2)
+    run_env["PROXYLLM_API_KEY"] = key  # Codex's env_key is its credential
+    run_env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    run_env["DISABLE_AUTOUPDATER"] = "1"
+    out = _headless_run(manifest, run_dir, run_env, run_dir, args, prompt,
+                        run_dir / "headless.log")
+    if marker not in out:
+        raise AssertionError(f"installer: the CLI did not answer via the written "
+                             f"files: {out[-400:]}")
+    rows = wait_proxy_rows(home, since, 1)
+    if not rows:
+        raise AssertionError("installer: the proxy logged no request row")
+    bad = [r for r in rows if r[1] not in (200, 499)]
+    if bad:
+        raise AssertionError(f"installer: proxy rows not clean: {bad}")
+
 
 # The CLI's own tool that reads the seeded work/notes.txt. The file's marker
 # must ride the tool result back into the re-dispatched conversation. Names and
@@ -1859,6 +1939,8 @@ SCENARIOS.update({
     "web_turn2": scenario_web_turn2,
     "toolsearch_flow": scenario_toolsearch_flow,
     "web_original_name": scenario_web_original_name,
+
+    "installer": scenario_installer,
     "multi_turn": scenario_multi_turn,
     "large_output": scenario_large_output,
     "answer_headless": scenario_answer_headless,

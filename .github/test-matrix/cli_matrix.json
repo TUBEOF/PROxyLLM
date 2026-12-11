@@ -26,7 +26,8 @@
     "cancel_headless",
     "tool_loop_headless",
     "toolsearch_flow",
-    "web_original_name"
+    "web_original_name",
+    "installer"
   ],
   "shards": {
     "basic": [
@@ -34,7 +35,8 @@
       "recall",
       "answer_headless",
       "recall_headless",
-      "tool_loop_headless"
+      "tool_loop_headless",
+      "installer"
     ],
     "faults": [
       "fault_429",
@@ -56,6 +58,11 @@
     ]
   },
   "cells": [
+    {
+      "client": "codex",
+      "scenario": "installer",
+      "status": "green"
+    },
     {
       "client": "codex",
       "scenario": "answer",
@@ -145,6 +152,11 @@
     },
     {
       "client": "claude-code",
+      "scenario": "installer",
+      "status": "green"
+    },
+    {
+      "client": "claude-code",
       "scenario": "answer",
       "status": "green"
     },
@@ -226,6 +238,11 @@
       "scenario": "vision",
       "status": "skipped",
       "note": "no verified plain-start image attach; M1 blind-chain cell covers the proxy path"
+    },
+    {
+      "client": "opencode",
+      "scenario": "installer",
+      "status": "green"
     },
     {
       "client": "opencode",
