@@ -205,7 +205,7 @@ func (a *api) serveWSResponse(ctx context.Context, wc *wsConn, r *http.Request, 
 
 	id := newResponseID()
 	enc := openai.NewResponsesStreamEncoderWithID(wc, id)
-	parts, text, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model)
+	parts, text, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model, true)
 
 	// Remember the full turn for the next previous_response_id.
 	hist.put(id, append(append([]ir.Message{}, req.Messages...),
@@ -249,8 +249,11 @@ func writeWSError(wc *wsConn, code, msg string) error {
 }
 
 // relayWSStream forwards every canonical event to the encoder while
-// collecting the assistant parts and text for the next turn.
-func relayWSStream(ctx context.Context, ch <-chan ir.StreamEvent, enc openai.StreamEncoderWithID, clientModel string) ([]ir.Part, string, *ir.Usage, *ir.UpstreamError) {
+// collecting the assistant parts and text for the next turn. closeTurn asks
+// for the terminal response.failed event after an error: the WebSocket
+// transport stays open and needs it, the SSE transport ends at EOF (and its
+// error event is already the last frame).
+func relayWSStream(ctx context.Context, ch <-chan ir.StreamEvent, enc openai.StreamEncoderWithID, clientModel string, closeTurn bool) ([]ir.Part, string, *ir.Usage, *ir.UpstreamError) {
 	type openPart struct {
 		kind string
 		id   string
@@ -336,6 +339,13 @@ func relayWSStream(ctx context.Context, ch <-chan ir.StreamEvent, enc openai.Str
 					streamErr = ev.Error
 				}
 				_ = enc.Write(ctx, ev)
+				// A failed turn ends with response.failed on this wire. The
+				// socket stays open for the next response.create, so without
+				// the terminal event the client waits for one that never
+				// comes (the SSE transport would simply see EOF).
+				if closeTurn {
+					_ = enc.WriteFailed(ctx, streamErr)
+				}
 				return collectParts(closed), text.String(), usage, streamErr
 			}
 			if err := enc.Write(ctx, ev); err != nil {
