@@ -211,3 +211,27 @@ what the client sees: the Anthropic wire carries the `server_tool_use` +
 result blocks; chat/Responses encoders drop them and return the final answer,
 which is what those surfaces can express. The operator mapping still gates
 everything — an unmapped client tool is never touched.
+
+## Addendum 2026-12-13: delivery during the emulation loop
+
+The "Keep the emulated class buffered" option above no longer holds. Measured
+against a running 2.1.0 instance, a streaming emulated request produced nothing
+until the whole loop finished — several seconds of a silent connection, then
+every event in one burst. Clients cannot tell that silence from a hang, and
+Codex waits without any output through the whole run.
+
+Delivery now happens during the loop. The event stream opens before the first
+model call; each finished round's synthesized blocks (`server_tool_use` +
+result) are sent before the next model call; and the text and thinking of a
+round stream while the model is still producing them. A round's tool call is
+still delivered only when the round is final, because only then is it known
+whether the proxy answers it or the client does. The event order and shapes
+the stream already carried are unchanged.
+
+ADR-005's rule stands: once a block has been sent, the request never switches
+providers. A failure after that point ends the stream with a protocol-conform
+error event, and the blocks already delivered stay with the client; a round
+whose dispatch fails before its first event may still retry or fail over. The
+round-wise delivery is the first stage; text within a round follows the same
+rule — it is sent as it arrives and stays with the client if the model then
+calls a tool.

@@ -451,13 +451,20 @@ instead.
 
 A streaming request whose tools include emulated definitions — claimed web
 tools, or the injected analyze_image tool of a blind-chain image request —
-rides the complete-path emulation round trip to finality, and the final
-response is synthesized into a protocol-conform event stream. The latency trade is
-explicit: such a request has no token streaming, because the model's whole
-answer completes before the first byte reaches the client. That is the price
-of real tool results, and it is paid only by requests that carry emulated
-definitions; the stream path's failover and capability discipline is
-unchanged for every other request.
+opens its event stream immediately, before the first model call. The model's
+rounds then run as the emulation loop: the text and thinking of a round reach
+the client as the model produces them, a finished round's synthesized blocks
+(`server_tool_use` + result) are sent before the next model call, and the
+final answer follows in the same stream. A tool call itself is delivered only
+when its round is final, because only then is it known whether the proxy
+answers it or the client does.
+
+The event order and shapes are unchanged; what changed is when they arrive.
+Dispatch failures keep the stream discipline: a failure before the round's
+first event fails over to the next chain entry, while a failure after a sent
+block ends the stream with a protocol-conform error event and never swaps
+providers (ADR-005). Because the stream opens first, a failure of the very
+first model call is a terminal error *event*, not an HTTP error status.
 
 ## Failover semantics
 

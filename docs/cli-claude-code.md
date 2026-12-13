@@ -185,8 +185,9 @@ nothing needs to change on the client side:
   string?" — to the configured `vision_fallback` models and reads a targeted
   answer, as many times as the task needs. The tool is answered inside the
   request; Claude Code never sees the tool or any of its blocks, and its own
-  tool calls are unaffected. One request of this class answers completely
-  before the first streamed byte (see the emulated-tool streaming note in
+  tool calls are unaffected. The stream opens before the first model call and
+  each round's text, thinking and synthesized blocks are delivered as they
+  finish (see the emulated-tool streaming note in
   [routing and fallbacks](routing-and-fallbacks.md#streaming-requests-with-emulated-tools)).
 
 The visibility of all of this is the log's: `image_caption` rows show what the

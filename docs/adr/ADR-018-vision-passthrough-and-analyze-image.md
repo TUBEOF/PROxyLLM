@@ -112,11 +112,12 @@ client's calls — open door, not built.
 ### 4. Streaming trade
 
 A request on an all-blind chain with images (and any request with emulated
-defs) rides the COMPLETE emulation loop, so the response is a synthesized
-stream: no token streaming for this request class. The documented trade from
-the web tools applies unchanged (`docs/routing-and-fallbacks.md`), and
-`vision_tool=0` degrades the whole feature to plain caption substitution
-(the executor's pre-018 cache-only path, extended with network captions).
+defs) rides the emulation loop, which now delivers during the loop: the event
+stream opens before the first model call, and each round's text, thinking and
+synthesized blocks reach the client as the round finishes. The delivery is the
+web tools' (`docs/routing-and-fallbacks.md`), and `vision_tool=0` degrades the
+whole feature to plain caption substitution (the executor's pre-018 cache-only
+path, extended with network captions).
 
 ### 5. The timeout root cause
 
