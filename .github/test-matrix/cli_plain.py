@@ -183,8 +183,8 @@ def ms_reset(mockserver: str) -> None:
 
 # Observed wire facts (2026-11 codex 0.166 / claude-code 2.1.316 / crush
 # 0.99.0 / openhands 0.59.0 / gptme 0.36.0 / open-interpreter 0.0.58): codex
-# buffers /v1/responses turns
-# upstream (no "stream" key; plain string message content) and drives utility
+# negotiates the Responses WebSocket and its dispatches carry stream:true
+# (plain string message content), and it drives utility
 # calls — task-title generation — as STREAMED requests quoting the
 # conversation; Claude streams every Messages turn and sends the user prompt
 # as its own text part; crush streams chat completions with the user prompt
@@ -277,6 +277,23 @@ def _mock_expectation(mockserver: str, completion: dict, priority: int,
     if times is not None:
         body["times"] = {"remainingTimes": times, "unlimited": False}
     _put_expectation(mockserver, body, str(completion.get("text", "")))
+
+
+def mock_mode_pinned(mockserver: str, completion: dict, priorities: tuple[int, int],
+                     cli: str, prompt: str, rank: int, turns: list[tuple[str, str]],
+                     model: str) -> None:
+    """Install a tool-call pin for the client's transport mode only.
+
+    The proxy dispatches an emulated round in the mode it reads the client's
+    answer in, so a pin for the OTHER mode is a trap: the streaming and
+    non-streaming matchers differ only by the `stream` field, which a
+    non-streaming body omits entirely — and the non-streaming pin therefore
+    matches a streamed dispatch too, answering it with a JSON body the SSE
+    reader cannot terminate. priorities is (streaming, non-streaming)."""
+    streaming = STREAMING[cli]
+    priority = priorities[0] if streaming else priorities[1]
+    _mock_expectation(mockserver, dict(completion, streaming=streaming), priority, times=1,
+                      matcher=pinned_matcher(cli, prompt, rank, turns, streaming), model=model)
 
 
 def mock_http_response(mockserver: str, path: str, status: int, body: str,
@@ -528,7 +545,7 @@ READY_MARKERS = {"codex": "codex", "claude-code": "Claude", "crush": "crush",
 # than Enter (ONBOARDING); with the modal gone the fresh composer's
 # placeholder is the ready state, and it accepts typed prompts without a
 # prompt-tail gate.
-STREAMING = {"codex": False, "claude-code": True, "crush": True, "openhands": False,
+STREAMING = {"codex": True, "claude-code": True, "crush": True, "openhands": False,
              "gptme": True, "aider": True, "cline": True,
              "goose": True,
              # kimi streams its model turns and makes no utility calls (no
@@ -547,6 +564,7 @@ FALLBACK_STREAMING = {"codex": True, "claude-code": False, "crush": True,
                       "open-interpreter": True,
                       "qwen": True,
                       "opencode": True}
+
 
 # User-message markers that are runtime metadata, not model turns; see
 # turn_requests. openhands's CodeAct runtime inserts a <RUNTIME_INFORMATION>
@@ -1132,8 +1150,11 @@ def scenario_fault_529(cli: str, manifest: Path, home: Path, base_url: str, key:
     ms_reset(mockserver)
     # No matcher: whichever request the CLI makes first gets the 529; a retry
     # gets 404 (no fallback), so a fabricated answer is impossible.
+    # The model matcher keeps a straggling client of the previous cell (its
+    # own one-shot fault exhausted there) from consuming this cell's fault.
     _mock_expectation(mockserver, {"text": marker, "streaming": streaming},
                       200, times=1, model=scenario_model,
+                      matcher={"model": scenario_model},
                       chaos={"errorStatus": 529, "errorProbability": 1.0, "retryAfter": "1"})
 
     name, run_dir = start_cell(cli, manifest, home, base_url, key, "fault_529",
@@ -1148,8 +1169,12 @@ def scenario_fault_529(cli: str, manifest: Path, home: Path, base_url: str, key:
 
     if marker in pane:
         raise AssertionError("fault_529: the CLI rendered a fabricated answer")
-    if not any(r[1] == 529 for r in rows):
-        raise AssertionError(f"fault_529: no 529 request-log row: {rows}")
+    # A request with emulated defs opens its stream before the model call, so
+    # the 529 arrives as a terminal error event inside a 200 row; the bare
+    # status remains for requests without emulated defs. An answered turn
+    # carries no error text, so it can never satisfy this.
+    if not any(r[1] == 529 or (r[1] == 200 and r[2]) for r in rows):
+        raise AssertionError(f"fault_529: no failed request-log row: {rows}")
     real = turn_requests(ms_requests(mockserver), prompt, cli)
     if not real:
         raise AssertionError("fault_529: the upstream saw no turn request")
@@ -1169,7 +1194,7 @@ def scenario_fault_quota(cli: str, manifest: Path, home: Path, base_url: str, ke
     # the TUI survives the error.
     mock_http_response(mockserver, UPSTREAM_PATH, 402,
                        '{"error":{"message":"quota exhausted","type":"insufficient_quota","code":"insufficient_quota"}}',
-                       200, times=1,
+                       200, times=1, matcher={"model": scenario_model},
                        headers=[{"name": "Retry-After", "values": ["30"]}])
 
     name, run_dir = start_cell(cli, manifest, home, base_url, key, "fault_quota",
@@ -1177,8 +1202,11 @@ def scenario_fault_quota(cli: str, manifest: Path, home: Path, base_url: str, ke
     try:
         submit(name, cli, p1)
         rows = wait_proxy_rows(home, since, 1, timeout=90)
-        if not any(r[1] == 402 for r in rows):
-            raise AssertionError(f"fault_quota: no 402 request-log row: {rows}")
+        # Same stream-first shape as fault_529: the 402 rides a 200 row's
+        # terminal error event for a request with emulated defs.
+        if not any(r[1] == 402 or (r[1] == 200 and "quota" in (r[2] or "").lower())
+                   for r in rows):
+            raise AssertionError(f"fault_quota: no quota request-log row: {rows}")
         # Probe inside the 30 s cooldown; a CLI that keeps retrying can push a
         # later probe past the window and get a plain upstream 404 instead.
         probe = direct_chat_probe(base_url, key, scenario_model)
@@ -1300,10 +1328,7 @@ def scenario_web_turn2(cli: str, manifest: Path, home: Path, base_url: str, key:
         }],
     }
     turns = [(t1, "Hello."), (t2, "")]
-    _mock_expectation(mockserver, dict(tool_call, streaming=True), 210, times=1,
-                      matcher=pinned_matcher(cli, t2, 1, turns, True), model=WEB_MODEL)
-    _mock_expectation(mockserver, dict(tool_call, streaming=False), 209, times=1,
-                      matcher=pinned_matcher(cli, t2, 1, turns, False), model=WEB_MODEL)
+    mock_mode_pinned(mockserver, tool_call, (210, 209), cli, t2, 1, turns, WEB_MODEL)
     mock_http_response(mockserver, "/v2/search", 200,
                        '{"success":true,"data":{"web":[{"title":"Cologne forecast",'
                        '"url":"https://example.test/cologne","description":"12C sunny tomorrow"}]}}',
@@ -1393,10 +1418,7 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
                 "arguments": '{"query":"select:WebFetch,WebSearch","max_results":5}',
             }],
         }
-        _mock_expectation(mockserver, dict(toolsearch, streaming=True), 214, times=1,
-                          matcher=pinned_matcher(cli, t2, 1, turns, True), model=WEB_MODEL)
-        _mock_expectation(mockserver, dict(toolsearch, streaming=False), 213, times=1,
-                          matcher=pinned_matcher(cli, t2, 1, turns, False), model=WEB_MODEL)
+        mock_mode_pinned(mockserver, toolsearch, (214, 213), cli, t2, 1, turns, WEB_MODEL)
         call_name = "WebFetch"
     else:
         call_name = "web_fetch"
@@ -1408,10 +1430,7 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
             "arguments": '{"url":"https://example.test/readme"}',
         }],
     }
-    _mock_expectation(mockserver, dict(tool_call, streaming=True), 210, times=1,
-                      matcher=pinned_matcher(cli, t2, 1, turns, True), model=WEB_MODEL)
-    _mock_expectation(mockserver, dict(tool_call, streaming=False), 209, times=1,
-                      matcher=pinned_matcher(cli, t2, 1, turns, False), model=WEB_MODEL)
+    mock_mode_pinned(mockserver, tool_call, (210, 209), cli, t2, 1, turns, WEB_MODEL)
     mock_http_response(mockserver, "/v2/scrape", 200,
                        json.dumps({"success": True, "data": {"markdown": page_text}},
                                   separators=(",", ":")),
@@ -1845,10 +1864,7 @@ def scenario_toolsearch_flow(cli: str, manifest: Path, home: Path, base_url: str
         }],
     }
     turns = [(t1, ""), (t2, "")]
-    _mock_expectation(mockserver, dict(toolsearch, streaming=True), 214, times=1,
-                      matcher=pinned_matcher(cli, t1, 0, turns, True), model=WEB_MODEL)
-    _mock_expectation(mockserver, dict(toolsearch, streaming=False), 213, times=1,
-                      matcher=pinned_matcher(cli, t1, 0, turns, False), model=WEB_MODEL)
+    mock_mode_pinned(mockserver, toolsearch, (214, 213), cli, t1, 0, turns, WEB_MODEL)
     fetch_call = {
         "stopReason": "tool_calls",
         "toolCalls": [{
@@ -1857,10 +1873,7 @@ def scenario_toolsearch_flow(cli: str, manifest: Path, home: Path, base_url: str
             "arguments": json.dumps({"url": url}),
         }],
     }
-    _mock_expectation(mockserver, dict(fetch_call, streaming=True), 212, times=1,
-                      matcher=pinned_matcher(cli, t2, 1, turns, True), model=WEB_MODEL)
-    _mock_expectation(mockserver, dict(fetch_call, streaming=False), 211, times=1,
-                      matcher=pinned_matcher(cli, t2, 1, turns, False), model=WEB_MODEL)
+    mock_mode_pinned(mockserver, fetch_call, (212, 211), cli, t2, 1, turns, WEB_MODEL)
     mock_http_response(mockserver, "/v2/scrape", 200,
                        json.dumps({"success": True, "data": {"markdown": page_text}},
                                   separators=(",", ":")),
