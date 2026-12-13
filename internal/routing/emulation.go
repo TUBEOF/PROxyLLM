@@ -57,6 +57,22 @@ const (
 	errCodeEmulatorUnavailable = "unavailable"
 )
 
+// roundSink receives the client-facing parts of one finished emulation round
+// together with the position they take in the final response. It returns
+// false when the stream must stop because the client went away.
+type roundSink func(index int, parts []ir.Part) bool
+
+// roundStream is the stream side of an emulation loop: sink takes a finished
+// round's remaining parts, forward takes a text or thinking event of the
+// round in flight, already carrying its client block index. Both return
+// false when the client is gone. next is the next client block index; the
+// loop and the stream goroutine are the same goroutine, so it needs no lock.
+type roundStream struct {
+	next    int
+	sink    roundSink
+	forward func(ir.StreamEvent) bool
+}
+
 // executeWithEmulation runs executeOnce, then loops while the model
 // answers with tool calls against emulated tool defs: each call is
 // answered via the Emulator, the results ride back as a client-shaped
@@ -71,8 +87,18 @@ const (
 // Responses containing tool calls that are NOT emulated pass through
 // untouched: those belong to the client, and the loop must not answer
 // (or swallow) them.
-func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry, req ir.Request, state *visionToolState, trace *Trace) (ir.Response, error) {
-	resp, err := e.executeOnce(ctx, chain, req, trace)
+func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry, req ir.Request, state *visionToolState, trace *Trace, rounds *roundStream) (ir.Response, error) {
+	// A streaming caller reads each round as a stream: text and thinking go
+	// out as the model produces them, while the complete response is
+	// assembled for the loop's next decision. The complete path reads the
+	// whole answer in one dispatch.
+	dispatch := func(r ir.Request) (ir.Response, error) {
+		if rounds == nil {
+			return e.executeOnce(ctx, chain, r, trace)
+		}
+		return e.streamRound(ctx, chain, r, trace, rounds)
+	}
+	resp, err := dispatch(req)
 	if err != nil {
 		return ir.Response{}, err
 	}
@@ -182,11 +208,17 @@ func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry,
 			uses, trace, true, "")
 		usage = addUsage(usage, roundUsage)
 		synth = append(synth, roundParts...)
+		// A stream sink takes the round as soon as it is final — the client
+		// sees it while the re-dispatch is still in flight. false means the
+		// client is gone; the loop ends without an error to show it.
+		if rounds != nil && !rounds.sink(len(synth)-len(roundParts), roundParts) {
+			return ir.Response{}, nil
+		}
 
 		// Re-dispatch: the model sees its own tool calls plus the
 		// client-shaped tool_result answers (assistant + user exchange).
 		req = appendRoundTrip(req, resp, results)
-		resp, err = e.executeOnce(ctx, chain, req, trace)
+		resp, err = dispatch(req)
 		if err != nil {
 			// The round-trip request itself failed; everything
 			// synthesized so far is still honest output — but a partial

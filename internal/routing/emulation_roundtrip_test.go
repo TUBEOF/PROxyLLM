@@ -68,12 +68,14 @@ func (f *fakeEmulator) Fetch(ctx context.Context, url string, st ir.ServerToolCo
 }
 
 // emulProvider answers the first Complete with a web_search tool call and
-// the second with a plain answer (the model "used" the tool).
+// the second with a plain answer (the model "used" the tool). Stream answers
+// the same script over the canonical stream vocabulary: emulated streaming
+// requests read their rounds through it.
 type emulProvider struct {
 	calls   int
 	lastReq ir.Request
-	// streamCalls counts Stream dispatches (the stream-emulation contract
-	// pins it to 0: emulated requests ride the complete loop).
+	// streamCalls counts Stream dispatches (the emulated rounds ride the
+	// provider's stream path).
 	streamCalls int
 }
 
@@ -100,7 +102,68 @@ func (p *emulProvider) Complete(_ context.Context, req ir.Request) (ir.Response,
 
 func (p *emulProvider) Stream(ctx context.Context, req ir.Request) (<-chan ir.StreamEvent, func(), error) {
 	p.streamCalls++
-	return nil, func() {}, nil
+	p.lastReq = req
+	if p.streamCalls == 1 {
+		return streamEvents(
+			ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "m1"}},
+			ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.ToolCallPart{ID: "tc1", Name: "web_search"}},
+			ir.StreamEvent{Type: ir.Delta, Index: 0,
+				Delta: ir.DeltaPayload{Kind: ir.DeltaToolInput, PartialJSON: `{"query":"go release"}`}},
+			ir.StreamEvent{Type: ir.BlockStop, Index: 0},
+			ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopToolUse}},
+			ir.StreamEvent{Type: ir.Done},
+		), func() {}, nil
+	}
+	return streamEvents(
+		ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "m2"}},
+		ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		ir.StreamEvent{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "done"}},
+		ir.StreamEvent{Type: ir.BlockStop, Index: 0},
+		ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+		ir.StreamEvent{Type: ir.Done},
+	), func() {}, nil
+}
+
+// streamEvents returns the events as an already-closed channel.
+func streamEvents(events ...ir.StreamEvent) <-chan ir.StreamEvent {
+	ch := make(chan ir.StreamEvent, len(events))
+	for _, ev := range events {
+		ch <- ev
+	}
+	close(ch)
+	return ch
+}
+
+// responseStream renders a complete response as the canonical stream a
+// provider's Stream delivers — the test doubles that script Complete answers
+// serve the same script on the stream path.
+func responseStream(resp ir.Response) <-chan ir.StreamEvent {
+	events := []ir.StreamEvent{{Type: ir.Start, Response: &ir.Response{ID: resp.ID, Model: resp.Model}}}
+	for i, part := range resp.Content {
+		switch p := part.(type) {
+		case ir.TextPart:
+			events = append(events,
+				ir.StreamEvent{Type: ir.BlockStart, Index: i, Part: ir.TextPart{}},
+				ir.StreamEvent{Type: ir.Delta, Index: i, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: p.Text}},
+				ir.StreamEvent{Type: ir.BlockStop, Index: i})
+		case ir.ThinkingPart:
+			events = append(events,
+				ir.StreamEvent{Type: ir.BlockStart, Index: i, Part: ir.ThinkingPart{}},
+				ir.StreamEvent{Type: ir.Delta, Index: i, Delta: ir.DeltaPayload{Kind: ir.DeltaThinking, Text: p.Thinking}},
+				ir.StreamEvent{Type: ir.BlockStop, Index: i})
+		case ir.ToolCallPart:
+			events = append(events,
+				ir.StreamEvent{Type: ir.BlockStart, Index: i, Part: ir.ToolCallPart{ID: p.ID, Name: p.Name}},
+				ir.StreamEvent{Type: ir.Delta, Index: i,
+					Delta: ir.DeltaPayload{Kind: ir.DeltaToolInput, PartialJSON: string(p.Input)}},
+				ir.StreamEvent{Type: ir.BlockStop, Index: i})
+		}
+	}
+	events = append(events,
+		ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{
+			StopReason: resp.StopReason, Usage: resp.Usage}},
+		ir.StreamEvent{Type: ir.Done})
+	return streamEvents(events...)
 }
 
 // roundTripExecutor wires an executor with the emulator enabled.

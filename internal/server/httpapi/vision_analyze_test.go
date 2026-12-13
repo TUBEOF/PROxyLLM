@@ -189,8 +189,10 @@ func TestMessages_ImageRequestOnBlindRowStreamsCleanly(t *testing.T) {
 
 	e.mock.Enqueue(mockprovider.NewScript().JSONResponse(200,
 		`{"choices":[{"message":{"role":"assistant","content":"a screenshot of a failing test"},"finish_reason":"stop"}],"usage":{"prompt_tokens":6,"completion_tokens":8}}`, nil))
-	e.mock.Enqueue(mockprovider.NewScript().JSONResponse(200,
-		`{"choices":[{"message":{"role":"assistant","content":"the test name is TestFrob"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":4}}`, nil))
+	e.mock.Enqueue(mockprovider.NewScript().SSEFrames(
+		`data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"the test name is TestFrob"},"finish_reason":null}]}` + "\n\n" +
+			`data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"gpt-5","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n" +
+			"data: [DONE]\n\n"))
 
 	req := fmt.Sprintf(`{"model":"gpt-5","max_tokens":256,"stream":true,"messages":[{"role":"user","content":[
 		{"type":"text","text":"why is this test failing?"},
