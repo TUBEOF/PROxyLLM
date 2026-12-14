@@ -536,23 +536,17 @@ func (e *Executor) ReportStreamOutcome(providerID string, streamErr *ir.Upstream
 // relayed the stream it must call ReportStreamOutcome so a mid-stream
 // failure still counts (ReportStreamOutcome).
 func (e *Executor) ExecuteStream(ctx context.Context, chain []ChainEntry, req ir.Request) (<-chan ir.StreamEvent, func(), *Trace, error) {
-	// Streaming with emulated web tools: the emulation
-	// round-trip loop only exists on the complete path — a streamed tool
-	// call would relay raw to the client with no data (a bare tool_use the
-	// client cannot use). Once the first tool_use is on the wire it cannot be
-	// retrofitted, so requests whose
-	// tools include emulated defs ride the COMPLETE emulation loop to
-	// finality; the final response synthesizes the event stream below.
-	// Latency trade: no token streaming for this request class (the model
-	// runs its whole answer before the first byte) — documented, and the
-	// trade for protocol-conform tool RESULTS.
+	// Streaming with emulated web tools: the stream opens immediately and the
+	// emulation round-trip loop runs as a stream. Each round is dispatched
+	// through the provider's stream path, so its text and thinking reach the
+	// client while the model produces them; a finished round's synthesized
+	// blocks (server_tool_use + result) are sent before the next dispatch, and
+	// a tool call is held back until its round is final because only then is
+	// it known whether the proxy answers it or the client does.
+	//
 	// The vision substitution (ADR-018) runs FIRST: it may inject the
-	// analyze_image tool, and a request that gained an emulated def — like
-	// one that carried claimed web tools all along — must ride the complete
-	// emulation loop, which the check below decides on the SUBSTITUTED
-	// request. Before this ordering, streamed requests never substituted at
-	// all (the injected tool changed nothing after that check), the latent
-	// bug the analyze_image flow inherits if left unfixed.
+	// analyze_image tool, so the emulated-def check below decides on the
+	// SUBSTITUTED request.
 	trace := &Trace{}
 	var captionUsage ir.Usage
 	var state *visionToolState

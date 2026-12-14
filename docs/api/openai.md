@@ -45,11 +45,12 @@ fragments by stray reasoning bytes.
 
 The OpenAI Responses shape, with the semantic event stream:
 `response.created`, `response.output_text.delta`, `response.output_item.*`,
-`response.completed` (usage on the terminal event), and `response.failed`
-when a turn fails after it started. Over the WebSocket transport that
-terminal event closes the turn — the socket stays open for the next
-`response.create`, so an error frame alone is not a turn end. Field-level
-translation between this shape and Chat Completions — including what cannot be
+and `response.completed` (usage on the terminal event). A turn that fails
+after it started ends the SSE stream with the flat `error` event; over the
+WebSocket transport it ends with `response.failed`, which closes the turn —
+the socket stays open for the next `response.create`, so an error frame alone
+is not a turn end. Field-level translation between this shape and Chat
+Completions — including what cannot be
 represented — is in the
 [translation matrix](../reference/translation-matrix.md).
 

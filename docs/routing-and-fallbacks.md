@@ -166,8 +166,9 @@ happens depends on the chain's known vision state:
 
 The bootstrap caption is composed from the base prompt only — an image is
 described **once** per client, and every later session turn carrying it is a
-cache hit; steering a re-description on the client's newest message paid a
-describer call per turn and is gone (see ADR-018's 2026-10-18 addendum).
+cache hit; composing it task-aware would re-describe the image on every turn
+(see the bootstrap section in
+[ADR-018](adr/ADR-018-vision-passthrough-and-analyze-image.md)).
 The placeholder embeds a **content ref** — the first 12 hex chars of the
 SHA-256 of the image's decoded bytes (the caption cache's own digest), so it
 survives the transcript re-send, is identical for an inline payload and a
@@ -199,8 +200,8 @@ substitution (no tool); `vision_placeholder_template` changes the placeholder
 wording (`{n}` `{ref}` `{caption}`); the per-call budget stays
 `vision_caption_timeout_ms`
 ([configuration](configuration.md#database-overrides-layer-4)). Streaming
-requests on this path ride the complete loop like web-tool requests — same
-documented latency trade.
+requests on this path deliver during the loop like web-tool requests
+([streaming requests with emulated tools](#streaming-requests-with-emulated-tools)).
 
 ## The vision rescue
 
@@ -297,15 +298,13 @@ the connection and produce **no** response headers (default `300000`, five
 minutes), and `vision_caption_timeout_ms` bounds one `vision_fallback`
 describe call ([the vision rescue](#the-vision-rescue)) on the same transport.
 
-The five-minute default is deliberate. A request that carries claimed client
-web tools or an injected `analyze_image` rides the complete (non-streaming)
-emulation loop, so the upstream produces no streamed bytes and the header wall
-covers the **whole generation**, not time to first token. Reasoning models
-routinely exceed thirty seconds there; the old thirty-second wall turned
-healthy answers into transport failures. The default matches the emulation
-loop's own total budget (`defaultEmulationTotalBudget`): a re-dispatch still
-running at that point ends as the documented 504, not as a provider-health
-failure.
+The five-minute default is deliberate. The wall bounds the time from a
+dispatch to the upstream's response headers, and a reasoning model can spend
+minutes before it produces them; a shorter wall turns healthy answers into
+transport failures. Each emulation round is its own dispatch and pays the wall
+on its own, while the loop's total budget remains
+`defaultEmulationTotalBudget` (five minutes): a dispatch still running at that
+point ends as the documented 504, not as a provider-health failure.
 
 A hung upstream becomes a transport-class failure either way — and a
 transport-class attempt is not a capability gap, so it **does not trigger the
@@ -459,21 +458,37 @@ final answer follows in the same stream. A tool call itself is delivered only
 when its round is final, because only then is it known whether the proxy
 answers it or the client does.
 
-The event order and shapes are unchanged; what changed is when they arrive.
-Dispatch failures keep the stream discipline: a failure before the round's
-first event retries the same provider within the retry budget, then fails
-over to the next chain entry, while a failure after a sent block ends the
-stream with a protocol-conform error event and never swaps providers
+Events arrive in the order the answer is produced: the stream's opening event,
+then each block's start, its deltas and its stop, then the terminal message
+event and the end of the stream. Text and thinking keep the order the model
+produced them; a finished round's synthesized blocks follow the round's text
+and thinking and precede the next round's events. One exception follows from
+holding tool calls back: text that arrives after a tool call in the same round
+is delivered before that round's tool blocks, whereas the non-streaming
+response keeps the tool call's position. Dispatch failures keep the stream
+discipline: a failure before the round's first event fails over to the next
+chain entry, with a rate limit first retrying the same provider within the
+retry budget, while a failure after a sent block ends the stream with a
+protocol-conform error event and never swaps providers for that round
 (ADR-005). Because the stream opens first, a failure of the very first model
 call is a terminal error *event*, not an HTTP error status.
 
 ## Failover semantics
 
-- **Request-level retry** (connection errors, 429, 5xx, honoring
-  `Retry-After`) happens only **before the first streamed byte**.
-- Once streaming has started, an upstream failure terminates the stream with
-  a protocol-conform error event — **there is no mid-stream provider swap**,
-  because the client already holds partial output from that provider.
+- **Retry and failover are per dispatch, before that dispatch's first streamed
+  block.** A rate limit retries the same provider within the retry budget,
+  honoring `Retry-After` (an announced wait beyond the backoff ceiling cools
+  the account and the walk moves on); other retryable failures fail over to
+  the next chain entry.
+- **Once a dispatch has sent its first block, that round is never
+  re-dispatched and the request does not switch providers within it.** An
+  upstream failure after that point terminates the stream with a
+  protocol-conform error event, and the blocks already sent stay with the
+  client, which already holds partial output from that provider.
+- Every round of an emulation loop is its own dispatch, so a later round may
+  again retry the same provider or fail over before its first event. Because
+  the emulated stream opens when the request is accepted, a failure of the
+  first model call is a terminal error *event*, not an HTTP error status.
 - The terminal chain error and the full route trace are logged; the client
   sees the protocol error, the console shows the transitions. Failover
   transitions, capability-fallback consultations, image descriptions and

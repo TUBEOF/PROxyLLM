@@ -591,7 +591,7 @@ func TestExecute_MixedForeignAndAnalyzeImageSurfacesClientCallOnly(t *testing.T)
 	}
 }
 
-func TestExecuteStream_AllBlindImageRequestRidesCompleteLoopAndSynthesizes(t *testing.T) {
+func TestExecuteStream_AllBlindImageRequestStreamsTheLoop(t *testing.T) {
 	c := ir.ImagePart{Source: "base64", MediaType: "image/png", Data: "iVBORw0KGgo="}
 	input, _ := json.Marshal(map[string]string{"image_ref": testRef("iVBORw0KGgo="), "prompt": "what error text?"})
 	main := &toolScriptProvider{id: "main", resps: []ir.Response{
