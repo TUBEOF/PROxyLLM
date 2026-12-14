@@ -5,7 +5,7 @@
 # checked here.
 set -euo pipefail
 
-exec python3 - "$@" <<'PY'
+python3 - "$@" <<'PY'
 import os, re, sys
 from pathlib import Path
 
@@ -61,3 +61,6 @@ for u in unreferenced:
 print(f"docs link check: {len(md_files)} files, {len(bad)} broken links, {len(unreferenced)} unreachable pages")
 sys.exit(0 if not bad else 1)
 PY
+
+# The wording gate runs last and its exit code is this script's.
+exec bash "$(dirname "$0")/check-wording.sh"

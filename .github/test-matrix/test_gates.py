@@ -3,12 +3,15 @@
 
 The gate itself runs in CI; these controls prove it rejects the mistakes it
 exists for: a missing test, a pending cell without a reason, a second claim on
-an already-claimed test, and an extra claiming a runner.
+an already-claimed test, an extra claiming a runner, a tool-origin
+attribution, and a program name outside the supported client list.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -121,6 +124,50 @@ class PrepareTests(unittest.TestCase):
         # BASE_URL, CLIENT_KEY and MODEL are render values, not paths: they
         # must not materialise as directories beside the run dir.
         self.assertEqual(top, {"manifest.json", "run"})
+
+
+class WordingGateTests(unittest.TestCase):
+    """The wording gate rejects tool-origin attributions and program names
+    outside the supported client list, and stays quiet on ordinary prose."""
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "check-wording.sh"
+
+    def gate(self, root: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.script), "--root", str(root)],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_origin_attribution_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "NOTES.md").write_text("Generated with Claude Code\n", encoding="utf-8")
+            proc = self.gate(Path(tmp))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("NOTES.md", proc.stdout + proc.stderr)
+
+    def test_clean_tree_passes(self) -> None:
+        # "generated with mode 0600" describes file permissions; the marker
+        # match must not read it as a tool origin.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "permissions.md").write_text(
+                "The key file is generated with mode 0600.\n", encoding="utf-8")
+            proc = self.gate(Path(tmp))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_register_key_outside_supported_clients_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            matrix = Path(tmp, ".github", "test-matrix")
+            matrix.mkdir(parents=True)
+            (matrix / "cli_matrix.json").write_text(
+                json.dumps({"clients": ["codex"]}), encoding="utf-8")
+            (matrix / "cli_plain.py").write_text(
+                'STREAMING = {"codex": True}\n'
+                'FALLBACK_STREAMING = {"codex": False}\n'
+                'READY_MARKERS = {"codex": "codex", "crush": "crush"}\n',
+                encoding="utf-8")
+            proc = self.gate(Path(tmp))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("crush", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":
