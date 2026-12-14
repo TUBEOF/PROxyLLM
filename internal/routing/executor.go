@@ -169,6 +169,11 @@ const (
 	// defaultEmulationTotalBudget bounds the whole emulation loop for a request
 	// (see ExecutorConfig.EmulationTotalBudget).
 	defaultEmulationTotalBudget = 5 * time.Minute
+
+	// maxAnnouncedWait caps the one announced window the executor waits out
+	// after the chain is exhausted: a longer window is a quota refill, not a
+	// pause, and the request ends instead of parking for it.
+	maxAnnouncedWait = 30 * time.Second
 )
 
 // ErrChainExhausted is the terminal error when every attempt in the chain
@@ -350,6 +355,14 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 	gapOnly := true
 	attempted := 0
 
+	// Announced-wait bookkeeping: an account whose announced reset exceeds
+	// the retry budget is set aside and the walk moves on (below). When every
+	// attempt was such a rate-limit rejection and the chain ran out, the only
+	// remaining remedy is to wait out the shortest announced window once and
+	// ask that account again.
+	var announcedWaits []announcedWait
+	announcedOnly := true
+
 	for ci, entry := range chain {
 		if ci >= e.cfg.MaxProviders {
 			break
@@ -400,6 +413,10 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
 				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
 			}
+			reset := announcedReset(err)
+			if c.Class != ClassRateLimit || reset <= e.cfg.BackoffCeiling {
+				announcedOnly = false
+			}
 
 			switch c.Action {
 			case ActionTerminal:
@@ -411,10 +428,11 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 				// retrying after our own ceiling would be a wasted round trip
 				// against an account we already know is out. Cool it for as long
 				// as it asked and move on.
-				if reset := announcedReset(err); reset > e.cfg.BackoffCeiling {
+				if reset > e.cfg.BackoffCeiling {
 					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
 					trace.Retry(entry.ProviderID,
 						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
+					announcedWaits = append(announcedWaits, announcedWait{entry: entry, provider: p, wait: reset})
 					break
 				}
 				if attempt+1 < attempts {
@@ -430,6 +448,38 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(c.Class))
 			}
 			break
+		}
+	}
+
+	// Announced-wait pass: every account was set aside by a rate-limit reset
+	// beyond the retry budget, so the chain ran out with nothing else to blame.
+	// The upstreams did name when they will serve again: wait out the shortest
+	// window and ask that account once. The bypass is this request's only
+	// remaining answer; a window past the cap is not paid at all. The account
+	// stays set aside for the window it announced — the bypass does not reopen
+	// it for future requests.
+	if announcedOnly && len(announcedWaits) > 0 {
+		if w := shortestAnnouncedWait(announcedWaits); w.wait <= maxAnnouncedWait {
+			if err := e.sleepAnnouncedWait(ctx, w.wait); err != nil {
+				return ir.Response{}, err
+			}
+			trace.Retry(w.entry.ProviderID, "announced wait honoured after the chain was exhausted")
+			trace.Attempt(w.entry.ProviderID, w.entry.Model)
+			started := e.cfg.now()
+			resp, err := w.provider.Complete(ctx, withModel(req, w.entry.Model))
+			latency := e.cfg.now().Sub(started).Milliseconds()
+			if err == nil {
+				// No success report: the bypass answered THIS request; it does
+				// not prove the account serves again before the window ends.
+				return resp, nil
+			}
+			lastErr = err
+			c := ClassifyErrorFor(w.provider, err, PreStream)
+			ex.record(c, err)
+			status, code, _ := AsUpstreamError(err)
+			trace.Failed(w.entry.ProviderID, c, status, code, latency)
+			e.reportFailureFor(w.entry.ProviderID, c, status)
+			e.reportQuota(w.provider, w.entry.ProviderID, err, c)
 		}
 	}
 
@@ -512,7 +562,9 @@ func (e *Executor) currentEmulator() Emulator {
 // non-nil streamErr corrects the premature dispatch success into a
 // breaker failure, because a mid-stream upstream failure is a real
 // signal about provider health even though the client-facing stream is
-// never retried. httpapi calls this after relaying the stream,
+// never retried. A nil streamErr from an account still inside an
+// announced quota window does not close that window: the stream is the
+// announced-wait bypass, not evidence that the account is back. httpapi calls this after relaying the stream,
 // with the provider resolved from the trace and the streamErr surfaced
 // by the relay (streamErr is *ir.UpstreamError, not a plain error,
 // because mid-stream failures surface as typed upstream errors).
@@ -521,6 +573,13 @@ func (e *Executor) ReportStreamOutcome(providerID string, streamErr *ir.Upstream
 		return
 	}
 	if streamErr == nil {
+		// An account still inside an announced quota window keeps that aside:
+		// a clean stream from it is the announced-wait bypass (whose dispatch
+		// success is deliberately not reported), and a concurrent request may
+		// have set the account aside after this one dispatched.
+		if e.cfg.Health != nil && !e.cfg.Health.State(providerID).QuotaUntil.IsZero() {
+			return
+		}
 		e.reportSuccess(providerID)
 		return
 	}
@@ -1002,6 +1061,12 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 	gapOnly := true
 	attempted := 0
 
+	// Announced-wait bookkeeping: same contract as the complete path — an
+	// all-announced-wait exhaustion pays the shortest window once and
+	// re-queries that account before the first byte.
+	var announcedWaits []announcedWait
+	announcedOnly := true
+
 	for ci, entry := range chain {
 		if ci >= e.cfg.MaxProviders {
 			break
@@ -1055,6 +1120,10 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
 				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
 			}
+			reset := announcedReset(err)
+			if c.Class != ClassRateLimit || reset <= e.cfg.BackoffCeiling {
+				announcedOnly = false
+			}
 
 			switch c.Action {
 			case ActionTerminal:
@@ -1085,10 +1154,11 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 				// retrying after our own ceiling would be a wasted round trip
 				// against an account we already know is out. Cool it for as long
 				// as it asked and move on.
-				if reset := announcedReset(err); reset > e.cfg.BackoffCeiling {
+				if reset > e.cfg.BackoffCeiling {
 					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
 					trace.Retry(entry.ProviderID,
 						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
+					announcedWaits = append(announcedWaits, announcedWait{entry: entry, provider: p, wait: reset})
 					break
 				}
 				if attempt+1 < attempts {
@@ -1102,6 +1172,40 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(c.Class))
 			}
 			break
+		}
+	}
+
+	// Announced-wait pass (the complete path's rule, before the first byte):
+	// when nothing but announced resets beyond the retry budget set the chain
+	// aside, wait out the shortest window once and dispatch that account
+	// again. The failed dispatch delivered no event, so the client has seen
+	// nothing; the account stays set aside for the window it announced.
+	if announcedOnly && len(announcedWaits) > 0 {
+		if w := shortestAnnouncedWait(announcedWaits); w.wait <= maxAnnouncedWait {
+			if err := e.sleepAnnouncedWait(ctx, w.wait); err != nil {
+				return nil, func() {}, err
+			}
+			trace.Retry(w.entry.ProviderID, "announced wait honoured after the chain was exhausted")
+			trace.Attempt(w.entry.ProviderID, w.entry.Model)
+			started := e.cfg.now()
+			ch, cancel, err := w.provider.Stream(ctx, withModel(req, w.entry.Model))
+			latency := e.cfg.now().Sub(started).Milliseconds()
+			if err == nil {
+				// No dispatch success report: the bypass answered THIS request;
+				// it does not prove the account serves again before the window
+				// ends.
+				return ch, cancel, nil
+			}
+			if cancel != nil {
+				cancel()
+			}
+			lastErr = err
+			c := ClassifyErrorFor(w.provider, err, PreStream)
+			ex.record(c, err)
+			status, code, _ := AsUpstreamError(err)
+			trace.Failed(w.entry.ProviderID, c, status, code, latency)
+			e.reportFailureFor(w.entry.ProviderID, c, status)
+			e.reportQuota(w.provider, w.entry.ProviderID, err, c)
 		}
 	}
 
@@ -1121,6 +1225,47 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 	}
 	ex.last = lastErr
 	return nil, func() {}, ex
+}
+
+// announcedWait is one chain entry an announced reset set aside: the provider
+// to ask again, and the window it asked for.
+type announcedWait struct {
+	entry    ChainEntry
+	provider provider.Provider
+	wait     time.Duration
+}
+
+// shortestAnnouncedWait picks the account that will serve soonest. The request
+// pays exactly one announced window, so the shortest one adds the least
+// latency; an account that asked for a later window would only extend the
+// wait.
+func shortestAnnouncedWait(waits []announcedWait) announcedWait {
+	best := waits[0]
+	for _, w := range waits[1:] {
+		if w.wait < best.wait {
+			best = w
+		}
+	}
+	return best
+}
+
+// sleepAnnouncedWait waits out the one announced window honoured after the
+// chain is exhausted, with the retry backoff's ctx discipline: a client
+// disconnect or SIGTERM must stop it. An injected sleeper records the wait
+// instead of paying it.
+func (e *Executor) sleepAnnouncedWait(ctx context.Context, d time.Duration) error {
+	if !e.defaultRetrySleeper {
+		e.cfg.RetrySleeper(d)
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // announcedReset returns the reset window the upstream named, or zero when it

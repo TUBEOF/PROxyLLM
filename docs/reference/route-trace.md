@@ -40,7 +40,7 @@ from before the field existed, which are read as version 1.
 | `compat_policy` | A compatibility policy was applied (thinking handling, emulation, cache markers, a clamp) | `reason` |
 | `skipped` | A candidate was not attempted, with the reason (health cooldown, missing capability, missing credential) | `provider_id`, `reason` |
 | `attempt` | One dispatch to one provider started | `provider_id` |
-| `retry` | The same provider is being retried after a rate limit | `provider_id`, `reason` |
+| `retry` | A wait before the next dispatch after a rate limit: a same-provider retry, or the announced wait honoured once after the chain exhausted | `provider_id`, `reason` |
 | `failed` | One attempt failed, classified | `provider_id`, `class`, `error_code`, `http_status`, `failure_position`, `latency_ms` |
 | `failover` | The walk moved to the next chain entry | `from`, `to`, `reason` |
 | `capability_fallback` | The capability fallback was consulted (an image described, or a fallback rejected) | `capability`, `provider_id`, `reason` |

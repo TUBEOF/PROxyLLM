@@ -3,6 +3,7 @@ package routing_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -804,5 +805,210 @@ func TestExecutor_Stream_CancelReleasedOnRateLimitRetry(t *testing.T) {
 	}
 	if p2.calls != 0 {
 		t.Errorf("p2.calls = %d, want 0 — the retry succeeds on the first chain entry", p2.calls)
+	}
+}
+
+// announcedWaitErr is a 429 that names the window it needs.
+func announcedWaitErr(wait time.Duration) error {
+	return &provider.UpstreamError{HTTPStatus: 429, RetryAfter: wait, Message: "slow down"}
+}
+
+// retryReason reports whether the trace holds a retry for providerID whose
+// reason contains want.
+func retryReason(trace *routing.Trace, providerID, want string) bool {
+	for _, ev := range trace.Events() {
+		if ev.Type == routing.EventRetry && ev.ProviderID == providerID && strings.Contains(ev.Reason, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// attemptCount counts the trace's attempt events for providerID.
+func attemptCount(trace *routing.Trace, providerID string) int {
+	n := 0
+	for _, ev := range trace.Events() {
+		if ev.Type == routing.EventAttempt && ev.ProviderID == providerID {
+			n++
+		}
+	}
+	return n
+}
+
+// TestExecute_AnnouncedWaitFailsOverBeforeWaiting: an announced wait beyond
+// the retry budget cools the account, and a healthy next entry serves at once —
+// the wait is not paid when another account can answer.
+func TestExecute_AnnouncedWaitFailsOverBeforeWaiting(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{announcedWaitErr(5 * time.Second)}}
+	p2 := &scriptedProvider{id: "p2"}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1, p2),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	resp, trace, err := e.Execute(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+	if err != nil || resp.ID != "ok" {
+		t.Fatalf("Execute = %+v, %v; want p2 success", resp, err)
+	}
+	if p1.calls != 1 {
+		t.Errorf("p1.calls = %d, want 1 (a wait beyond the ceiling never retries in place)", p1.calls)
+	}
+	if len(slept) != 0 {
+		t.Errorf("slept = %v, want no wait while another entry could serve", slept)
+	}
+	if p2.calls != 1 {
+		t.Errorf("p2.calls = %d, want 1", p2.calls)
+	}
+	if !retryReason(trace, "p1", "cooling the account") {
+		t.Errorf("trace = %+v, want a retry naming the account cooldown", trace.Events())
+	}
+	if attemptCount(trace, "p1") != 1 {
+		t.Errorf("trace p1 attempts = %d, want 1", attemptCount(trace, "p1"))
+	}
+}
+
+// TestExecute_AnnouncedWaitIsHonouredWhenNoProviderIsLeft: when the chain
+// exhausted with nothing but announced waits, the proxy waits the announced
+// window once and asks that account again — the only remaining way to answer.
+func TestExecute_AnnouncedWaitIsHonouredWhenNoProviderIsLeft(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{announcedWaitErr(5 * time.Second), nil}}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	resp, trace, err := e.Execute(context.Background(), chain("p1"), ir.Request{Model: "m"})
+	if err != nil || resp.ID != "ok" {
+		t.Fatalf("Execute = %+v, %v; want the honoured wait to serve", resp, err)
+	}
+	if p1.calls != 2 {
+		t.Errorf("p1.calls = %d, want 2 (the cooled attempt plus one query after the wait)", p1.calls)
+	}
+	if len(slept) != 1 || slept[0] != 5*time.Second {
+		t.Errorf("slept = %v, want exactly [5s]", slept)
+	}
+	if attemptCount(trace, "p1") != 2 {
+		t.Errorf("trace p1 attempts = %d, want 2 (the final query counts)", attemptCount(trace, "p1"))
+	}
+	if !retryReason(trace, "p1", "announced wait honoured") {
+		t.Errorf("trace = %+v, want the wait recorded with its reason", trace.Events())
+	}
+}
+
+// TestExecute_AnnouncedWaitAboveCapEndsRequest: a wait beyond the 30-second
+// cap is not paid — the request ends with the upstream's 429.
+func TestExecute_AnnouncedWaitAboveCapEndsRequest(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{announcedWaitErr(60 * time.Second)}}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	_, _, err := e.Execute(context.Background(), chain("p1"), ir.Request{Model: "m"})
+	if err == nil {
+		t.Fatal("an announced wait beyond the cap must end the request")
+	}
+	if len(slept) != 0 {
+		t.Errorf("slept = %v, want no wait beyond the cap", slept)
+	}
+	if p1.calls != 1 {
+		t.Errorf("p1.calls = %d, want 1", p1.calls)
+	}
+	var ue *provider.UpstreamError
+	if !errors.As(err, &ue) || ue.HTTPStatus != 429 {
+		t.Errorf("err = %v, want the upstream 429 surfaced", err)
+	}
+}
+
+// TestExecuteStream_AnnouncedWaitIsHonouredWhenNoProviderIsLeft: the stream
+// path pays the same one announced wait before the first byte; the channel it
+// returns is the re-queried entry's, and the account stays set aside for the
+// window it announced despite the successful bypass.
+func TestExecuteStream_AnnouncedWaitIsHonouredWhenNoProviderIsLeft(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1",
+		streamErr: []error{announcedWaitErr(5 * time.Second)},
+		streamScript: [][]ir.StreamEvent{nil, {
+			{Type: ir.Start, Response: &ir.Response{ID: "ok"}},
+			{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+			{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "hello"}},
+			{Type: ir.BlockStop, Index: 0},
+			{Type: ir.Done},
+		}}}
+	var slept []time.Duration
+	h := routing.NewHealthTracker()
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1),
+		Health:       h,
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(), chain("p1"), ir.Request{Model: "m"})
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+	events := drainStream(t, ch)
+	if p1.calls != 2 {
+		t.Errorf("p1.calls = %d, want 2 (the cooled dispatch plus one after the wait)", p1.calls)
+	}
+	if len(slept) != 1 || slept[0] != 5*time.Second {
+		t.Errorf("slept = %v, want exactly [5s]", slept)
+	}
+	if !retryReason(trace, "p1", "announced wait honoured") {
+		t.Errorf("trace = %+v, want the wait recorded with its reason", trace.Events())
+	}
+	sawText := false
+	for _, ev := range events {
+		if ev.Type == ir.Delta && ev.Delta.Text == "hello" {
+			sawText = true
+		}
+	}
+	if !sawText {
+		t.Fatalf("stream events = %v, want the re-queried dispatch's text", streamEventTypes(events))
+	}
+	// The bypass answered this request; it did not lift the announced window.
+	if !h.Cooldown("p1") {
+		t.Fatal("the successful bypass must leave the account cooled for the announced window")
+	}
+	e.ReportStreamOutcome("p1", nil)
+	if !h.Cooldown("p1") {
+		t.Error("a clean bypass outcome must not lift the announced window")
+	}
+}
+
+// TestExecute_AnnouncedWaitPicksTheShortestWindow: with more than one cooled
+// account the request pays the shortest announced window — the account that
+// will serve soonest — and asks only that one again.
+func TestExecute_AnnouncedWaitPicksTheShortestWindow(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{announcedWaitErr(10 * time.Second)}}
+	p2 := &scriptedProvider{id: "p2", completeErrs: []error{announcedWaitErr(5 * time.Second), nil}}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1, p2),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	resp, trace, err := e.Execute(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+	if err != nil || resp.ID != "ok" {
+		t.Fatalf("Execute = %+v, %v; want the shortest wait to serve", resp, err)
+	}
+	if len(slept) != 1 || slept[0] != 5*time.Second {
+		t.Errorf("slept = %v, want exactly [5s] (the shortest announced window)", slept)
+	}
+	if p1.calls != 1 {
+		t.Errorf("p1.calls = %d, want 1 (its longer window is not paid)", p1.calls)
+	}
+	if p2.calls != 2 {
+		t.Errorf("p2.calls = %d, want 2 (the cooled attempt plus the re-query)", p2.calls)
+	}
+	if !retryReason(trace, "p2", "announced wait honoured") {
+		t.Errorf("trace = %+v, want the wait recorded against p2", trace.Events())
 	}
 }
