@@ -19,9 +19,9 @@ import (
 //	          never retried or swapped — stop cleanly, surface the error.
 //	Budgets   Retry budgets: max 1–2 retries per provider, max 2–3 providers
 //	          total, backoff ceiling 2–4 s, total timeout including TTFT.
-//	Streams   Streaming requests are never retried once dispatched — partial
-//	          data may already have been sent. The stream path knows only
-//	          failover-before-first-event and terminal.
+//	Streams   A dispatch failure (nothing sent) retries the same provider
+//	          within the budget, then fails over. Once an event has been
+//	          delivered, a failure is terminal.
 //
 // The executor defaults below sit at the upper end of those bounds:
 // MaxRetriesPerProvider=2 (the upper end of 1–2), MaxProviders=3,
@@ -420,23 +420,49 @@ func TestExecutor_Stream_MidStreamNoSwap(t *testing.T) {
 	}
 }
 
-// TestExecutor_Stream_NeverRetriedOnceDispatched: even a
-// rate-limit-class dispatch failure on a stream never retries the same
-// provider; the request fails over (or terminates) instead.
-func TestExecutor_Stream_NeverRetriedOnceDispatched(t *testing.T) {
-	p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(429, ""), upErr(429, "")}}
+// TestExecutor_Stream_NeverRetriedAfterFirstEvent: a stream that already
+// delivered an event is terminal on failure — no same-provider retry and no
+// failover, because the client holds partial output.
+func TestExecutor_Stream_NeverRetriedAfterFirstEvent(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", streamScript: [][]ir.StreamEvent{{
+		{Type: ir.Start, Response: &ir.Response{ID: "ok"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "partial"}},
+		{Type: ir.Error, Error: &ir.UpstreamError{Message: "upstream cut the stream"}},
+	}}}
 	p2 := &scriptedProvider{id: "p2"}
 	e := newExecutor(t, p1, p2)
 
-	_, _, trace, err := e.ExecuteStream(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
 	if err != nil {
 		t.Fatalf("ExecuteStream: %v", err)
 	}
+	defer cancel()
+
+	events := drainStream(t, ch)
 	if p1.calls != 1 {
-		t.Errorf("p1.calls = %d, want exactly 1 — streams are never retried once dispatched", p1.calls)
+		t.Errorf("p1.calls = %d, want exactly 1 — a delivered stream is never retried", p1.calls)
+	}
+	if p2.calls != 0 {
+		t.Errorf("p2.calls = %d, want 0 — a delivered stream never swaps providers", p2.calls)
 	}
 	if hasEvent(trace, routing.EventRetry) {
-		t.Error("trace must not record a stream retry")
+		t.Error("trace must not record a retry after the first event")
+	}
+	if hasEvent(trace, routing.EventFailover) {
+		t.Error("trace must not record a failover after the first event")
+	}
+	sawText, sawError := false, false
+	for _, ev := range events {
+		if ev.Type == ir.Delta && ev.Delta.Text == "partial" {
+			sawText = true
+		}
+		if ev.Type == ir.Error {
+			sawError = true
+		}
+	}
+	if !sawText || !sawError {
+		t.Fatalf("events = %v, want the partial text and the terminal error", streamEventTypes(events))
 	}
 }
 
@@ -449,6 +475,76 @@ func TestExecutor_Stream_SingleProviderDispatchExhaustion(t *testing.T) {
 	_, _, _, err := e.ExecuteStream(context.Background(), chain("p1"), ir.Request{Model: "m"})
 	if err == nil {
 		t.Fatal("dispatch failure with an exhausted chain must be terminal")
+	}
+}
+
+// TestExecutor_Stream_RateLimitRetriesSameProvider: a 429-class dispatch
+// failure delivered no event, so the same provider is retried within the
+// budget; the retried dispatch streams normally.
+func TestExecutor_Stream_RateLimitRetriesSameProvider(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(429, "")},
+		streamScript: [][]ir.StreamEvent{nil, {
+			{Type: ir.Start, Response: &ir.Response{ID: "ok"}},
+			{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+			{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "hello"}},
+			{Type: ir.BlockStop, Index: 0},
+			{Type: ir.Done},
+		}}}
+	e := newExecutor(t, p1)
+
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(), chain("p1"), ir.Request{Model: "m"})
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	if p1.calls != 2 {
+		t.Errorf("p1.calls = %d, want 2 (the 429 attempt plus one retry)", p1.calls)
+	}
+	if !hasEvent(trace, routing.EventRetry) {
+		t.Error("trace must record the same-provider retry")
+	}
+	sawText := false
+	for _, ev := range events {
+		if ev.Type == ir.Delta && ev.Delta.Text == "hello" {
+			sawText = true
+		}
+	}
+	if !sawText {
+		t.Fatalf("stream events = %v, want the retried dispatch's text", streamEventTypes(events))
+	}
+}
+
+// TestExecutor_Stream_RateLimitRetryThenFailover: a provider that keeps
+// answering 429 gets the initial attempt plus MaxRetriesPerProvider retries;
+// the next chain entry then serves the stream.
+func TestExecutor_Stream_RateLimitRetryThenFailover(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(429, ""), upErr(429, ""), upErr(429, "")}}
+	p2 := &scriptedProvider{id: "p2"}
+	e := newExecutor(t, p1, p2)
+
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+	for range ch {
+	}
+	if p1.calls != 3 {
+		t.Errorf("p1.calls = %d, want 3 (initial attempt plus the retry budget)", p1.calls)
+	}
+	if p2.calls != 1 {
+		t.Errorf("p2.calls = %d, want 1 (the chain entry after the budget)", p2.calls)
+	}
+	if p1.cancelCalls != 3 {
+		t.Errorf("p1 cancel calls = %d, want 3 — every failed attempt's cancel must run", p1.cancelCalls)
+	}
+	if !hasEvent(trace, routing.EventRetry) {
+		t.Error("trace must record the same-provider retries")
+	}
+	if !hasEvent(trace, routing.EventFailover) {
+		t.Error("trace must record the failover after the retry budget")
 	}
 }
 
@@ -559,10 +655,11 @@ func TestExecutor_ReportStreamOutcome_EmptyProviderNoop(t *testing.T) {
 	}
 }
 
-// TestExecutor_Stream_CancelReleasedOnRetrySameClassFailover: a 429-class
-// dispatch failure on a stream becomes a failover too — that branch must
-// equally release the failed attempt's cancel.
-func TestExecutor_Stream_CancelReleasedOnRetrySameClassFailover(t *testing.T) {
+// TestExecutor_Stream_CancelReleasedOnRateLimitRetry: a 429-class dispatch
+// failure is retried on the same provider, and the failed attempt's cancel
+// must run before the retry (an early-stream retry must not leak the aborted
+// attempt's connection).
+func TestExecutor_Stream_CancelReleasedOnRateLimitRetry(t *testing.T) {
 	p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(429, "")}}
 	p2 := &scriptedProvider{id: "p2"}
 	e := newExecutor(t, p1, p2)
@@ -575,6 +672,9 @@ func TestExecutor_Stream_CancelReleasedOnRetrySameClassFailover(t *testing.T) {
 	for range ch {
 	}
 	if p1.cancelCalls != 1 {
-		t.Errorf("p1 cancel calls = %d, want 1 — rate_limit failover must release the failed attempt's cancel", p1.cancelCalls)
+		t.Errorf("p1 cancel calls = %d, want 1 — the 429 attempt's cancel must run before the retry", p1.cancelCalls)
+	}
+	if p2.calls != 0 {
+		t.Errorf("p2.calls = %d, want 0 — the retry succeeds on the first chain entry", p2.calls)
 	}
 }

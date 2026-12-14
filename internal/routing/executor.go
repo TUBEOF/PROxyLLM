@@ -22,8 +22,9 @@ import (
 //	                errors (invalid at any provider), mid-stream failures
 //	                (the client already holds partial output)
 //
-// Streaming requests are never retried once dispatched: the stream
-// path knows only dispatch-failure failover (before the first event) and
+// Streaming requests follow the same pre-first-event rule: a dispatch
+// failure (nothing delivered) retries the same provider within the budget
+// and then fails over; once an event has been delivered the stream is
 // terminal. Every transition is recorded in the Trace and every
 // attempt outcome is reported to the HealthTracker.
 type Executor struct {
@@ -516,9 +517,9 @@ func (e *Executor) ReportStreamOutcome(providerID string, streamErr *ir.Upstream
 	e.reportFailure(providerID)
 }
 
-// ExecuteStream performs a streaming request against the chain: streams
-// are never retried once dispatched — dispatch failures (before
-// the first event) fail over; anything after the first event is terminal
+// ExecuteStream performs a streaming request against the chain: dispatch
+// failures (before the first event) retry the same provider within the
+// retry budget, then fail over; anything after the first event is terminal
 // and surfaces as an Error event on the returned channel.
 //
 // The capability fallback applies here as on the complete path: a chain whose
@@ -674,7 +675,7 @@ func streamedWithTheRound(part ir.Part) bool {
 }
 
 // streamRound dispatches one emulation round through the provider's stream
-// path (the stream failover discipline, dispatch failures included) and
+// path (the stream retry/failover discipline, dispatch failures included) and
 // assembles the complete response the loop needs for its next decision.
 func (e *Executor) streamRound(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, rounds *roundStream) (ir.Response, error) {
 	ch, cancel, err := e.walkChainStream(ctx, chain, req, trace, true)
@@ -904,6 +905,10 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 	var lastErr error
 	ex := &exhaustedError{}
 
+	// pendingBackoff is the delay before the next same-provider retry,
+	// computed from the failed attempt's Retry-After when present.
+	var pendingBackoff time.Duration
+
 	// Gap bookkeeping: same contract as the complete path —
 	// only an ALL-gap dispatch history consults the fallback models.
 	gapOnly := true
@@ -919,62 +924,96 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 			continue
 		}
 
-		trace.Attempt(entry.ProviderID, entry.Model)
-		attempted++
-		started := e.cfg.now()
-		ch, cancel, err := p.Stream(ctx, withModel(req, entry.Model))
-		latency := e.cfg.now().Sub(started).Milliseconds()
-		if err == nil {
-			// Dispatch succeeded: no failover from here.
-			// Health reports success once the stream terminates cleanly;
-			// a dispatch success with a later mid-stream failure still
-			// counts as one failure.
-			e.reportSuccess(entry.ProviderID)
-			return ch, cancel, nil
-		}
-		lastErr = err
-		c := ClassifyError(err, PreStream)
-		ex.record(c, err)
-		status, code, _ := AsUpstreamError(err)
-		trace.Failed(entry.ProviderID, c, status, code, latency)
-		e.reportFailureFor(entry.ProviderID, c, status)
-		e.reportQuota(entry.ProviderID, err, c)
-		if c.Class != ClassCapabilityGap {
-			gapOnly = false
-		}
-		if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
-			e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
-		}
-
-		switch c.Action {
-		case ActionTerminal:
-			if cancel != nil {
-				cancel()
+		attempts := 1 + e.cfg.MaxRetriesPerProvider
+		for attempt := 0; attempt < attempts; attempt++ {
+			if attempt > 0 {
+				if e.defaultRetrySleeper {
+					// A client disconnect or SIGTERM must stop the backoff:
+					// time.Sleep leaves the handler goroutine parked.
+					timer := time.NewTimer(pendingBackoff)
+					select {
+					case <-timer.C:
+					case <-ctx.Done():
+						timer.Stop()
+						return nil, func() {}, ctx.Err()
+					}
+				} else {
+					e.cfg.RetrySleeper(pendingBackoff)
+				}
 			}
-			return nil, func() {}, err
-		case ActionFailOver:
-			// Release the failed attempt's upstream resources before
-			// moving on: a dispatch error may still have opened a
-			// connection, and httpx hands out nil cancel only when it never
-			// started one.
-			if cancel != nil {
-				cancel()
+			trace.Attempt(entry.ProviderID, entry.Model)
+			attempted++
+			started := e.cfg.now()
+			ch, cancel, err := p.Stream(ctx, withModel(req, entry.Model))
+			latency := e.cfg.now().Sub(started).Milliseconds()
+			if err == nil {
+				// Dispatch succeeded: no failover from here.
+				// Health reports success once the stream terminates cleanly;
+				// a dispatch success with a later mid-stream failure still
+				// counts as one failure.
+				e.reportSuccess(entry.ProviderID)
+				return ch, cancel, nil
+			}
+			lastErr = err
+			c := ClassifyError(err, PreStream)
+			ex.record(c, err)
+			status, code, _ := AsUpstreamError(err)
+			trace.Failed(entry.ProviderID, c, status, code, latency)
+			e.reportFailureFor(entry.ProviderID, c, status)
+			e.reportQuota(entry.ProviderID, err, c)
+			if c.Class != ClassCapabilityGap {
+				gapOnly = false
+			}
+			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
+				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
+			}
+
+			switch c.Action {
+			case ActionTerminal:
+				if cancel != nil {
+					cancel()
+				}
+				return nil, func() {}, err
+			case ActionFailOver:
+				// Release the failed attempt's upstream resources before
+				// moving on: a dispatch error may still have opened a
+				// connection, and httpx hands out nil cancel only when it never
+				// started one.
+				if cancel != nil {
+					cancel()
+				}
+				// No same-provider retry for this class; on to the next
+				// chain entry (or terminal exhaustion below).
+			case ActionRetrySame:
+				// The failed dispatch delivered no event, so nothing reached
+				// the client: the same-provider retry rule of the complete
+				// path applies unchanged.
+				if cancel != nil {
+					cancel()
+				}
+				// A retry is only worth making inside the time we are willing to
+				// wait. When the provider announces a window longer than that —
+				// a daily quota that replenishes tonight, not in a minute —
+				// retrying after our own ceiling would be a wasted round trip
+				// against an account we already know is out. Cool it for as long
+				// as it asked and move on.
+				if reset := announcedReset(err); reset > e.cfg.BackoffCeiling {
+					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
+					trace.Retry(entry.ProviderID,
+						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
+					break
+				}
+				if attempt+1 < attempts {
+					pendingBackoff = e.retryDelay(err, attempt+1)
+					trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
+					continue
+				}
+				// Budget spent: fail over.
 			}
 			if ci+1 < len(chain) && ci+1 < e.cfg.MaxProviders {
 				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(c.Class))
 			}
-			// No same-provider retry for streams; on to the next
-			// chain entry (or terminal exhaustion below).
-		case ActionRetrySame:
-			// A 429-class dispatch failure on a stream still never
-			// retries the same provider — "partial data may already have
-			// been sent" upstream. Fail over if a next entry exists.
-			if cancel != nil {
-				cancel()
-			}
-			if ci+1 < len(chain) && ci+1 < e.cfg.MaxProviders {
-				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "stream rate_limit: fail over, never retry")
-			}
+			break
 		}
 	}
 

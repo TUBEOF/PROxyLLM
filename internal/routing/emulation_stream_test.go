@@ -428,6 +428,97 @@ func TestExecuteStream_EmulatedLaterRoundErrorKeepsEarlierRounds(t *testing.T) {
 	}
 }
 
+// TestExecuteStream_EmulatedFirstRound429RetriesSameProvider: the first
+// round's dispatch answered 429 before any event, so the same chain entry is
+// retried within the budget instead of failing over.
+func TestExecuteStream_EmulatedFirstRound429RetriesSameProvider(t *testing.T) {
+	p := &emulProvider{streamErrs: []error{upErr(429, "")}}
+	p2 := &scriptedProvider{id: "p2"}
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p, p2),
+		Health:       routing.NewHealthTracker(),
+		Emulator:     &fakeEmulator{searchAnswers: []string{`[]`}},
+		RetrySleeper: func(time.Duration) {},
+	})
+
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(),
+		chain("emul", "p2"), emulatedSearchRequest())
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	if p.streamCalls != 3 {
+		t.Fatalf("stream calls = %d, want 3 (429, retried first round, final round)", p.streamCalls)
+	}
+	if p2.calls != 0 {
+		t.Errorf("p2.calls = %d, want 0 — the retry stays on the first chain entry", p2.calls)
+	}
+	if !hasEvent(trace, routing.EventRetry) {
+		t.Error("trace must record the same-provider retry")
+	}
+	sawText := false
+	for _, ev := range events {
+		if ev.Type == ir.Delta && ev.Delta.Text == "done" {
+			sawText = true
+		}
+	}
+	if !sawText {
+		t.Fatalf("events = %v, want the retried round's final answer", streamEventTypes(events))
+	}
+}
+
+// TestExecuteStream_EmulatedLaterRound429RetriesSameProvider: round one was
+// delivered; the second round's dispatch answered 429 before any event, so
+// the same chain entry retries the round rather than failing the request.
+func TestExecuteStream_EmulatedLaterRound429RetriesSameProvider(t *testing.T) {
+	p := &emulProvider{streamErrs: []error{nil, upErr(429, "")}}
+	p2 := &scriptedProvider{id: "p2"}
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p, p2),
+		Health:       routing.NewHealthTracker(),
+		Emulator:     &fakeEmulator{searchAnswers: []string{`[]`}},
+		RetrySleeper: func(time.Duration) {},
+	})
+
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(),
+		chain("emul", "p2"), emulatedSearchRequest())
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	if p.streamCalls != 3 {
+		t.Fatalf("stream calls = %d, want 3 (first round, 429, retried second round)", p.streamCalls)
+	}
+	if p2.calls != 0 {
+		t.Errorf("p2.calls = %d, want 0 — the retry stays on the first chain entry", p2.calls)
+	}
+	if !hasEvent(trace, routing.EventRetry) {
+		t.Error("trace must record the same-provider retry")
+	}
+	var sawResult, sawText, sawDone bool
+	for _, ev := range events {
+		if ev.Type == ir.BlockStart {
+			if r, ok := ev.Part.(ir.ServerToolResultPart); ok && r.ToolName == "web_search" {
+				sawResult = true
+			}
+		}
+		if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaText && ev.Delta.Text == "done" {
+			sawText = true
+		}
+		if ev.Type == ir.Done {
+			sawDone = true
+		}
+	}
+	if !sawResult || !sawText || !sawDone {
+		t.Fatalf("stream events incomplete: result=%v text=%v done=%v\n%v",
+			sawResult, sawText, sawDone, streamEventTypes(events))
+	}
+}
+
 // thinkingRoundProvider thinks out loud before its web_search call; the
 // request never enabled thinking, so the block must not reach the client.
 type thinkingRoundProvider struct{ calls int }
