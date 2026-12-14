@@ -2,8 +2,11 @@ package routing
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -602,9 +605,10 @@ func (e *Executor) executeEmulatedAsStream(ctx context.Context, chain []ChainEnt
 		// The stream opens before the model is asked anything: an emulated
 		// request spends a whole loop's latency on tool calls, and clients
 		// otherwise wait without a byte. The snapshot carries what the
-		// request itself decides; the id and the usage arrive with the
-		// model's answers.
-		if !emit(ir.StreamEvent{Type: ir.Start, Response: &ir.Response{Model: req.Model}}) {
+		// request itself decides: the generated id that names the whole
+		// stream (the writers relay it verbatim) and the request's model;
+		// the usage arrives with the model's answers.
+		if !emit(ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: newMessageID(), Model: req.Model}}) {
 			return
 		}
 		// rounds.next is the next wire block index; consumed is the position
@@ -660,6 +664,18 @@ func (e *Executor) executeEmulatedAsStream(ctx context.Context, chain []ChainEnt
 		_ = emit(ir.StreamEvent{Type: ir.Done})
 	}()
 	return ch, cancel, trace, nil
+}
+
+// newMessageID mints the id an emulated stream's Start event carries on every
+// surface: crypto/rand keeps it unguessable like an upstream message id, and
+// the clock fallback keeps the id unique enough when the random source fails
+// (an id is never worth failing the request over).
+func newMessageID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "msg_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	return "msg_" + hex.EncodeToString(b[:])
 }
 
 // streamedWithTheRound reports whether the part reached the client while its

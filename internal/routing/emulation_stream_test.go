@@ -828,6 +828,227 @@ func TestExecuteStream_EmulatedRoundErrorAfterTextKeepsStreamedText(t *testing.T
 	}
 }
 
+// TestExecuteStream_EmulatedStartEventCarriesIDAndModel pins the Start
+// snapshot executeEmulatedAsStream opens with: every writer relays
+// Start.Response.ID and Start.Response.Model verbatim
+// (message_start.message.id/model, the Chat chunk id, response.created), so
+// an empty id leaves every surface without one.
+func TestExecuteStream_EmulatedStartEventCarriesIDAndModel(t *testing.T) {
+	p := &emulProvider{}
+	e := roundTripExecutor(p, &fakeEmulator{searchAnswers: []string{`[]`}})
+	req := emulatedSearchRequest()
+
+	ch, cancel, _, err := e.ExecuteStream(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "emul"}}, req)
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	if len(events) == 0 || events[0].Type != ir.Start || events[0].Response == nil {
+		t.Fatalf("events = %v, want a Start with a response snapshot first", streamEventTypes(events))
+	}
+	start := events[0].Response
+	if start.ID == "" {
+		t.Error("Start.Response.ID is empty: the writers relay it as the message id")
+	}
+	if !strings.HasPrefix(start.ID, "msg_") {
+		t.Errorf("Start.Response.ID = %q, want the msg_ prefix", start.ID)
+	}
+	if start.Model != req.Model {
+		t.Errorf("Start.Response.Model = %q, want the request model %q", start.Model, req.Model)
+	}
+}
+
+// TestExecuteStream_EmulatedErrorEventCarriesTypedFields pins streamErrorEvent:
+// the terminal Error event relays the typed upstream type, code and message
+// instead of a message-only error. A 401 is terminal (client_error): one
+// dispatch, no retry.
+func TestExecuteStream_EmulatedErrorEventCarriesTypedFields(t *testing.T) {
+	p := &scriptedProvider{id: "typed-fail", streamErr: []error{&provider.UpstreamError{
+		HTTPStatus: 401, Type: "authentication_error", Code: "invalid_api_key", Message: "bad key",
+	}}}
+	e := roundTripExecutor(p, &fakeEmulator{})
+
+	ch, cancel, _, err := e.ExecuteStream(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "typed-fail"}}, emulatedSearchRequest())
+	if err != nil {
+		t.Fatalf("ExecuteStream must open the stream and report the failure in it: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	if len(events) != 2 || events[0].Type != ir.Start || events[1].Type != ir.Error {
+		t.Fatalf("events = %v, want [start error]", streamEventTypes(events))
+	}
+	ue := events[1].Error
+	if ue == nil {
+		t.Fatal("error event carries no error payload")
+	}
+	if ue.Type != "authentication_error" || ue.Code != "invalid_api_key" || ue.Message != "bad key" {
+		t.Errorf("error = {type:%q code:%q message:%q}, want {authentication_error invalid_api_key bad key}",
+			ue.Type, ue.Code, ue.Message)
+	}
+	if p.calls != 1 {
+		t.Errorf("stream calls = %d, want 1 (a 401 is terminal, never retried)", p.calls)
+	}
+}
+
+// usageRoundsProvider reports each round's usage only in the round's terminal
+// MessageDelta (the Start event carries none), so the stream's final usage
+// must be the sum of both rounds.
+type usageRoundsProvider struct{ calls int }
+
+func (p *usageRoundsProvider) ID() string { return "usage-rounds" }
+func (p *usageRoundsProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{Tools: true}
+}
+func (p *usageRoundsProvider) RefreshCredentials(_ context.Context) error { return nil }
+func (p *usageRoundsProvider) Complete(_ context.Context, _ ir.Request) (ir.Response, error) {
+	return ir.Response{}, errors.New("the streamed request must not buffer a round")
+}
+func (p *usageRoundsProvider) Stream(_ context.Context, _ ir.Request) (<-chan ir.StreamEvent, func(), error) {
+	p.calls++
+	if p.calls == 1 {
+		return streamEvents(
+			ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "m1"}},
+			ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.ToolCallPart{ID: "tc1", Name: "web_search"}},
+			ir.StreamEvent{Type: ir.Delta, Index: 0,
+				Delta: ir.DeltaPayload{Kind: ir.DeltaToolInput, PartialJSON: `{"query":"go release"}`}},
+			ir.StreamEvent{Type: ir.BlockStop, Index: 0},
+			ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{
+				StopReason: ir.StopToolUse,
+				Usage:      ir.Usage{InputTokens: 10, OutputTokens: 5, CacheReadInputTokens: 7},
+			}},
+			ir.StreamEvent{Type: ir.Done},
+		), func() {}, nil
+	}
+	return streamEvents(
+		ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "m2"}},
+		ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		ir.StreamEvent{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "done"}},
+		ir.StreamEvent{Type: ir.BlockStop, Index: 0},
+		ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{
+			StopReason: ir.StopEndTurn,
+			Usage:      ir.Usage{InputTokens: 3, OutputTokens: 2},
+		}},
+		ir.StreamEvent{Type: ir.Done},
+	), func() {}, nil
+}
+
+// TestExecuteStream_EmulatedUsageSumsAcrossRounds pins the cross-round
+// addUsage in executeWithEmulation: each round reports its tokens only in its
+// terminal MessageDelta, and the stream's final MessageDelta carries the sum
+// of both rounds. Without the per-round addUsage the final event would report
+// only the last round's usage.
+func TestExecuteStream_EmulatedUsageSumsAcrossRounds(t *testing.T) {
+	e := roundTripExecutor(&usageRoundsProvider{}, &fakeEmulator{searchAnswers: []string{`[]`}})
+
+	ch, cancel, _, err := e.ExecuteStream(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "usage-rounds"}}, emulatedSearchRequest())
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	deltas := 0
+	var final *ir.MessageDeltaPayload
+	for _, ev := range drainStream(t, ch) {
+		if ev.Type == ir.MessageDelta {
+			deltas++
+			final = ev.MessageDelta
+		}
+	}
+	if deltas != 1 || final == nil {
+		t.Fatalf("MessageDelta events = %d, want the single terminal one", deltas)
+	}
+	if final.Usage.InputTokens != 13 || final.Usage.OutputTokens != 7 || final.Usage.CacheReadInputTokens != 7 {
+		t.Errorf("final usage = {input:%d output:%d cache_read:%d}, want {13 7 7} (both rounds summed)",
+			final.Usage.InputTokens, final.Usage.OutputTokens, final.Usage.CacheReadInputTokens)
+	}
+}
+
+// thinkingOnlyProvider streams a thinking block then its text answer, with no
+// tool call for the loop to answer.
+type thinkingOnlyProvider struct{}
+
+func (p *thinkingOnlyProvider) ID() string { return "thinking-only" }
+func (p *thinkingOnlyProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{Tools: true}
+}
+func (p *thinkingOnlyProvider) RefreshCredentials(_ context.Context) error { return nil }
+func (p *thinkingOnlyProvider) Complete(_ context.Context, _ ir.Request) (ir.Response, error) {
+	return ir.Response{}, errors.New("the streamed request must not buffer a round")
+}
+func (p *thinkingOnlyProvider) Stream(_ context.Context, _ ir.Request) (<-chan ir.StreamEvent, func(), error) {
+	return streamEvents(
+		ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "m1"}},
+		ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.ThinkingPart{}},
+		ir.StreamEvent{Type: ir.Delta, Index: 0,
+			Delta: ir.DeltaPayload{Kind: ir.DeltaThinking, Text: "pondering the query"}},
+		ir.StreamEvent{Type: ir.BlockStop, Index: 0},
+		ir.StreamEvent{Type: ir.BlockStart, Index: 1, Part: ir.TextPart{}},
+		ir.StreamEvent{Type: ir.Delta, Index: 1, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "done"}},
+		ir.StreamEvent{Type: ir.BlockStop, Index: 1},
+		ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+		ir.StreamEvent{Type: ir.Done},
+	), func() {}, nil
+}
+
+// TestExecuteStream_EmulatedRequestedThinkingIsDelivered pins pumpRound's
+// display=omitted branch: a request that enabled thinking gets the thinking
+// block, but with one empty delta — the provider's thinking text must not
+// reach the wire.
+func TestExecuteStream_EmulatedRequestedThinkingIsDelivered(t *testing.T) {
+	req := emulatedSearchRequest()
+	req.ThinkingRequested = true
+	req.MarkerThinkingDisplayOmitted = true
+	e := roundTripExecutor(&thinkingOnlyProvider{}, &fakeEmulator{})
+
+	ch, cancel, _, err := e.ExecuteStream(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "thinking-only"}}, req)
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	thinkingStarts, thinkingDeltas, thinkingStops := 0, 0, 0
+	thinkingIndex := -1
+	for i, ev := range events {
+		switch ev.Type {
+		case ir.BlockStart:
+			if _, ok := ev.Part.(ir.ThinkingPart); ok {
+				thinkingStarts++
+				thinkingIndex = ev.Index
+			}
+		case ir.Delta:
+			if ev.Delta.Kind == ir.DeltaThinking {
+				thinkingDeltas++
+				if ev.Delta.Text != "" {
+					t.Errorf("thinking delta text = %q, want empty (display=omitted)", ev.Delta.Text)
+				}
+			}
+		case ir.BlockStop:
+			if ev.Index == thinkingIndex {
+				thinkingStops++
+			}
+		}
+		// The provider's reasoning must not appear anywhere on the wire.
+		if ev.Delta.Text == "pondering the query" {
+			t.Errorf("event %d leaked the provider's thinking text: %+v", i, ev)
+		}
+		if tp, ok := ev.Part.(ir.ThinkingPart); ok && tp.Thinking != "" {
+			t.Errorf("event %d leaked the provider's thinking text: %+v", i, ev)
+		}
+	}
+	if thinkingStarts != 1 || thinkingDeltas != 1 || thinkingStops != 1 {
+		t.Fatalf("thinking blocks = start:%d delta:%d stop:%d, want one of each: %v",
+			thinkingStarts, thinkingDeltas, thinkingStops, streamEventTypes(events))
+	}
+}
+
 // A cancellation arriving while the emulated round trip is still running
 // must not deadlock: the stream closes (with at most an error event) and
 // ExecuteStream's returned cancel releases everything.
