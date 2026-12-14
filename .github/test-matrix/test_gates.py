@@ -169,6 +169,22 @@ class WordingGateTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("crush", proc.stdout + proc.stderr)
 
+    def test_program_profile_outside_supported_clients_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            matrix = Path(tmp, ".github", "test-matrix")
+            matrix.mkdir(parents=True)
+            (matrix / "cli_matrix.json").write_text(
+                json.dumps({"clients": ["codex"]}), encoding="utf-8")
+            profiles = Path(tmp, "docs", "programs")
+            profiles.mkdir(parents=True)
+            (profiles / "codex.md").write_text("# Codex\n", encoding="utf-8")
+            (profiles / "crush.md").write_text("# Crush\n", encoding="utf-8")
+            proc = self.gate(Path(tmp))
+        output = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("crush.md", output)
+        self.assertNotIn("codex.md", output)
+
 
 if __name__ == "__main__":
     unittest.main()
