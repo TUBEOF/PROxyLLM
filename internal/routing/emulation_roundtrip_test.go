@@ -77,6 +77,11 @@ type emulProvider struct {
 	// streamCalls counts Stream dispatches (the emulated rounds ride the
 	// provider's stream path).
 	streamCalls int
+	// streamErrs: per-dispatch Stream errors (nil = serve the next round);
+	// served counts the dispatches that produced a round, so the script
+	// stays the same behind failed attempts.
+	streamErrs []error
+	served     int
 }
 
 func (p *emulProvider) ID() string { return "emul" }
@@ -103,7 +108,11 @@ func (p *emulProvider) Complete(_ context.Context, req ir.Request) (ir.Response,
 func (p *emulProvider) Stream(ctx context.Context, req ir.Request) (<-chan ir.StreamEvent, func(), error) {
 	p.streamCalls++
 	p.lastReq = req
-	if p.streamCalls == 1 {
+	if i := p.streamCalls - 1; i < len(p.streamErrs) && p.streamErrs[i] != nil {
+		return nil, func() {}, p.streamErrs[i]
+	}
+	p.served++
+	if p.served == 1 {
 		return streamEvents(
 			ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "m1"}},
 			ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.ToolCallPart{ID: "tc1", Name: "web_search"}},

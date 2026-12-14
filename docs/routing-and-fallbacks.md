@@ -461,10 +461,11 @@ answers it or the client does.
 
 The event order and shapes are unchanged; what changed is when they arrive.
 Dispatch failures keep the stream discipline: a failure before the round's
-first event fails over to the next chain entry, while a failure after a sent
-block ends the stream with a protocol-conform error event and never swaps
-providers (ADR-005). Because the stream opens first, a failure of the very
-first model call is a terminal error *event*, not an HTTP error status.
+first event retries the same provider within the retry budget, then fails
+over to the next chain entry, while a failure after a sent block ends the
+stream with a protocol-conform error event and never swaps providers
+(ADR-005). Because the stream opens first, a failure of the very first model
+call is a terminal error *event*, not an HTTP error status.
 
 ## Failover semantics
 
