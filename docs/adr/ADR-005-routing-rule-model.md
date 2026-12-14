@@ -27,13 +27,17 @@ resolution, per-model compatibility policies.
    backoff, probe recovery; cooled-down providers skipped/deprioritized.
 
 **Failover semantics**: retry and failover are per dispatch and happen only
-before that dispatch's first streamed block. A rate limit retries the same
-provider within the retry budget, honoring `Retry-After`; an announced wait
-beyond the backoff ceiling cools the account and the walk moves on. When such
-cooling is the only reason the chain ran out, the request waits out the
-shortest announced window once — at most 30 seconds — and queries that account
-again, which stays cooled for the window it named. Other retryable failures
-fail over to the next chain entry. Once a dispatch has sent
+before that dispatch's first streamed block. A rate limit, a server error
+(408/5xx/529) and a transport failure or failed dial retry the same provider
+within the retry budget (`MaxRetriesPerProvider`, with `BackoffCeiling`
+capping the wait). An upstream `Retry-After` within the ceiling drives the
+wait; a longer announced wait sets the account aside for that window and the
+walk moves on. When announced waits were the only reason the chain ran out,
+the request waits out the shortest announced window once — at most 30
+seconds — and queries that account again, which stays set aside for the
+window it named. An invalid certificate and a hostname that does not resolve
+fail over without a retry; a capability gap, a context-window rejection and
+an exhausted quota move on at once. Once a dispatch has sent
 its first block, that round is never re-dispatched and the request does not
 switch providers within it — an upstream failure terminates the stream with a
 protocol-conform error event, and the blocks already sent stay with the client.
