@@ -133,23 +133,32 @@ type errorWriter struct {
 	// Zero means the surface has no overload mapping (unused).
 	overloadStatus int
 	overloadType   string
+
+	// retryAfterHeader declares that the surface's reference documents
+	// Retry-After for a wait the upstream announced: the Anthropic
+	// rate-limit reference on 429 and the OpenAI error reference on 429/503.
+	// The Ollama error reference documents only {"error":"…"} and no wait,
+	// so that surface leaves it false.
+	retryAfterHeader bool
 }
 
 // openAIErrorWriter answers OpenAI-shaped error bodies.
 func openAIErrorWriter() errorWriter {
 	return errorWriter{
-		write:          writeOpenAIError,
-		overloadStatus: http.StatusServiceUnavailable,
-		overloadType:   "server_error",
+		write:            writeOpenAIError,
+		overloadStatus:   http.StatusServiceUnavailable,
+		overloadType:     "server_error",
+		retryAfterHeader: true,
 	}
 }
 
 // anthropicErrorWriter answers Anthropic-shaped error envelopes.
 func anthropicErrorWriter() errorWriter {
 	return errorWriter{
-		write:          writeAnthropicError,
-		overloadStatus: 529, // Anthropic overload semantics, not a net/http constant
-		overloadType:   "overloaded_error",
+		write:            writeAnthropicError,
+		overloadStatus:   529, // Anthropic overload semantics, not a net/http constant
+		overloadType:     "overloaded_error",
+		retryAfterHeader: true,
 	}
 }
 
@@ -164,6 +173,10 @@ func anthropicErrorWriter() errorWriter {
 //     time; exhausted chains otherwise fall back to the last upstream
 //     classification, else 500
 //
+// A terminal upstream error that announced a wait carries it as Retry-After
+// on the surfaces whose reference documents the header, including when the
+// typed error rides inside an exhausted chain.
+//
 // It returns the status written (for the request-log row) and the
 // redacted message.
 func (a *api) writeRouteError(w http.ResponseWriter, ew errorWriter, err error) (int, string) {
@@ -176,8 +189,30 @@ func (a *api) writeRouteError(w http.ResponseWriter, ew errorWriter, err error) 
 		return ew.overloadStatus, msg
 	}
 	status, errType, message := mapRouteError(err)
+	if ew.retryAfterHeader {
+		if secs := announcedRetryAfterSeconds(err); secs > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+		}
+	}
 	ew.write(w, status, errType, message)
 	return status, message
+}
+
+// announcedRetryAfterSeconds renders the wait an upstream announced for the
+// failed request in whole seconds, rounded up and at least 1; 0 when none was
+// announced. errors.As walks an exhausted chain's unwrap, so the last
+// attempt's typed error is found there too. The forwarded wait is the
+// reported one, not the routing backoff ceiling.
+func announcedRetryAfterSeconds(err error) int {
+	var up *provider.UpstreamError
+	if !errors.As(err, &up) || up.RetryAfter <= 0 {
+		return 0
+	}
+	secs := int(math.Ceil(up.RetryAfter.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	return secs
 }
 
 // overloadMessage names the cooldown the router reported — circuit breaker

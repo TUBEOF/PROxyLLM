@@ -69,12 +69,22 @@ cooldown and its reason.
 | `401` | Missing or invalid API key | no |
 | `403` | Key present but not permitted (key scope) | no |
 | `404` | No route for the model (see above) | no |
-| `429` | Upstream rate limit, relayed with `Retry-After` | yes, after the delay |
+| `429` | Upstream rate limit, relayed with the upstream's `Retry-After` when it announced one | yes, after the delay |
 | `499` | The client closed the request — a log marker, never sent to a client | — |
 | `502` | Transport failure to every attempted provider, or a chain whose failures differed | yes |
 | `503` | OpenAI surfaces: all providers in cooldown | yes |
 | `504` | A dispatch attempt ran out of time (response-header wall), or the request's own budget expired (emulation loop budget, client-side deadline) | yes |
 | `529` | Anthropic surface: all providers in cooldown | yes |
+
+## Announced waits
+
+A request that ends because an upstream announced a wait carries that wait on
+the surfaces whose reference documents one: `Retry-After`, in whole seconds
+rounded up and at least one, on the Anthropic and OpenAI surfaces. It is the
+wait the upstream reported — not the routing backoff ceiling — and it rides the
+response also when the 429 arrived through an exhausted chain. The native
+Ollama error reference documents only the `{"error":"…"}` body and no wait
+header, so `/api/chat` answers with that body alone.
 
 ## Failure classification
 
