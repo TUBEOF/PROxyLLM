@@ -525,7 +525,7 @@ the failures a provider is actually responsible for:
 | `content_filter` | no | a property of the content, not of the service |
 | client error, other than 401/403 | no | the request or the caller is at fault |
 | client error 401/403 | yes | invalid credentials are an account fact |
-| `insufficient_quota` | no | it has its own, longer cooldown: the window the upstream announced, or an hourly re-probe |
+| `insufficient_quota` | no | it has its own, longer cooldown: the window the upstream announced or the account usage snapshot reports, else an hourly re-probe |
 | client abandoned the request | no | nobody is waiting for the answer |
 | a failure that never reached the provider (dial, name lookup, TLS) | no | the network path was broken, not the service; the next chain entry reaches a different host |
 | `rate_limit` | yes | the account is under real load |

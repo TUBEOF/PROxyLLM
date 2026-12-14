@@ -183,6 +183,35 @@ func ClassifyError(err error, position FailurePosition) Classification {
 	return c
 }
 
+// ClassifyErrorFor classifies one failed attempt of a specific provider: the
+// shared table, plus the provider's optional own reading of a response that
+// status and body code cannot separate. An upstream can answer both an
+// exhausted usage window and a full request queue with 429; only its wording
+// tells them apart, and that wording belongs to the provider, not to this
+// table.
+func ClassifyErrorFor(p provider.Provider, err error, position FailurePosition) Classification {
+	c := ClassifyError(err, position)
+	// Only a rate-limit rejection is reconsidered, and only pre-stream: the
+	// mid-stream rule is terminal whatever the class, and a body code that
+	// already named the quota class needs no wording.
+	if c.Class != ClassRateLimit || position == MidStream {
+		return c
+	}
+	q, ok := p.(provider.QuotaExhaustedReporter)
+	if !ok {
+		return c
+	}
+	var ue *provider.UpstreamError
+	if !errors.As(err, &ue) {
+		return c
+	}
+	if _, exhausted := q.QuotaExhausted(ue); exhausted {
+		c.Class = ClassInsufficientQuota
+		c.Action = ActionFailOver
+	}
+	return c
+}
+
 // classifyPreStream applies the body-then-status table to a failure,
 // position aside.
 func classifyPreStream(err error) Classification {

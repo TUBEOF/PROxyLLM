@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/provider"
+	"github.com/tubeof/proxyllm/internal/provider/ollamacloud"
+	"github.com/tubeof/proxyllm/internal/provider/ollamanative"
 	"github.com/tubeof/proxyllm/internal/routing"
 )
 
@@ -189,6 +191,41 @@ func TestClassifyError_WrappedUpstreamError(t *testing.T) {
 	got := routing.ClassifyError(wrapped, routing.PreStream)
 	if got.Class != routing.ClassRateLimit || got.Action != routing.ActionRetrySame {
 		t.Errorf("wrapped classification = class %s action %s, want rate_limit/retry_same", got.Class, got.Action)
+	}
+}
+
+// Ollama Cloud answers an exhausted usage window with the same 429 status a
+// full request queue uses; the body wording is the only separation. The
+// exhaustion wording is the upstream's own ("you have reached your session
+// usage limit, upgrade for higher limits"), so only the ollama-cloud
+// provider turns it into the quota class.
+func TestClassify_OllamaCloudUsageLimitIsQuotaExhausted(t *testing.T) {
+	p := ollamacloud.New("acc", "https://ollama.example", "key", provider.Capabilities{})
+	c := routing.ClassifyErrorFor(p,
+		upstreamErr(429, "", "you have reached your session usage limit, upgrade for higher limits"),
+		routing.PreStream)
+	if c.Class != routing.ClassInsufficientQuota || c.Action != routing.ActionFailOver {
+		t.Errorf("class = %s/%s, want insufficient_quota/failover", c.Class, c.Action)
+	}
+}
+
+// A full request queue stays a rate limit, and the usage-limit wording is
+// not a shared classification rule: the same body on another provider type
+// stays a rate limit too.
+func TestClassify_OllamaCloudConcurrentRequestsIsRateLimit(t *testing.T) {
+	cloud := ollamacloud.New("acc", "https://ollama.example", "key", provider.Capabilities{})
+	c := routing.ClassifyErrorFor(cloud,
+		upstreamErr(429, "", "too many concurrent requests"), routing.PreStream)
+	if c.Class != routing.ClassRateLimit || c.Action != routing.ActionRetrySame {
+		t.Errorf("concurrent-request 429 = %s/%s, want rate_limit/retry_same", c.Class, c.Action)
+	}
+
+	native := ollamanative.New("local", "http://127.0.0.1:11434", "", provider.Capabilities{})
+	c = routing.ClassifyErrorFor(native,
+		upstreamErr(429, "", "you have reached your session usage limit, upgrade for higher limits"),
+		routing.PreStream)
+	if c.Class != routing.ClassRateLimit || c.Action != routing.ActionRetrySame {
+		t.Errorf("usage-limit wording on ollama-native = %s/%s, want rate_limit/retry_same", c.Class, c.Action)
 	}
 }
 

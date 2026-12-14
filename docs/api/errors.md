@@ -96,8 +96,11 @@ target can serve it:
   modality is what an operator configured a fallback for.
 - `server_error` — 5xx, 529, 408, and statuses a provider cannot explain.
 - `transport` — the connection failed, or a deadline expired mid-request.
-- `insufficient_quota` — the account is out of credit; it gets its own
-  longer cooldown.
+- `insufficient_quota` — the account is out of credit or has exhausted a
+  usage window; it gets its own longer cooldown. A provider whose 429 body
+  separates an exhausted usage window from queue saturation by its wording
+  (Ollama Cloud) is classified from that wording; every other 429 stays a
+  rate limit.
 
 **Retries the same provider** — `rate_limit`, honoring `Retry-After`
 capped by the backoff ceiling.
