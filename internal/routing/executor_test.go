@@ -138,10 +138,11 @@ func chain(ids ...string) []routing.ChainEntry {
 	return out
 }
 
-// TestExecutor_NonStreaming_FailoverOnServerError: 5xx fails over to the
-// next chain entry (a server_error fails over fast).
+// TestExecutor_NonStreaming_FailoverOnServerError: a 500 gets the initial
+// attempt plus MaxRetriesPerProvider same-provider retries; only then does the
+// chain move to the next entry.
 func TestExecutor_NonStreaming_FailoverOnServerError(t *testing.T) {
-	p1 := &scriptedProvider{id: "p1", completeErrs: []error{upErr(500, "server_error")}}
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{upErr(500, "server_error"), upErr(500, "server_error"), upErr(500, "server_error")}}
 	p2 := &scriptedProvider{id: "p2"}
 	e := newExecutor(t, p1, p2)
 
@@ -149,9 +150,17 @@ func TestExecutor_NonStreaming_FailoverOnServerError(t *testing.T) {
 	if err != nil || resp.ID != "ok" {
 		t.Fatalf("Execute = %+v, %v; want p2 success", resp, err)
 	}
-	// The trace: attempt p1 → failed → failover → attempt p2.
+	if p1.calls != 3 {
+		t.Errorf("p1.calls = %d, want 3 (initial + MaxRetriesPerProvider)", p1.calls)
+	}
+	// The trace: attempt p1 → failed → retry → attempt p1 → failed → retry →
+	// attempt p1 → failed → failover → attempt p2.
 	events := trace.Events()
-	want := []routing.EventType{routing.EventAttempt, routing.EventFailed, routing.EventFailover, routing.EventAttempt}
+	want := []routing.EventType{
+		routing.EventAttempt, routing.EventFailed, routing.EventRetry,
+		routing.EventAttempt, routing.EventFailed, routing.EventRetry,
+		routing.EventAttempt, routing.EventFailed, routing.EventFailover, routing.EventAttempt,
+	}
 	if len(events) < len(want) {
 		t.Fatalf("trace events = %+v, want at least %v", events, want)
 	}
@@ -221,11 +230,57 @@ func TestExecutor_NonStreaming_RateLimitRetrySucceeds(t *testing.T) {
 	}
 }
 
+// TestExecute_ServerErrorRetriesSameProviderThenFailsOver: a server error is
+// retried on the same provider within the budget — a transient 500 recovers
+// without a chain swap, a permanent one spends 1+MaxRetriesPerProvider
+// attempts before the next entry serves.
+func TestExecute_ServerErrorRetriesSameProviderThenFailsOver(t *testing.T) {
+	t.Run("transient 500 recovers on the retry", func(t *testing.T) {
+		p1 := &scriptedProvider{id: "p1", completeErrs: []error{upErr(500, "")}}
+		p2 := &scriptedProvider{id: "p2"}
+		e := newExecutor(t, p1, p2)
+
+		resp, trace, err := e.Execute(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+		if err != nil || resp.ID != "ok" {
+			t.Fatalf("Execute = %+v, %v; want p1 success on the retry", resp, err)
+		}
+		if p1.calls != 2 {
+			t.Errorf("p1.calls = %d, want 2 (the 500 plus one same-provider retry)", p1.calls)
+		}
+		if p2.calls != 0 {
+			t.Errorf("p2.calls = %d; recovery within the budget must not fail over", p2.calls)
+		}
+		if !hasEvent(trace, routing.EventRetry) {
+			t.Error("trace must record the same-provider retry")
+		}
+	})
+
+	t.Run("permanent 500 spends the budget before the next entry", func(t *testing.T) {
+		p1 := &scriptedProvider{id: "p1", completeErrs: []error{upErr(500, ""), upErr(500, ""), upErr(500, "")}}
+		p2 := &scriptedProvider{id: "p2"}
+		e := newExecutor(t, p1, p2)
+
+		resp, trace, err := e.Execute(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+		if err != nil || resp.ID != "ok" {
+			t.Fatalf("Execute = %+v, %v; want p2 success after the spent budget", resp, err)
+		}
+		if p1.calls != 3 {
+			t.Errorf("p1.calls = %d, want 3 (initial + MaxRetriesPerProvider)", p1.calls)
+		}
+		if p2.calls != 1 {
+			t.Errorf("p2.calls = %d, want 1 (the entry after the spent budget)", p2.calls)
+		}
+		if !hasEvent(trace, routing.EventFailover) {
+			t.Error("trace must record the failover after the retry budget")
+		}
+	})
+}
+
 // TestExecutor_NonStreaming_BudgetExhaustionTerminal: when the whole
 // chain exhausts its budgets, the last attempt's error is the terminal
 // error (no silent default, no endless loop).
 func TestExecutor_NonStreaming_BudgetExhaustionTerminal(t *testing.T) {
-	p1 := &scriptedProvider{id: "p1", completeErrs: []error{upErr(500, "")}}
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{upErr(500, ""), upErr(500, ""), upErr(500, "")}}
 	e := newExecutor(t, p1)
 
 	_, _, err := e.Execute(context.Background(), chain("p1"), ir.Request{Model: "m"})
@@ -251,7 +306,8 @@ func TestExecutor_NonStreaming_ClientErrorTerminal(t *testing.T) {
 }
 
 // TestExecutor_NonStreaming_HealthReportedPerAttempt: failures count
-// toward the breaker; a success closes it again.
+// toward the breaker; a success closes it again. The 500 is retried and the
+// retry succeeds, so the walk reports one failure and then the success.
 func TestExecutor_NonStreaming_HealthReportedPerAttempt(t *testing.T) {
 	h := routing.NewHealthTracker()
 	p1 := &scriptedProvider{id: "p1", completeErrs: []error{upErr(500, "")}}
@@ -264,6 +320,7 @@ func TestExecutor_NonStreaming_HealthReportedPerAttempt(t *testing.T) {
 	if h.Cooldown("p1") {
 		t.Error("one failure must not open the breaker (threshold 3)")
 	}
+	h.ReportFailure("p1")
 	h.ReportFailure("p1")
 	h.ReportFailure("p1")
 	if !h.Cooldown("p1") {
@@ -365,11 +422,11 @@ func TestExecutor_NonStreaming_ExponentialBackoffWithoutRetryAfter(t *testing.T)
 	}
 }
 
-// TestExecutor_Stream_DispatchFailover: a dispatch error (before any
-// event) fails over to the next chain entry (an early-stream failure is
-// retryable).
+// TestExecutor_Stream_DispatchFailover: a dispatch 500 (before any event)
+// spends the same-provider retry budget, then fails over to the next chain
+// entry.
 func TestExecutor_Stream_DispatchFailover(t *testing.T) {
-	p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(500, "")}}
+	p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(500, ""), upErr(500, ""), upErr(500, "")}}
 	p2 := &scriptedProvider{id: "p2"}
 	e := newExecutor(t, p1, p2)
 
@@ -380,8 +437,11 @@ func TestExecutor_Stream_DispatchFailover(t *testing.T) {
 	defer cancel()
 	for range ch {
 	}
+	if p1.calls != 3 {
+		t.Errorf("p1.calls = %d, want 3 (initial + MaxRetriesPerProvider)", p1.calls)
+	}
 	if p2.calls == 0 {
-		t.Error("dispatch failure must fail over to p2")
+		t.Error("dispatch failure must fail over to p2 after the retry budget")
 	}
 	if !hasEvent(trace, routing.EventFailover) {
 		t.Error("trace must record the failover")
@@ -469,7 +529,9 @@ func TestExecutor_Stream_NeverRetriedAfterFirstEvent(t *testing.T) {
 // TestExecutor_Stream_SingleProviderDispatchExhaustion: with a
 // single-entry chain, a stream dispatch error terminates the request.
 func TestExecutor_Stream_SingleProviderDispatchExhaustion(t *testing.T) {
-	p1 := &scriptedProvider{id: "p1", streamErr: []error{errors.New("connection refused")}}
+	p1 := &scriptedProvider{id: "p1", streamErr: []error{
+		errors.New("connection refused"), errors.New("connection refused"), errors.New("connection refused"),
+	}}
 	e := newExecutor(t, p1)
 
 	_, _, _, err := e.ExecuteStream(context.Background(), chain("p1"), ir.Request{Model: "m"})
@@ -548,12 +610,78 @@ func TestExecutor_Stream_RateLimitRetryThenFailover(t *testing.T) {
 	}
 }
 
+// TestExecuteStream_ServerErrorRetriesSameProviderBeforeFirstByte: a dispatch
+// 500 delivered no event, so the stream path retries the same provider exactly
+// as the complete path does; the spent budget then hands the stream to the
+// next entry.
+func TestExecuteStream_ServerErrorRetriesSameProviderBeforeFirstByte(t *testing.T) {
+	t.Run("transient 500 recovers on the retry", func(t *testing.T) {
+		p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(500, "")},
+			streamScript: [][]ir.StreamEvent{nil, {
+				{Type: ir.Start, Response: &ir.Response{ID: "ok"}},
+				{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+				{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "hello"}},
+				{Type: ir.BlockStop, Index: 0},
+				{Type: ir.Done},
+			}}}
+		p2 := &scriptedProvider{id: "p2"}
+		e := newExecutor(t, p1, p2)
+
+		ch, cancel, trace, err := e.ExecuteStream(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+		if err != nil {
+			t.Fatalf("ExecuteStream: %v", err)
+		}
+		defer cancel()
+		events := drainStream(t, ch)
+		if p1.calls != 2 {
+			t.Errorf("p1.calls = %d, want 2 (the 500 plus one same-provider retry)", p1.calls)
+		}
+		if p2.calls != 0 {
+			t.Errorf("p2.calls = %d; recovery within the budget must not fail over", p2.calls)
+		}
+		if !hasEvent(trace, routing.EventRetry) {
+			t.Error("trace must record the same-provider retry")
+		}
+		sawText := false
+		for _, ev := range events {
+			if ev.Type == ir.Delta && ev.Delta.Text == "hello" {
+				sawText = true
+			}
+		}
+		if !sawText {
+			t.Fatalf("stream events = %v, want the retried dispatch's text", streamEventTypes(events))
+		}
+	})
+
+	t.Run("permanent 500 spends the budget before the next entry", func(t *testing.T) {
+		p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(500, ""), upErr(500, ""), upErr(500, "")}}
+		p2 := &scriptedProvider{id: "p2"}
+		e := newExecutor(t, p1, p2)
+
+		ch, cancel, trace, err := e.ExecuteStream(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+		if err != nil {
+			t.Fatalf("ExecuteStream: %v", err)
+		}
+		defer cancel()
+		drainStream(t, ch)
+		if p1.calls != 3 {
+			t.Errorf("p1.calls = %d, want 3 (initial + MaxRetriesPerProvider)", p1.calls)
+		}
+		if p2.calls != 1 {
+			t.Errorf("p2.calls = %d, want 1 (the entry after the spent budget)", p2.calls)
+		}
+		if !hasEvent(trace, routing.EventFailover) {
+			t.Error("trace must record the failover after the retry budget")
+		}
+	})
+}
+
 // TestExecutor_Stream_CancelReleasedOnFailover: a dispatch-failure
 // failover must release the failed attempt's upstream resources — the
 // cancel func returned alongside the dispatch error must be invoked: an
 // early-stream failover must not leak the aborted attempt's connection).
 func TestExecutor_Stream_CancelReleasedOnFailover(t *testing.T) {
-	p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(500, "")}}
+	p1 := &scriptedProvider{id: "p1", streamErr: []error{upErr(500, ""), upErr(500, ""), upErr(500, "")}}
 	p2 := &scriptedProvider{id: "p2"}
 	e := newExecutor(t, p1, p2)
 
@@ -564,8 +692,8 @@ func TestExecutor_Stream_CancelReleasedOnFailover(t *testing.T) {
 	defer cancel()
 	for range ch {
 	}
-	if p1.cancelCalls != 1 {
-		t.Errorf("p1 cancel calls = %d, want 1 — the failed attempt's cancel must run on failover", p1.cancelCalls)
+	if p1.cancelCalls != 3 {
+		t.Errorf("p1 cancel calls = %d, want 3 — every failed attempt's cancel must run", p1.cancelCalls)
 	}
 	if p2.cancelCalls != 0 {
 		t.Errorf("p2 cancel calls = %d, want 0 — the serving attempt's cancel belongs to the caller", p2.cancelCalls)
