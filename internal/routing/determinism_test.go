@@ -175,7 +175,7 @@ func TestRoutingDeterminism_Pipeline(t *testing.T) {
 
 	cases := []pipelineCase{
 		{
-			// Vision is no longer gated at resolve time — the request
+			// Vision is not gated at resolve time — the request
 			// dispatches to the chain's first entry and the upstream decides.
 			// A real capability_gap rejection would fail over to the executor's
 			// fallback models (pinned in capabilityfallback_test.go); here

@@ -173,7 +173,7 @@ var ErrChainExhausted = errors.New("routing: chain exhausted")
 //
 // last can be nil: a walk where no attempt ever ran (every chain entry skipped
 // as unregistered, or the chain arrived already cancelled) reaches the same exit
-// as a walk whose attempts all failed. That case used to panic in Error() — an
+// as a walk whose attempts all failed. That case must not panic in Error(): an
 // error value that crashes when formatted crashes in the log path, which is
 // exactly where the least is recoverable.
 type exhaustedError struct {

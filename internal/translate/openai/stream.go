@@ -252,10 +252,10 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 	d.emitUsage(w.Usage)
 }
 
-// openTextBlock lazily opens the text content block at the next IR index. The
-// open used to be eager (announced with the first chunk), which handed the
-// client an empty text block for thinking-only answers and inverted the
-// upstream's block order around the buffered reasoning trace.
+// openTextBlock lazily opens the text content block at the next IR index. An
+// eager open (announced with the first chunk) hands the client an empty text
+// block for thinking-only answers and inverts the upstream's block order
+// around the buffered reasoning trace.
 func (d *streamDecoder) openTextBlock() {
 	if d.openBlock >= 0 {
 		return

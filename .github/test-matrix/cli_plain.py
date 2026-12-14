@@ -181,69 +181,23 @@ def ms_reset(mockserver: str) -> None:
         pass
 
 
-# Observed wire facts (2026-11 codex 0.166 / claude-code 2.1.316 / crush
-# 0.99.0 / openhands 0.59.0 / gptme 0.36.0 / open-interpreter 0.0.58): codex
-# negotiates the Responses WebSocket and its dispatches carry stream:true
-# (plain string message content), and it drives utility
-# calls — task-title generation — as STREAMED requests quoting the
+# Observed wire facts (2026-11 codex 0.166 / claude-code 2.1.316 /
+# opencode 1.19.5): codex negotiates the Responses WebSocket and its
+# dispatches carry stream:true (plain string message content), and it drives
+# utility calls — task-title generation — as STREAMED requests quoting the
 # conversation; Claude streams every Messages turn and sends the user prompt
-# as its own text part; crush streams chat completions with the user prompt
-# as a plain string, and its title calls stream too; openhands (with
-# native_tool_calling in its [llm] config) posts closed chat completions with
-# the prompt as a plain string and never streams — its agent loop has no
-# utility calls, but the CodeAct runtime appends a <RUNTIME_INFORMATION> user
-# message after the prompt on the first turn only; gptme wraps every message
-# content (system included) in typed text parts, streams its model turns and
-# fires one closed auto-naming call after the first reply; open-interpreter
-# (the Codex fork, wire_api = "chat") streams every upstream call it makes —
-# model turns carry its guidance stacks (<skills_instructions>,
-# <environment_context> user messages before the prompt) plus one streamed
-# title call after the first turn. aider 0.86.2 streams every call it makes
-# (with stream_options.include_usage) and makes no utility calls; it appends
-# its whole-edit instructions to each user message at request time, so its
-# pinned matcher content is the prompt plus that fixed scaffold (see
-# AIDER_MESSAGE_SUFFIX). MockServer's LLM response follows the expectation's
+# as its own text part. MockServer's LLM response follows the expectation's
 # streaming flag only, and its JSON matcher wants exact leaf values, so each
 # turn is pinned by its exact last user message in the CLI's own shape, later
 # turns ranked higher (their request carries earlier prompts in history). The
 # fallback buckets catch the utility traffic so no upstream call 404s (the
-# proxy would log the failure and fail the clean-rows check). goose 1.57.0
-# streams every call it makes
-# (model turns and one title call per turn, always with stream_options); its
-# last user message carries the typed prompt plus a <turn-context> block
-# whose per-turn timestamp cannot be pinned, so its turns are pinned
-# STRUCTURALLY — a real turn is the request that carries tool definitions
-# (the title calls carry none), and from turn 2 on the previous turn's
-# assistant reply in the history (stored verbatim) discriminates the turns.
-# Its wizard-shaped config seed (GOOSE_TELEMETRY_ENABLED: false plus
-# active_provider/providers.openai, the state a user's completed configure
-# run has) makes the plain start skip every first-run dialog. kimi 2.4.1
-# streams every model turn (plain string user content, Kimi Code's own agent
-# system prompt and 24 function tools around it, the <system-reminder> date
-# turn after the first prompt — see RUNTIME_HINTS) and makes no utility
-# calls; no Kimi account: the seed config's custom OpenAI provider
-# (`type = "openai"`) is the documented no-login path, and the fresh home's
-# workspace trust dialog preselects "Trust and continue", accepted with
-# Enter (ONBOARDING). qwen 0.26.6 streams every call it makes — the model
-# turns plus one [SUGGESTION MODE] call (next-input suggestion) and one
-# managed-memory extraction call ([Managed memory has TWO directories])
-# right after each turn; those utility calls quote the conversation but
-# their LAST message never carries the prompt, so turn_requests sees
-# exactly the real turns, and the fallback bucket absorbs them. The first
-# turn's user message is a stack of <system-reminder> text parts around the
-# typed prompt (pinned as a part-array sender — MockServer's LOOSE matching
-# accepts the one-part subset); later turns carry the typed prompt as a
-# plain string message (PART_ARRAY_FIRST_TURN). No account and no dialogs:
-# the env-only OpenAI-compatible config (OPENAI_API_KEY + OPENAI_BASE_URL +
-# OPENAI_MODEL, the documented no-login path) selects auth type "openai" and
-# skips the auth picker, folder trust is disabled by default, and
-# OPENAI_MODEL fills the model slot (/model changes it). opencode 1.19.5
+# proxy would log the failure and fail the clean-rows check). opencode 1.19.5
 # streams every call it makes — the model turns (11 function tools around
 # its system prompt, the typed prompt as a plain-string last message) plus
 # one title call right after the first prompt; the title call quotes the
 # conversation with the prompt as its OWN last message, so content pinning
 # cannot tell the two apart, but it sends no tool definitions — turns are
-# pinned STRUCTURALLY like goose's, and turn_requests requires tools for it
+# pinned STRUCTURALLY, and turn_requests requires tools for it
 # (TOOLS_PINNED). No opencode account and no first-run dialogs: the config's
 # custom provider (@ai-sdk/openai-compatible with options.apiKey) is the
 # documented no-login path, and the fresh TUI starts straight into the
@@ -313,73 +267,41 @@ def mock_http_response(mockserver: str, path: str, status: int, body: str,
 
 
 # Senders wrapping message content in an array of typed parts instead of a
-# plain string; the pinned matcher holds the prompt in the text part.
-# gptme sends arrays of typed parts to the OpenAI endpoint, but the proxy
-# forwards its turns as plain strings — the matcher must match the forwarded
-# shape, so only claude-code and qwen are pinned as part-array senders here
-# (for qwen the prompt is one of several <system-reminder> text parts in the
-# array; the LOOSE one-part subset still pins the turn).
-PART_ARRAY = {"claude-code", "qwen"}
+# plain string; the pinned matcher holds the prompt in the text part. The
+# proxy forwards claude-code's turns as typed part arrays, and MockServer's
+# LOOSE one-part subset still pins the turn.
+PART_ARRAY = {"claude-code"}
 
 
-# CLIs that wrap the typed prompt in a larger user message on the wire:
-# aider 0.86.2 appends its whole-edit instructions verbatim to every user
-# message at request time (captured from the pinned version's wire), so the
-# pinned MockServer matcher must carry prompt + scaffold while the real-turn
-# check accepts the prompt as its prefix.
-AIDER_MESSAGE_SUFFIX = (
-    "\n\n"
-    "To suggest changes to a file you MUST return the entire content of the updated file.\n"
-    "You MUST use this *file listing* format:\n"
-    "\n"
-    "path/to/filename.js\n"
-    "```\n"
-    "// entire file content ...\n"
-    "// ... goes in between\n"
-    "```\n"
-    "\n"
-    "Every *file listing* MUST use this format:\n"
-    "- First line: the filename with any originally provided path; no extra markup, punctuation, comments, etc. **JUST** the filename with path.\n"
-    "- Second line: opening ```\n"
-    "- ... entire content of the file ...\n"
-    "- Final line: closing ```\n"
-    "\n"
-    "To suggest changes to a file you MUST return a *file listing* that contains the entire content of the file.\n"
-    '*NEVER* skip, omit or elide content from a *file listing* using "..." or by adding comments like "... rest of code..."!\n'
-    "Create a new file you MUST return a *file listing* which includes an appropriate filename, including any appropriate path.\n"
-    "\n"
-    "Reply in English.\n"
-    "\n"
-)
-WRAPS_PROMPT = {"aider": True}
+# CLIs that wrap the typed prompt in a larger user message on the wire, keyed
+# to the fixed scaffold they append: the pinned MockServer matcher must carry
+# prompt + scaffold while the real-turn check accepts the prompt as its
+# prefix.
+WRAPS_PROMPT: dict[str, str] = {}
 
-# CLIs whose sent user message carries the typed prompt as a PREFIX (goose
-# appends its <turn-context> block after it; see STRUCTURE_PINNED).
-PREFIX_TURN = {"goose"}
+# CLIs whose sent user message carries the typed prompt as a PREFIX, with
+# more text appended after it.
+PREFIX_TURN: set[str] = set()
 
 
 # CLIs whose typed prompt reaches the wire as a part ARRAY on the first turn
-# but as a plain string afterwards (qwen 0.26.6 stacks its startup
-# <system-reminder> context around the first prompt only): the part-array
-# matcher pins the first turn, later turns pin the plain string.
-PART_ARRAY_FIRST_TURN = {"qwen"}
+# but as a plain string afterwards: the part-array matcher pins the first
+# turn, later turns pin the plain string.
+PART_ARRAY_FIRST_TURN: set[str] = set()
 
 
 def last_user_content(cli: str, prompt: str) -> str:
     """The user message content the CLI puts on the wire for one typed prompt."""
-    if WRAPS_PROMPT.get(cli):
-        return prompt + AIDER_MESSAGE_SUFFIX
-    return prompt
+    return prompt + WRAPS_PROMPT.get(cli, "")
 
 
-# CLIs whose turns cannot be pinned by exact user-message content (goose
-# appends <turn-context> with a per-turn timestamp; opencode's title call
-# quotes the prompt as its own last message but sends no tools): their
-# matcher is the structural discriminator instead — a real turn is the
+# CLIs whose turns cannot be pinned by exact user-message content (opencode's
+# title call quotes the prompt as its own last message but sends no tools):
+# their matcher is the structural discriminator instead — a real turn is the
 # request that carries tool definitions, and turn >= 2 carries the previous
 # turn's (verbatim) assistant reply in the history. See the wire-facts note
 # above.
-STRUCTURE_PINNED = {"goose", "opencode"}
+STRUCTURE_PINNED = {"opencode"}
 
 
 # CLIs whose ONLY upstream requests carrying tool definitions are their real
@@ -445,10 +367,9 @@ def turn_requests(reqs: list[dict], prompt: str, cli: str = "",
     """Real model turns, not utility calls: upstream requests whose LAST
     message carries the prompt as an exact message or text part (codex's
     title calls quote the conversation, so containment would count them).
-    Runtime-metadata user messages some CLIs append after the prompt —
-    openhands's CodeAct runtime inserts one <RUNTIME_INFORMATION> turn —
-    never carry the prompt, so the cli's hint drops them from the LAST
-    message check. With tool_result, the turn after a tool call is the one
+    Runtime-metadata user messages some CLIs append after the prompt never
+    carry it, so the cli's hint drops them from the LAST message check.
+    With tool_result, the turn after a tool call is the one
     whose last message is the tool result (OpenAI role=tool, Anthropic
     tool_result part) and whose body carries the prompt somewhere."""
     out = []
@@ -501,106 +422,33 @@ def plain_command(manifest: Path) -> str:
 
 
 # A CLI is "ready" once its own chrome painted; each TUI names itself.
-# gptme flushes stdin before entering its read loop, so its ready marker must
-# be the composer prompt itself — text typed earlier is discarded. aider
-# (prompt_toolkit, no TUI chrome) repaints its composer per token too, so its
-# ready state is its banner and the composer waits are the bare prompt.
-READY_MARKERS = {"codex": "codex", "claude-code": "Claude", "crush": "crush",
-                 "openhands": "OpenHands CLI v",
-                 "gptme": "User:",
-                 "aider": "Aider v",
-                 # cline's fresh composer placeholder; the pane names the model
-                 # only in its status strip, and the ClinePass modal paints the
-                 # first chrome.
-                 "cline": "What can I do for you?",
-                 # goose: the first-run banner's start state, printed once
-                 # before the composer paints; "goose is ready" stays.
-                 "goose": "goose is ready",
-                 # kimi: the welcome box names the CLI right after the trust
-                 # dialog is accepted; the composer's own ">" never closes a
-                 # turn, so the banner is the stable fresh-start chrome.
-                 "kimi": "Welcome to Kimi Code!",
-                 # qwen paints its welcome box before the composer can take
-                 # keys — typed text is dropped at that point — so the ready
-                 # marker is the fresh composer's placeholder (stable across
-                 # turns).
-                 "qwen": "Type your message or @path/to/file",
+READY_MARKERS = {"codex": "codex", "claude-code": "Claude",
                  # opencode paints its banner then the composer directly (no
                  # auth, no theme picker with a config-seeded provider), so
                  # the fresh composer's placeholder is the ready state.
-                 "opencode": "Ask anything",
-                 "open-interpreter": "Open Interpreter (v"}
+                 "opencode": "Ask anything"}
 
 # How each CLI's model turns stream upstream, and what the catch-all bucket
 # answer must look like to absorb the utility traffic (title generation):
 # codex buffers turns but streams its title calls, claude-code streams
-# nothing but turns, crush streams everything, openhands never streams its
-# turns and makes no utility calls, gptme streams turns but not its one
-# auto-naming call (a closed chat completion after the first reply).
-# open-interpreter is a Codex fork and streams everything it sends upstream
-# (model turns and title calls alike, over wire_api = "chat"), as does aider
-# (which makes no utility calls at all). cline 3.0.74 streams every model
-# turn it makes (plain-string user content) and makes no utility calls; its
-# only first-run screen is the ClinePass intro modal, closed by any key other
-# than Enter (ONBOARDING); with the modal gone the fresh composer's
-# placeholder is the ready state, and it accepts typed prompts without a
-# prompt-tail gate.
-STREAMING = {"codex": True, "claude-code": True, "crush": True, "openhands": False,
-             "gptme": True, "aider": True, "cline": True,
-             "goose": True,
-             # kimi streams its model turns and makes no utility calls (no
-             # title generation upstream); the fallback bucket streams too.
-             "kimi": True,
-             # qwen streams everything it sends upstream, including the
-             # managed-memory extraction call that follows each turn.
-             "qwen": True,
-             # opencode streams its model turns and its one title call.
-             "opencode": True,
-             "open-interpreter": True}
-FALLBACK_STREAMING = {"codex": True, "claude-code": False, "crush": True,
-                      "openhands": False, "gptme": False, "aider": True,
-                      "cline": True, "goose": True,
-                      "kimi": True,
-                      "open-interpreter": True,
-                      "qwen": True,
-                      "opencode": True}
+# nothing but turns, opencode streams its model turns and its one title call.
+STREAMING = {"codex": True, "claude-code": True, "opencode": True}
+FALLBACK_STREAMING = {"codex": True, "claude-code": False, "opencode": True}
 
 
-# User-message markers that are runtime metadata, not model turns; see
-# turn_requests. openhands's CodeAct runtime inserts a <RUNTIME_INFORMATION>
-# user turn after the prompt; kimi 2.4.1 appends its <system-reminder>
-# date-restatement user turn after the prompt on the session's first turn.
-RUNTIME_HINTS = {"openhands": "<RUNTIME_INFORMATION>",
-                 "kimi": "<system-reminder>"}
+# User-message markers that are runtime metadata, not model turns, keyed by
+# CLI; see turn_requests. The supported clients append none today.
+RUNTIME_HINTS: dict[str, str] = {}
 
 # First-run dialogs some TUIs paint before the composer; each entry waits for
 # its pane text, then presses keys. claude-code 2.1.316's trust dialog
 # defaults to "No, exit" — the Down moves it to "Yes, I trust this folder";
-# a blind Enter there exits the CLI with an empty pane. gptme's picker
-# ("New conversation") is preselected, so Enter starts the chat.
-# cline's ClinePass intro modal closes on any key EXCEPT Enter — Enter opens
-# the subscription URL in a browser, so Escape closes it.
+# a blind Enter there exits the CLI with an empty pane.
 ONBOARDING = {
     "claude-code": [
         ("Choose the text style", ["Enter"]),
         ("Press Enter to continue", ["Enter"]),
         ("Quick safety check", ["Down", "Enter"]),
-    ],
-    "gptme": [
-        ("New conversation or load previous?", ["Enter"]),
-    ],
-    # open-interpreter's trust dialog is Codex's folder gate; "Trust and
-    # continue" is preselected, so Enter accepts it.
-    "open-interpreter": [
-        ("Trust this folder", ["Enter"]),
-    ],
-    "cline": [
-        ("Try ClinePass", ["Escape"]),
-    ],
-    # kimi's workspace trust gate on every fresh home: "Trust and continue" is
-    # the preselected row, so Enter accepts it (Esc would exit the CLI).
-    "kimi": [
-        ("Trust this folder?", ["Enter"]),
     ],
 }
 
@@ -705,8 +553,8 @@ def pane_stream(run_dir: Path) -> str:
 STREAM_ERROR = re.compile(r"(?i)(error|fail|exception|issue|not found|exceed|unavailable)")
 
 # Some TUIs report a mid-stream failure behind a counter instead of painting
-# the error (open-interpreter: "⚠ N warnings · f2 to view"); a count that grew
-# after the fault is their terminal-outcome evidence.
+# the error; a count that grew after the fault is their terminal-outcome
+# evidence.
 WARNING_COUNT = re.compile(r"(\d+)\s+warnings?")
 
 
@@ -727,8 +575,8 @@ def surfaced_error(before: str, after: str) -> bool:
 
 # Some CLIs flush stdin when they repaint the composer after every turn, so
 # typed-ahead input is discarded: wait until the composer prompt itself is
-# the pane's last line before typing.
-PROMPT_TAIL = {"gptme": "User:", "aider": ">"}
+# the pane's last line before typing. The supported clients have none today.
+PROMPT_TAIL: dict[str, str] = {}
 
 
 def wait_pane_tail(name: str, tail: str, timeout: float, what: str) -> None:
@@ -892,15 +740,12 @@ def prepare(manifest_path: Path, run_dir: Path, base_url: str, key: str,
             # frequently has none.
             env["TERM"] = "xterm-256color"
         elif keep in ("LANG", "LC_ALL"):
-            # A CI runner has neither set, and some CLIs branch on the
-            # locale: aider builds its "Reply in <language>." line from it
-            # at runtime, so with none the line vanishes from the wire and
-            # the pinned matcher falls through. The default must resolve to
-            # a real language name — C.UTF-8 does not (aider's
-            # normalize_language maps C to None, verified against the
-            # installed aider 0.86), so use the standard Ubuntu user session
-            # locale, only when nothing is set (never overriding an
-            # operator's real locale).
+            # A CI runner has neither set, and locale-dependent output would
+            # otherwise differ across runners and drop a pinned matcher. The
+            # default must resolve to a real language name — C.UTF-8 does not
+            # (the C locale maps to no language) — so use the standard Ubuntu
+            # user session locale, only when nothing is set (never overriding
+            # an operator's real locale).
             env[keep] = "en_US.UTF-8"
     for k, v in (manifest.get("env") or {}).items():
         env[k] = render(str(v), dirs)
