@@ -719,6 +719,7 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 	wire := map[int]int{} // upstream block index → client block index
 	var content []ir.Part
 	dropped := false
+	sawDone := false
 
 	for {
 		select {
@@ -730,6 +731,12 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 				// select observed the two readinesses in.
 				if err := ctx.Err(); err != nil {
 					return ir.Response{}, err
+				}
+				if !sawDone {
+					// Same rule as the base stream reader: a closed upstream
+					// channel without a terminal event is a broken stream,
+					// never a finished round.
+					return ir.Response{}, errors.New("upstream closed the stream without a terminal event")
 				}
 				resp.Content = content
 				if resp.StopReason == "" {
@@ -856,6 +863,8 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 					ue.Type, ue.Code, ue.Message = ev.Error.Type, ev.Error.Code, ev.Error.Message
 				}
 				return ir.Response{}, ue
+			case ir.Done:
+				sawDone = true
 			}
 		}
 	}

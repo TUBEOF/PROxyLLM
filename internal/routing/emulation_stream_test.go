@@ -828,6 +828,68 @@ func TestExecuteStream_EmulatedRoundErrorAfterTextKeepsStreamedText(t *testing.T
 	}
 }
 
+// noDoneProvider ends its round after MessageDelta: the upstream channel
+// closes with neither Done nor Error.
+type noDoneProvider struct{ calls int }
+
+func (p *noDoneProvider) ID() string { return "no-done" }
+func (p *noDoneProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{Tools: true}
+}
+func (p *noDoneProvider) RefreshCredentials(_ context.Context) error { return nil }
+func (p *noDoneProvider) Complete(_ context.Context, _ ir.Request) (ir.Response, error) {
+	return ir.Response{}, errors.New("the streamed request must not buffer a round")
+}
+func (p *noDoneProvider) Stream(_ context.Context, _ ir.Request) (<-chan ir.StreamEvent, func(), error) {
+	p.calls++
+	return streamEvents(
+		ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "m1"}},
+		ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		ir.StreamEvent{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "partial"}},
+		ir.StreamEvent{Type: ir.BlockStop, Index: 0},
+		ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+	), func() {}, nil
+}
+
+// TestExecuteStream_EmulatedRoundWithoutDoneIsAnError: a round whose upstream
+// stream closes without Done or Error is a broken stream, not a finished
+// round. The text already on the wire stays with the client, the stream
+// terminates with the error event, and no success events follow.
+func TestExecuteStream_EmulatedRoundWithoutDoneIsAnError(t *testing.T) {
+	e := roundTripExecutor(&noDoneProvider{}, &fakeEmulator{})
+
+	ch, cancel, _, err := e.ExecuteStream(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "no-done"}}, emulatedSearchRequest())
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	var sawText bool
+	errorAt := -1
+	for i, ev := range events {
+		if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaText && ev.Delta.Text == "partial" {
+			sawText = true
+		}
+		if ev.Type == ir.Error {
+			errorAt = i
+		}
+		if ev.Type == ir.MessageDelta || ev.Type == ir.Done {
+			t.Fatalf("a round without a terminal event must not end with success events: %v", streamEventTypes(events))
+		}
+	}
+	if !sawText {
+		t.Fatalf("the text streamed before the close was lost: %v", streamEventTypes(events))
+	}
+	if errorAt < 0 {
+		t.Fatalf("events = %v, want an error event for the missing terminal event", streamEventTypes(events))
+	}
+	if ue := events[errorAt].Error; ue == nil || !strings.Contains(ue.Message, "terminal event") {
+		t.Fatalf("error = %+v, want a message naming the missing terminal event", events[errorAt].Error)
+	}
+}
+
 // TestExecuteStream_EmulatedStartEventCarriesIDAndModel pins the Start
 // snapshot executeEmulatedAsStream opens with: every writer relays
 // Start.Response.ID and Start.Response.Model verbatim
