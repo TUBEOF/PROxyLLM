@@ -429,9 +429,9 @@ func TestExecuteStream_EmulatedLaterRoundErrorKeepsEarlierRounds(t *testing.T) {
 
 // TestExecuteStream_EmulatedLaterRoundDispatchFailureFailsOver: round one was
 // delivered; the re-dispatch fails before any event with a plain transport
-// error (no same-provider retry), so the chain fails over and the second entry
-// answers the round. The delivered round stays on the client and the failover
-// is traced.
+// error, which first spends the same-provider retry budget; the chain then
+// fails over and the second entry answers the round. The delivered round stays
+// on the client and the failover is traced.
 func TestExecuteStream_EmulatedLaterRoundDispatchFailureFailsOver(t *testing.T) {
 	p2 := &scriptedProvider{
 		id: "p2",
@@ -462,8 +462,8 @@ func TestExecuteStream_EmulatedLaterRoundDispatchFailureFailsOver(t *testing.T) 
 	defer cancel()
 
 	events := drainStream(t, ch)
-	if first.calls != 2 {
-		t.Fatalf("first entry calls = %d, want 2 (round one, then the failed re-dispatch)", first.calls)
+	if first.calls != 4 {
+		t.Fatalf("first entry calls = %d, want 4 (round one, then 1+MaxRetriesPerProvider failed re-dispatches)", first.calls)
 	}
 	if p2.calls != 1 {
 		t.Fatalf("second entry calls = %d, want 1 (it answers the re-dispatched round)", p2.calls)

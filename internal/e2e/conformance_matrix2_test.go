@@ -181,9 +181,10 @@ func TestMatrix_ChatClient_UpstreamTruncatedStream(t *testing.T) {
 }
 
 // 11. Fault: the upstream answers 529 (the Anthropic overload status the
-// OpenAI-compatible wire also uses). It is a server error, so the proxy fails
-// over without a same-provider retry; a single-provider chain surfaces the 529
-// and never fabricates an answer.
+// OpenAI-compatible wire also uses). It is a server error, so the proxy
+// retries the same provider within its retry budget (the announced 1 s reset
+// fits the backoff ceiling) before moving on; a single-provider chain
+// surfaces the 529 and never fabricates an answer.
 func TestMatrix_ChatClient_UpstreamOverloaded529(t *testing.T) {
 	ctx := context.Background()
 	up := upstream{ID: "overloaded-up", Type: "ollama-cloud"}
@@ -218,8 +219,8 @@ func TestMatrix_ChatClient_UpstreamOverloaded529(t *testing.T) {
 	if apiErr.StatusCode != 529 {
 		t.Errorf("status = %d, want the upstream's 529", apiErr.StatusCode)
 	}
-	if n := countUpstreamRequests(t, e, "/v1/chat/completions"); n != 1 {
-		t.Errorf("upstream requests = %d, want exactly 1 (server errors fail over, never retry)", n)
+	if n := countUpstreamRequests(t, e, "/v1/chat/completions"); n != 3 {
+		t.Errorf("upstream requests = %d, want 3 (initial attempt + MaxRetriesPerProvider retries)", n)
 	}
 }
 
