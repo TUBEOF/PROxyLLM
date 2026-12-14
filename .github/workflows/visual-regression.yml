@@ -1,22 +1,23 @@
 # Visual regression, split out of ci.yml (2026-10-10).
 #
-# Two phases in one job, deliberately different in severity:
+# Two phases in one job, both blocking:
 #
-#   1. assertions (design rules + log behaviour) — deterministic, no baselines,
-#      BLOCKING. A failure here is a real defect.
+#   1. assertions (design rules + log behaviour) — deterministic, no baselines.
+#      A failure here is a real defect.
 #   2. screenshot comparison (routes + empty states) — environment-sensitive
-#      (font rendering, antialiasing, browser/OS version), so it only REPORTS:
-#      the diff images are uploaded as an artifact and a sticky PR comment
-#      carries the outcome, and the job still exits 0.
+#      (font rendering, antialiasing, browser/OS version), so a difference
+#      fails the job: the diff images are uploaded as an artifact and a sticky
+#      PR comment carries the outcome. A deliberate design change refreshes the
+#      baselines with update-visual-baselines.yml, never by hand.
 #
 # Why the split: the comparison used to run unconditionally on every PR, so a
 # Dependabot or docs PR went red for a rendering difference it could not have
 # caused — and refreshing the baseline PNGs needed a manual main-only workflow
 # whose GITHUB_TOKEN push cannot re-trigger CI, so a maintainer had to push a
-# throwaway empty commit. Neither is needed now: this workflow is path-filtered,
-# the comparison never blocks, and update-visual-baselines.yml re-dispatches CI
-# explicitly. Baselines are still captured in CI only, never locally (ADR-006
-# V-3/V-4) — OS rendering differences would poison them.
+# throwaway empty commit. Neither is needed now: this workflow is path-filtered
+# and update-visual-baselines.yml re-dispatches CI explicitly. Baselines are
+# still captured in CI only, never locally (ADR-006 V-3/V-4) — OS rendering
+# differences would poison them.
 
 name: visual-regression
 
@@ -119,10 +120,12 @@ jobs:
               || { echo "::error::$f is not run by any workflow step"; exit 1; }
           done
 
-      # Phase 2 — REPORTING ONLY. Exit codes are captured and OR'd, the step
-      # always succeeds, and the outcome travels in a step output. Not
-      # continue-on-error: that leaves the step visually failed in some views.
-      - name: screenshot comparison (report only)
+      # Phase 2 — BLOCKING. Both runs execute and their exit codes are OR'd,
+      # so a failure in one suite does not hide the other's result; the step
+      # then exits with the collected code and fails the job. The outcome also
+      # travels in a step output for the sticky comment below. `if: always()`
+      # keeps a failed assertion step above from skipping the comparison.
+      - name: screenshot comparison
         id: visual
         if: always()
         shell: bash
@@ -137,8 +140,8 @@ jobs:
           empty=$?
           code=$(( seeded | empty ))
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-          echo "::notice::visual comparison exit code $code — report only, see the visual-regression-diff artifact"
-          exit 0
+          echo "::notice::visual comparison exit code $code — a non-zero code fails this check, see the visual-regression-diff artifact"
+          exit $code
 
       # The directory names carry no leading dot: upload-artifact skips hidden
       # paths, so a dot-prefixed directory uploaded nothing. A run that finds no
@@ -177,7 +180,7 @@ jobs:
                   artifact_note="" ;;
             "0")  verdict="no differences"
                   artifact_note="Download the \`visual-regression-diff\` artifact from [this run](${RUN_URL}) for the actual/expected/diff images." ;;
-            *)    verdict="differences detected — report only, this does not fail the check"
+            *)    verdict="differences detected — this fails the check"
                   artifact_note="Download the \`visual-regression-diff\` artifact from [this run](${RUN_URL}) for the actual/expected/diff images." ;;
           esac
           body=$(cat <<EOF
