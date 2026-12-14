@@ -77,7 +77,7 @@ whose message names the model ([errors](api/errors.md#model-not-found-404)).
      reorders candidates and never overrides a gate. The rotation is a trace
      event, including the turn that rotates by zero.
    - **Fill-first** keeps the chain order: the first entry serves everything
-     until the health gate opens or a 429 exhausts that provider's retry
+     until the health gate opens or a failure exhausts that provider's retry
      budget, and the next entry then takes over.
 6. **Capability filter** — the capabilities the request needs, derived from
    its content, against what the candidate declares. A candidate missing a
@@ -146,11 +146,11 @@ saved in one write, and they are the `vision_fallback`,
 Entries are validated against the database at save time — a vision entry must
 be an existing model row, a web entry an existing account of a web-tool type
 — so a typo fails the save instead of being skipped at request time. A stored
-list is re-resolved on every live reload, and an entry that no longer
-resolves (a deleted model, a list written by an older release that named
-provider accounts in the vision list) is skipped with a log line rather than
-taking the rest of the list down with it. An empty or unresolvable web list
-keeps the accounts' own insertion order.
+list is re-resolved on every live reload, and an entry that does not resolve
+— a deleted model, or a vision list naming provider accounts instead of
+models — is skipped with a log line rather than taking the rest of the list
+down with it. An empty or unresolvable web list keeps the accounts' own
+insertion order.
 
 ## Images on a blind chain: the analyze_image tool
 
@@ -327,9 +327,7 @@ the rejection differently ("prompt is too long", "maximum context length",
 body code and a collected set of wordings
 ([errors](api/errors.md#failure-classification)). The class is consulted
 after the modality class, so a rejection naming both stays a capability gap —
-the modality is what an operator configured a fallback for. Before the class
-existed such a 400 was terminal, so a chain died on its first too-small model
-instead of reaching a larger one further down
+the modality is what an operator configured a fallback for
 ([ADR-013](adr/ADR-013-context-window-aware-fallbacks.md)).
 
 ## Non-Claude routing & compatibility
@@ -356,9 +354,9 @@ would otherwise fetch in the CLI, so the proxy would never see a web-tool
 request) — they are converted into client-shaped tools, the model's calls are intercepted
 by the executor, answered through the configured web-tool accounts, and
 synthesized back into the client's protocol as the family's result blocks
-([model compatibility](reference/model-compat.md#the-settings)). The stored
-setting keeps the name it was introduced under; the pool it drives is no
-longer Firecrawl-only. With no account configured, a call is answered with
+([model compatibility](reference/model-compat.md#the-settings)). The
+`emulate-firecrawl` value keeps that name; the pool it drives accepts both
+backend types below. With no account configured, a call is answered with
 the documented `unavailable` error result, so the model can tell the client
 it could not look the request up.
 
@@ -368,7 +366,7 @@ A request that declares NO web tool engages none of this — every plain CLI
 pre-dispatch so emulation covers that case too
 ([model compatibility](reference/model-compat.md#the-settings)).
 That conversion is also what keeps the request routable at all: an emulated
-request no longer *requires* native `web_search`/`web_fetch`, so the capability
+request does not *require* native `web_search`/`web_fetch`, so the capability
 filter (step 6 above) has nothing to skip and an upstream that has never heard
 of the family stays reachable. This is the default policy for every target —
 `off` is the only operator pin, and it removes the definitions instead. Vision cannot be emulated this way: a model
@@ -385,9 +383,8 @@ Two backend types serve those calls, both connected in the console
 They share one ordered walk: the web fallback lists name accounts of either
 family, so the two can be mixed and reordered freely, and the amount of
 failover is the number of accounts configured — with a single account the
-walk is that account, exactly as a lone emulator behaved before the lists
-existed. The legacy environment-configured Firecrawl key, where set, joins
-both walks as the final entry. Web-tool accounts are never routable as chat
+walk is that account. The environment-configured Firecrawl key, where set,
+joins both walks as the final entry. Web-tool accounts are never routable as chat
 targets — the rule editor refuses a chain entry naming one.
 
 ### How an account walk decides
@@ -466,23 +463,42 @@ and thinking and precede the next round's events. One exception follows from
 holding tool calls back: text that arrives after a tool call in the same round
 is delivered before that round's tool blocks, whereas the non-streaming
 response keeps the tool call's position. Dispatch failures keep the stream
-discipline: a failure before the round's first event fails over to the next
-chain entry, with a rate limit first retrying the same provider within the
-retry budget, while a failure after a sent block ends the stream with a
-protocol-conform error event and never swaps providers for that round
-(ADR-005). Because the stream opens first, a failure of the very first model
-call is a terminal error *event*, not an HTTP error status.
+discipline: a failure before the round's first event follows the retry and
+failover rules above — the same provider is retried within the budget where
+the class calls for it, then the next chain entry is tried — while a failure
+after a sent block ends the stream with a protocol-conform error event and
+never swaps providers for that round (ADR-005). Because the stream opens
+first, a failure of the very first model call is a terminal error *event*,
+not an HTTP error status.
 
 ## Failover semantics
 
 - **Retry and failover are per dispatch, before that dispatch's first streamed
-  block.** A rate limit retries the same provider within the retry budget,
-  honoring `Retry-After`; an announced wait beyond the backoff ceiling cools
-  the account and the walk moves on. When such cooling is the only reason the
-  chain ran out, the request waits out the shortest announced window once — at
-  most 30 seconds, and not at all beyond that — and queries that account
-  again, while the account stays cooled for the window it named. Other
-  retryable failures fail over to the next chain entry.
+  block.** Each class picks the move ([failure
+  classification](api/errors.md#failure-classification)): a rate limit, a
+  server error (408/5xx/529) and a connection that failed after the request
+  went out are retried against the same provider; a failed dial is retried
+  before the chain moves on; a capability gap, a context-window rejection and
+  an exhausted quota move to the next chain entry at once — the quota never
+  retries the same provider. A content filter, a client error and an abandoned
+  request end the request.
+- **Retry bounds.** `MaxRetriesPerProvider` caps the same-provider retries
+  (default two, so three attempts per provider). The delay starts at 250 ms
+  and doubles up to `BackoffCeiling` (default three seconds). An upstream
+  `Retry-After` at or below the ceiling sets the wait instead of the backoff;
+  a longer announced wait is not paid — the account is set aside for the
+  window it named and the walk moves on. Two failures are never retried: an
+  invalid certificate and a hostname that does not resolve fail over at once,
+  because the same attempt fails identically.
+- **The announced wait as the last resort.** When announced waits were the
+  only reason the walk stopped — every attempt a rate-limit rejection that
+  announced a wait beyond the backoff ceiling — the request waits out the
+  shortest announced window once and asks that account exactly once more.
+  The wait is capped at 30 seconds; a longer window ends the request
+  immediately instead of parking for a quota refill. A failure of that one
+  query ends the request. The account stays set aside until the window it
+  announced: the bypass answers this request and does not reopen the account.
+  The streaming path applies the same rule before its first event.
 - **Once a dispatch has sent its first block, that round is never
   re-dispatched and the request does not switch providers within it.** An
   upstream failure after that point terminates the stream with a
@@ -526,24 +542,21 @@ the failures a provider is actually responsible for:
 | `capability_gap` | no | the service answered correctly; the model cannot do something |
 | `context_window_exceeded` | no | the request did not fit anywhere |
 | `content_filter` | no | a property of the content, not of the service |
-| client error, other than 401/403 | no | the request or the caller is at fault |
-| client error 401/403 | yes | invalid credentials are an account fact |
-| `insufficient_quota` | no | it has its own, longer cooldown: the window the upstream announced or the account usage snapshot reports, else an hourly re-probe |
-| client abandoned the request | no | nobody is waiting for the answer |
-| a failure that never reached the provider (dial, name lookup, TLS) | no | the network path was broken, not the service; the next chain entry reaches a different host |
+| `client_error`, other than 401/403 | no | the request or the caller is at fault |
+| `client_error` 401/403 | yes | invalid credentials are an account fact |
+| `insufficient_quota` | no | it has its own, longer cooldown: the latest known deadline — an announced wait or the account usage snapshot's window — else an hourly re-probe |
+| `client_abort` | no | nobody is waiting for the answer |
+| `network` — a failure that never reached the provider (dial, name lookup, TLS) | no | the network path was broken, not the service; the next chain entry reaches a different host |
 | `rate_limit` | yes | the account is under real load |
-| `server_error`, and a connection that died after the request went out | yes | what the breaker exists to measure |
+| `server_error`, and `transport` after the request went out | yes | what the breaker exists to measure |
 
-Three incidents shaped that table. Three image requests against a text-only
-model used to open the breaker for every model on the account — including the
-models those requests never touched — because each one produced a capability
-gap. A request the client abandoned counted as a failure too, although nobody
-was waiting for the answer. And when a client hung up mid-stream, the
-dispatch success reported moments earlier *cleared* the breaker the failure
-had just opened. The behavior follows the reasoning above: an abandoned
-request now reports neither outcome, and a stream that fails after a
-successful dispatch corrects that success into a breaker failure, because
-the provider really did fail.
+The table follows one rule: opening the breaker is reserved for failures the
+provider is actually responsible for. A capability gap and a context-window
+rejection are the service answering correctly; a content-filter refusal and a
+client error describe the request, and an abandoned request has nobody left
+waiting for an answer. A failure that never reached the provider says the path
+was broken, not the service. A stream that fails after its dispatch succeeded
+still reports a breaker failure, because the provider really did fail.
 
 An account that has been failing is also reported as **degraded** before it
 is taken out of rotation: the last failure before the threshold. A single
