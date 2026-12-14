@@ -91,7 +91,7 @@ default CI. The real-CLI matrix runs as the `cli-plain` job in
 
 Agent Skills live in `.agents/skills/` in the open `SKILL.md` format
 (`agentskills.io`): `proxyllm-core` is the entry map, then
-`proxyllm-protocol`, `proxyllm-provider`, `proxyllm-routing`,
+`proxyllm-foreign-behavior`, `proxyllm-routing`,
 `proxyllm-webui`, `proxyllm-ops`, plus `proxyllm-design`. Codex, Gemini CLI,
 Cursor, Antigravity, Copilot, Zed and others read that path directly;
 `.claude/skills/` holds only symlinks to the same directories so Claude Code
@@ -103,6 +103,20 @@ discovers them too. Skills are the map — `docs/` stays the truth.
 
 ## Conventions that differ from the default
 
+- Every statement about the behaviour of another program, provider, interface
+  or library is verified in full against the official description for the
+  pinned version before it is implemented: error statuses and their several
+  causes, headers carrying wait times and limits, stream events including
+  keep-alives, limits with their windows and quota-exhausted messages, and the
+  versions of interfaces, frameworks and dependencies. What cannot be
+  substantiated is recorded as unverified, never assumed; partially
+  substantiated behaviour is not inferred from the known part. The check and
+  its source — address, version, date — are recorded with the change.
+- The repository reads as a first version that was never published: ADRs and
+  documentation describe the current state, with no dated addenda, no account
+  of earlier behaviour and no version history, no mention of AI agents,
+  planning or conversations, and requirements state what the software must
+  do. Completed commits stay as they are.
 - Tests derive from the golden fixtures and from the specifications, never
   from this implementation's own output. A test that only reproduces current
   behaviour is a defect.
