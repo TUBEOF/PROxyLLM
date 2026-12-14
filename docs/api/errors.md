@@ -103,7 +103,10 @@ target can serve it:
   rate limit.
 
 **Retries the same provider** — `rate_limit`, honoring `Retry-After`
-capped by the backoff ceiling.
+capped by the backoff ceiling. An announced wait beyond it cools the account
+and fails over; when announced waits were the only reason the chain ran out,
+the request waits out the shortest one once (at most 30 seconds) and asks that
+account again.
 
 **Terminal** — the client must change the request: `content_filter` /
 `content_policy_violation`, and any 400/401/403/404/422 that carries no

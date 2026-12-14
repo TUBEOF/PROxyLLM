@@ -477,9 +477,12 @@ call is a terminal error *event*, not an HTTP error status.
 
 - **Retry and failover are per dispatch, before that dispatch's first streamed
   block.** A rate limit retries the same provider within the retry budget,
-  honoring `Retry-After` (an announced wait beyond the backoff ceiling cools
-  the account and the walk moves on); other retryable failures fail over to
-  the next chain entry.
+  honoring `Retry-After`; an announced wait beyond the backoff ceiling cools
+  the account and the walk moves on. When such cooling is the only reason the
+  chain ran out, the request waits out the shortest announced window once — at
+  most 30 seconds, and not at all beyond that — and queries that account
+  again, while the account stays cooled for the window it named. Other
+  retryable failures fail over to the next chain entry.
 - **Once a dispatch has sent its first block, that round is never
   re-dispatched and the request does not switch providers within it.** An
   upstream failure after that point terminates the stream with a
