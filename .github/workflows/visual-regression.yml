@@ -91,10 +91,10 @@ jobs:
       - name: build fixture server
         run: go build -o webui/e2e/fixturesrv-bin ./webui/e2e/fixturesrv
 
-      # The artifact directory must exist before any test runs, so a run that
+      # The artifact directories must exist before any test runs, so a run that
       # dies early still uploads its results file, not nothing.
       - name: prepare artifact directories
-        run: mkdir -p webui/e2e/.artifacts webui/e2e/.artifacts-empty
+        run: mkdir -p webui/e2e/artifacts webui/e2e/artifacts-empty
 
       # Phase 1 — BLOCKING. Assertions only: computed styles and behaviour, no
       # baseline PNGs, so a rendering-environment change cannot fail it. Every
@@ -108,7 +108,7 @@ jobs:
         run: |
           set -o pipefail
           npx playwright test -c playwright.config.ts e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts \
-            2>&1 | tee e2e/.artifacts/results-assertions.txt
+            2>&1 | tee e2e/artifacts/results-assertions.txt
 
       # Every spec must be referenced by some step above or below; a new file
       # that nobody lists otherwise sits in the tree and never runs.
@@ -130,26 +130,29 @@ jobs:
         run: |
           set +e
           set -o pipefail
-          mkdir -p e2e/.artifacts e2e/.artifacts-empty
-          npx playwright test -c playwright.config.ts e2e/routes.spec.ts 2>&1 | tee e2e/.artifacts/results-visual.txt
+          mkdir -p e2e/artifacts e2e/artifacts-empty
+          npx playwright test -c playwright.config.ts e2e/routes.spec.ts 2>&1 | tee e2e/artifacts/results-visual.txt
           seeded=$?
-          npx playwright test -c playwright.empty.config.ts 2>&1 | tee e2e/.artifacts-empty/results-visual-empty.txt
+          npx playwright test -c playwright.empty.config.ts 2>&1 | tee e2e/artifacts-empty/results-visual-empty.txt
           empty=$?
           code=$(( seeded | empty ))
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           echo "::notice::visual comparison exit code $code — report only, see the visual-regression-diff artifact"
           exit 0
 
+      # The directory names carry no leading dot: upload-artifact skips hidden
+      # paths, so a dot-prefixed directory uploaded nothing. A run that finds no
+      # files now fails instead of warning, and artifacts are kept for 30 days.
       - name: upload diff artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: visual-regression-diff
           path: |
-            webui/e2e/.artifacts
-            webui/e2e/.artifacts-empty
-          retention-days: 7
-          if-no-files-found: warn
+            webui/e2e/artifacts
+            webui/e2e/artifacts-empty
+          retention-days: 30
+          if-no-files-found: error
 
       # One sticky comment per PR: the marker is looked up and that comment is
       # PATCHed, so a PR with twenty pushes keeps one comment, not twenty. The

@@ -9,7 +9,7 @@ docker
 docs
 design
 webui/node_modules
-webui/e2e/.artifacts*
+webui/e2e/artifacts*
 webui/dist
 *.db
 *.db-shm
