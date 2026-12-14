@@ -232,8 +232,7 @@ func (p *Provider) RefreshCredentials(ctx context.Context) error {
 // protocol/src/openai_models.rs, transcribed into
 // testdata/golden/openai-codex/). The body is the manifest shape
 // {"models":[{"slug",…}]}, NOT the OpenAI {"data":[{"id"}]} list: reading it
-// as the latter is why this used to import nothing while the account was
-// signed in.
+// as the latter imports nothing while the account is signed in.
 //
 // An empty catalog is an ERROR, not an empty model list: the backend
 // filters by client_version and answers a stale one with no models, and

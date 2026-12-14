@@ -187,8 +187,8 @@ func TestResolveChain_Deterministic(t *testing.T) {
 // Capability filter: chain entries whose provider lacks a required capability
 // are skipped — with the skip recorded (fallbacks are never silent). Vision is
 // deliberately
-// NOT gated here anymore: static provider caps cannot know which MODEL
-// accepts images — the request goes out and a real upstream rejection
+// NOT gated here: static provider caps cannot know which MODEL accepts
+// images — the request goes out and a real upstream rejection
 // (capability_gap) fails over to the executor's fallback models.
 func TestResolveChain_CapabilityFilter(t *testing.T) {
 	// Registry: provider "vision-p" has vision, "text-p" does not.
