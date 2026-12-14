@@ -80,7 +80,7 @@ func resolveCaptionConfig(ctx context.Context, store *storage.Store) routing.Cap
 // Since ADR-014 these entries name the models that DESCRIBE an image; they
 // never receive the conversation, so nothing about their context window
 // belongs here. The model row's declared window stays a property of the row
-// (the model sync keeps writing it) — it simply no longer gates the rescue.
+// (the model sync keeps writing it) — it does not gate the rescue.
 func resolveCapabilityFallbacks(ctx context.Context, store *storage.Store, logger *slog.Logger) ([]routing.ChainEntry, error) {
 	ids, err := store.GetVisionFallback(ctx)
 	if err != nil {

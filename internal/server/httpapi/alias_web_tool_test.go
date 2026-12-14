@@ -31,7 +31,8 @@ import (
 // newAliasWebToolEnv assembles an Anthropic-surface environment whose chat
 // account declares NO native web tool (the production shape: defaultCaps keeps
 // web_search/web_fetch off) and whose model is reached through a wildcard alias
-// over an implicit model row — exactly the routed path that used to 404.
+// over an implicit model row — exactly the routed path a missing alias
+// resolution answers with 404.
 func newAliasWebToolEnv(t *testing.T, rules ...routing.Rule) *env {
 	t.Helper()
 	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})

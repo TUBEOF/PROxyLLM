@@ -1,13 +1,12 @@
 package routing_test
 
-// Streaming-path emulation: ExecuteStream used to relay raw tool_use events
-// for emulated web tools with no proxy-side answers (the emulation round-trip
-// loop only ran on the complete path), which left a streaming client with a
-// tool call nothing would ever answer. The contract: a streaming request whose
-// tools include emulated defs runs the SAME emulation round-trip, opens the
+// Streaming-path emulation: a streaming request whose tools include emulated
+// defs runs the SAME emulation round-trip the complete path runs, opens the
 // stream before the first model call, delivers each finished round as soon as
 // the loop synthesizes it, and streams the text and thinking of a round while
-// the model is still producing them.
+// the model is still producing them. Relaying raw tool_use events with no
+// proxy-side answers would leave a streaming client with a tool call nothing
+// would ever answer.
 
 import (
 	"context"

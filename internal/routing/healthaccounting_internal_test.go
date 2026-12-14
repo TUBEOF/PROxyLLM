@@ -1,9 +1,8 @@
 package routing
 
 // Which failures are evidence about a provider, and which are not. The table
-// is small on purpose: every class it excludes is one that used to open the
-// breaker for the whole account, including the models the request never
-// touched.
+// is small on purpose: every class it excludes would open the breaker for the
+// whole account, including the models the request never touched.
 
 import (
 	"net/http"

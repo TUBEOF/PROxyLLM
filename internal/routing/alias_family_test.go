@@ -117,7 +117,7 @@ func TestRouter_WildcardAliasMostLiteralWins(t *testing.T) {
 	}
 }
 
-// A bare key like `sonnet` no longer family-matches versioned IDs: it is an
+// A bare key like `sonnet` does not family-match versioned IDs: it is an
 // exact alias only. The operator writes `claude-sonnet-*` for the family.
 func TestRouter_BareKeyIsExactOnly(t *testing.T) {
 	reg := provider.NewLiveRegistry()

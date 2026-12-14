@@ -6,7 +6,7 @@ package routing_test
 //
 // The failure this pins is the one an agentic client produces without trying:
 // it re-sends its own transcript on every turn, image parts included, so a
-// conversation that carries a screenshot used to pay one vision call per turn
+// conversation that carries a screenshot would pay one vision call per turn
 // for as long as it lived. The cache must not go further than that: a NEW
 // question needs a description written for it (ChangedQuestionReDescribesTheImage).
 
