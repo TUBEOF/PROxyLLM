@@ -847,9 +847,7 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 			case ir.MessageDelta:
 				if ev.MessageDelta != nil {
 					resp.StopReason = ev.MessageDelta.StopReason
-					if ev.MessageDelta.Usage != (ir.Usage{}) {
-						resp.Usage = ev.MessageDelta.Usage
-					}
+					resp.Usage = mergeUsage(resp.Usage, ev.MessageDelta.Usage)
 				}
 			case ir.Error:
 				ue := &provider.UpstreamError{}
@@ -862,6 +860,51 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 			}
 		}
 	}
+}
+
+// mergeUsage folds a round's terminal usage into the usage its Start event
+// reported: a set terminal field wins, an unset one keeps the Start value.
+// The reference's message_delta.usage may repeat the cumulative input
+// counters or carry only the output counter, so summing would double-count
+// and replacing would drop the Start's input and cache counters.
+func mergeUsage(base, terminal ir.Usage) ir.Usage {
+	if terminal.InputTokens != 0 {
+		base.InputTokens = terminal.InputTokens
+	}
+	if terminal.OutputTokens != 0 {
+		base.OutputTokens = terminal.OutputTokens
+	}
+	if terminal.CacheCreationInputTokens != 0 {
+		base.CacheCreationInputTokens = terminal.CacheCreationInputTokens
+	}
+	if terminal.CacheReadInputTokens != 0 {
+		base.CacheReadInputTokens = terminal.CacheReadInputTokens
+	}
+	if terminal.ReasoningTokens != 0 {
+		base.ReasoningTokens = terminal.ReasoningTokens
+	}
+	if terminal.WebSearchRequests != 0 {
+		base.WebSearchRequests = terminal.WebSearchRequests
+	}
+	if terminal.WebFetchRequests != 0 {
+		base.WebFetchRequests = terminal.WebFetchRequests
+	}
+	if terminal.Ephemeral5mInputTokens != 0 {
+		base.Ephemeral5mInputTokens = terminal.Ephemeral5mInputTokens
+	}
+	if terminal.Ephemeral1hInputTokens != 0 {
+		base.Ephemeral1hInputTokens = terminal.Ephemeral1hInputTokens
+	}
+	if terminal.ServiceTier != "" {
+		base.ServiceTier = terminal.ServiceTier
+	}
+	if terminal.InferenceGeo != "" {
+		base.InferenceGeo = terminal.InferenceGeo
+	}
+	if terminal.Speed != "" {
+		base.Speed = terminal.Speed
+	}
+	return base
 }
 
 // streamErrorEvent renders an executor failure as the stream's terminal Error

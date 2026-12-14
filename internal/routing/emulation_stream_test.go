@@ -1031,6 +1031,67 @@ func TestExecuteStream_EmulatedUsageSumsAcrossRounds(t *testing.T) {
 	}
 }
 
+// splitUsageProvider reports input and cache counters in the round's Start
+// event and only the output counter in its terminal MessageDelta — the split
+// some upstreams use.
+type splitUsageProvider struct{}
+
+func (p *splitUsageProvider) ID() string { return "split-usage" }
+func (p *splitUsageProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{Tools: true}
+}
+func (p *splitUsageProvider) RefreshCredentials(_ context.Context) error { return nil }
+func (p *splitUsageProvider) Complete(_ context.Context, _ ir.Request) (ir.Response, error) {
+	return ir.Response{}, errors.New("the streamed request must not buffer a round")
+}
+func (p *splitUsageProvider) Stream(_ context.Context, _ ir.Request) (<-chan ir.StreamEvent, func(), error) {
+	return streamEvents(
+		ir.StreamEvent{Type: ir.Start, Response: &ir.Response{
+			ID:    "m1",
+			Usage: ir.Usage{InputTokens: 10, CacheReadInputTokens: 7},
+		}},
+		ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		ir.StreamEvent{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "done"}},
+		ir.StreamEvent{Type: ir.BlockStop, Index: 0},
+		ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{
+			StopReason: ir.StopEndTurn,
+			Usage:      ir.Usage{OutputTokens: 5},
+		}},
+		ir.StreamEvent{Type: ir.Done},
+	), func() {}, nil
+}
+
+// TestExecuteStream_EmulatedUsageMergesStartAndDelta pins pumpRound's usage
+// merge: an upstream that reports input and cache counters in the Start event
+// and only the output counter in the terminal MessageDelta keeps the Start's
+// counters in the stream's final usage. The terminal event must merge
+// field-wise — never replace the Start usage, and never sum, because the
+// reference's message_delta.usage may repeat the cumulative input counters.
+func TestExecuteStream_EmulatedUsageMergesStartAndDelta(t *testing.T) {
+	e := roundTripExecutor(&splitUsageProvider{}, &fakeEmulator{searchAnswers: []string{`[]`}})
+
+	ch, cancel, _, err := e.ExecuteStream(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "split-usage"}}, emulatedSearchRequest())
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	var final *ir.MessageDeltaPayload
+	for _, ev := range drainStream(t, ch) {
+		if ev.Type == ir.MessageDelta {
+			final = ev.MessageDelta
+		}
+	}
+	if final == nil {
+		t.Fatal("stream ended without a terminal MessageDelta")
+	}
+	if final.Usage.InputTokens != 10 || final.Usage.OutputTokens != 5 || final.Usage.CacheReadInputTokens != 7 {
+		t.Errorf("final usage = {input:%d output:%d cache_read:%d}, want {10 5 7} (Start counters kept, terminal output wins)",
+			final.Usage.InputTokens, final.Usage.OutputTokens, final.Usage.CacheReadInputTokens)
+	}
+}
+
 // thinkingOnlyProvider streams a thinking block then its text answer, with no
 // tool call for the loop to answer.
 type thinkingOnlyProvider struct{}
