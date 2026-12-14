@@ -751,7 +751,9 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 				switch p := ev.Part.(type) {
 				case ir.TextPart:
 					b.text.WriteString(p.Text)
-					forward = true
+					// A text block opens on the client with its first content:
+					// an empty one is discarded, as the complete decoders do.
+					forward = p.Text != ""
 				case ir.ThinkingPart:
 					b.text.WriteString(p.Thinking)
 					b.sig.WriteString(p.Signature)
@@ -797,7 +799,17 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 				}
 				idx, forwarded := wire[ev.Index]
 				if !forwarded {
-					continue
+					// A deferred text block takes its wire index with the first
+					// non-empty delta — the empty BlockStart never goes out.
+					if _, isText := b.part.(ir.TextPart); !isText || ev.Delta.Kind != ir.DeltaText || ev.Delta.Text == "" {
+						continue
+					}
+					idx = rounds.next
+					rounds.next++
+					wire[ev.Index] = idx
+					if !rounds.forward(ir.StreamEvent{Type: ir.BlockStart, Index: idx, Part: ir.TextPart{}}) {
+						return ir.Response{}, ctx.Err()
+					}
 				}
 				switch ev.Delta.Kind {
 				case ir.DeltaText:
@@ -827,7 +839,9 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 				delete(open, ev.Index)
 				switch p := b.part.(type) {
 				case ir.TextPart:
-					content = append(content, ir.TextPart{Text: b.text.String()})
+					if b.text.Len() > 0 {
+						content = append(content, ir.TextPart{Text: b.text.String()})
+					}
 				case ir.ThinkingPart:
 					content = append(content, ir.ThinkingPart{Thinking: b.text.String(), Signature: b.sig.String()})
 				case ir.ToolCallPart:

@@ -765,6 +765,76 @@ func TestExecuteStream_EmulatedTextStreamsWithinRound(t *testing.T) {
 	}
 }
 
+// emptyTextProvider streams a text block that never carries content before
+// the real answer — a shape the complete decoders discard.
+type emptyTextProvider struct{}
+
+func (p *emptyTextProvider) ID() string { return "empty-text" }
+func (p *emptyTextProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{Tools: true}
+}
+func (p *emptyTextProvider) RefreshCredentials(_ context.Context) error { return nil }
+func (p *emptyTextProvider) Complete(_ context.Context, _ ir.Request) (ir.Response, error) {
+	return ir.Response{}, errors.New("the streamed request must not buffer a round")
+}
+func (p *emptyTextProvider) Stream(_ context.Context, _ ir.Request) (<-chan ir.StreamEvent, func(), error) {
+	return streamEvents(
+		ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "m1"}},
+		ir.StreamEvent{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		ir.StreamEvent{Type: ir.BlockStop, Index: 0},
+		ir.StreamEvent{Type: ir.BlockStart, Index: 1, Part: ir.TextPart{}},
+		ir.StreamEvent{Type: ir.Delta, Index: 1, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "done"}},
+		ir.StreamEvent{Type: ir.BlockStop, Index: 1},
+		ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+		ir.StreamEvent{Type: ir.Done},
+	), func() {}, nil
+}
+
+// TestExecuteStream_EmulatedEmptyTextBlockIsNotSent: an empty text block is
+// discarded from the stream as the complete decoders discard it — no
+// BlockStart, Delta or BlockStop — and the next block takes its wire index
+// without losing its text.
+func TestExecuteStream_EmulatedEmptyTextBlockIsNotSent(t *testing.T) {
+	e := roundTripExecutor(&emptyTextProvider{}, &fakeEmulator{})
+
+	ch, cancel, _, err := e.ExecuteStream(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "empty-text"}}, emulatedSearchRequest())
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	var starts, deltas, stops []ir.StreamEvent
+	for _, ev := range events {
+		switch ev.Type {
+		case ir.BlockStart:
+			starts = append(starts, ev)
+		case ir.Delta:
+			deltas = append(deltas, ev)
+		case ir.BlockStop:
+			stops = append(stops, ev)
+		}
+	}
+	if len(starts) != 1 {
+		t.Fatalf("BlockStart count = %d, want 1 (the empty text block is not sent): %v",
+			len(starts), streamEventTypes(events))
+	}
+	if _, ok := starts[0].Part.(ir.TextPart); !ok {
+		t.Fatalf("BlockStart part = %#v, want the answer text", starts[0].Part)
+	}
+	if len(deltas) != 1 || deltas[0].Delta.Kind != ir.DeltaText || deltas[0].Delta.Text != "done" {
+		t.Fatalf("deltas = %+v, want exactly the answer text %q", deltas, "done")
+	}
+	if len(stops) != 1 {
+		t.Fatalf("BlockStop count = %d, want 1: %v", len(stops), streamEventTypes(events))
+	}
+	if starts[0].Index != deltas[0].Index || starts[0].Index != stops[0].Index {
+		t.Fatalf("block indexes: start=%d delta=%d stop=%d, want one block",
+			starts[0].Index, deltas[0].Index, stops[0].Index)
+	}
+}
+
 // errorAfterTextProvider streams some text and then a terminal error.
 type errorAfterTextProvider struct{}
 
