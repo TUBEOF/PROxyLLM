@@ -40,6 +40,9 @@ def excluded(rel: Path) -> bool:
     parts = rel.parts
     if any(part in (".git", "node_modules") for part in parts):
         return True
+    # Agent worktrees are transient copies of the tree, never project files.
+    if any(parts[i:i + 2] == (".claude", "worktrees") for i in range(len(parts) - 1)):
+        return True
     return len(parts) >= 2 and parts[0] == "webui" and parts[1] == "dist"
 
 

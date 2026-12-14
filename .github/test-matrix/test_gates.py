@@ -185,6 +185,19 @@ class WordingGateTests(unittest.TestCase):
         self.assertIn("crush.md", output)
         self.assertNotIn("codex.md", output)
 
+    def test_agent_worktrees_are_skipped(self) -> None:
+        # Agent worktrees are transient copies: their stale file states must
+        # neither fail the gate nor appear as findings.
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp, ".claude", "worktrees", "agent-x")
+            tree.mkdir(parents=True)
+            (tree / "NOTES.md").write_text("Generated with Claude Code\n", encoding="utf-8")
+            Path(tmp, "clean.md").write_text("No attribution here.\n", encoding="utf-8")
+            proc = self.gate(Path(tmp))
+        output = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, output)
+        self.assertNotIn("NOTES.md", output)
+
 
 if __name__ == "__main__":
     unittest.main()
