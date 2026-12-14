@@ -30,7 +30,8 @@ import (
 //     stream}.
 //   - auth is `Authorization: Bearer $OLLAMA_API_KEY`.
 //   - streaming is data-only SSE with the [DONE] sentinel.
-//   - non-2xx bodies decode in the OpenAI error shape.
+//   - non-2xx bodies decode in the Ollama error shape `{"error":"<text>"}`
+//     (the official OpenAPI ErrorResponse).
 //   - same error mapping and cancellation contracts as every
 //     HTTP provider.
 
@@ -203,14 +204,14 @@ func TestComplete_ReasoningResponse(t *testing.T) {
 }
 
 // TestComplete_UpstreamError: a non-2xx maps to *provider.UpstreamError
-// with HTTP status + body error fields + Retry-After. The
-// OpenAI-compat surface answers `{"error":{"message":...}}` — Code/Type
-// stay empty, Message carries the text.
+// with HTTP status + body error text + Retry-After. The cloud API answers
+// non-2xx as `{"error":"<text>"}` — the official OpenAPI ErrorResponse
+// (ollama/ollama docs/openapi.yaml at the pinned b207a5a, read 2026-12-14).
 func TestComplete_UpstreamError(t *testing.T) {
 	pr := newProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "3")
 		w.WriteHeader(http.StatusTooManyRequests)
-		mustWriteString(t, w, `{"error":{"message":"rate limited","type":"rate_limit_error"}}`)
+		mustWriteString(t, w, `{"error":"rate limited"}`)
 	})
 
 	_, err := pr.Complete(context.Background(), chatRequest())
@@ -222,10 +223,42 @@ func TestComplete_UpstreamError(t *testing.T) {
 		t.Errorf("HTTPStatus = %d, want %d", up.HTTPStatus, http.StatusTooManyRequests)
 	}
 	if up.Message != "rate limited" {
-		t.Errorf("Message = %q, want the OpenAI-compat error text", up.Message)
+		t.Errorf("Message = %q, want the error text", up.Message)
 	}
 	if up.RetryAfter != 3*time.Second {
 		t.Errorf("RetryAfter = %v, want 3s", up.RetryAfter)
+	}
+}
+
+// TestQuotaExhausted_Wording pins the upstream wordings that separate an
+// exhausted usage window from a full request queue at the same 429 status.
+// The session/weekly windows are the account usage snapshot's own keys.
+func TestQuotaExhausted_Wording(t *testing.T) {
+	pr := newProvider(t, func(w http.ResponseWriter, r *http.Request) {})
+	cases := []struct {
+		name   string
+		status int
+		msg    string
+		window string
+		want   bool
+	}{
+		{"session usage limit", 429, "you have reached your session usage limit, upgrade for higher limits", "session", true},
+		{"weekly usage limit", 429, "you have reached your weekly usage limit", "weekly", true},
+		{"upgrade wording alone names no window", 429, "upgrade for higher limits", "", true},
+		{"queue saturation", 429, "too many concurrent requests", "", false},
+		{"another status", 500, "you have reached your session usage limit", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			window, got := pr.QuotaExhausted(&provider.UpstreamError{HTTPStatus: tc.status, Message: tc.msg})
+			if got != tc.want || window != tc.window {
+				t.Errorf("QuotaExhausted(%d, %q) = (%q, %v), want (%q, %v)",
+					tc.status, tc.msg, window, got, tc.window, tc.want)
+			}
+		})
+	}
+	if window, ok := pr.QuotaExhausted(nil); ok || window != "" {
+		t.Errorf("QuotaExhausted(nil) = (%q, %v), want (\"\", false)", window, ok)
 	}
 }
 
