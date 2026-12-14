@@ -428,6 +428,72 @@ func TestExecuteStream_EmulatedLaterRoundErrorKeepsEarlierRounds(t *testing.T) {
 	}
 }
 
+// TestExecuteStream_EmulatedLaterRoundDispatchFailureFailsOver: round one was
+// delivered; the re-dispatch fails before any event with a plain transport
+// error (no same-provider retry), so the chain fails over and the second entry
+// answers the round. The delivered round stays on the client and the failover
+// is traced.
+func TestExecuteStream_EmulatedLaterRoundDispatchFailureFailsOver(t *testing.T) {
+	p2 := &scriptedProvider{
+		id: "p2",
+		streamScript: [][]ir.StreamEvent{{
+			{Type: ir.Start, Response: &ir.Response{ID: "m2"}},
+			{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+			{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "failover answer"}},
+			{Type: ir.BlockStop, Index: 0},
+			{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+			{Type: ir.Done},
+		}},
+	}
+	first := &laterFailsProvider{}
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry: regOf(first, p2),
+		Health:   routing.NewHealthTracker(),
+		Emulator: &fakeEmulator{searchAnswers: []string{`[
+			{"URL":"https://go.dev/dl/","Title":"Go Downloads","EncryptedContent":"","PageAge":""}
+		]`}},
+		RetrySleeper: func(time.Duration) {},
+	})
+
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(),
+		chain("fail-later", "p2"), emulatedSearchRequest())
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+
+	events := drainStream(t, ch)
+	if first.calls != 2 {
+		t.Fatalf("first entry calls = %d, want 2 (round one, then the failed re-dispatch)", first.calls)
+	}
+	if p2.calls != 1 {
+		t.Fatalf("second entry calls = %d, want 1 (it answers the re-dispatched round)", p2.calls)
+	}
+	if !hasEvent(trace, routing.EventFailover) {
+		t.Error("trace must record the failover to the second chain entry")
+	}
+	var sawUse, sawResult, sawText bool
+	for _, ev := range events {
+		switch ev.Type {
+		case ir.BlockStart:
+			if u, ok := ev.Part.(ir.ServerToolUsePart); ok && u.Name == "web_search" {
+				sawUse = true
+			}
+			if r, ok := ev.Part.(ir.ServerToolResultPart); ok && r.ToolName == "web_search" && !r.IsError {
+				sawResult = true
+			}
+		case ir.Delta:
+			if ev.Delta.Kind == ir.DeltaText && ev.Delta.Text == "failover answer" {
+				sawText = true
+			}
+		}
+	}
+	if !sawUse || !sawResult || !sawText {
+		t.Fatalf("stream lost round one or the failover answer: use=%v result=%v text=%v\n%v",
+			sawUse, sawResult, sawText, streamEventTypes(events))
+	}
+}
+
 // TestExecuteStream_EmulatedFirstRound429RetriesSameProvider: the first
 // round's dispatch answered 429 before any event, so the same chain entry is
 // retried within the budget instead of failing over.
@@ -723,18 +789,26 @@ func (p *errorAfterTextProvider) Stream(_ context.Context, _ ir.Request) (<-chan
 // after the round's first text keeps the text with the client and terminates
 // with the error event, never a provider swap.
 func TestExecuteStream_EmulatedRoundErrorAfterTextKeepsStreamedText(t *testing.T) {
-	e := roundTripExecutor(&errorAfterTextProvider{}, &fakeEmulator{})
+	p2 := &scriptedProvider{id: "p2"}
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry: regOf(&errorAfterTextProvider{}, p2),
+		Health:   routing.NewHealthTracker(),
+		Emulator: &fakeEmulator{},
+	})
 
 	ch, cancel, _, err := e.ExecuteStream(context.Background(),
-		[]routing.ChainEntry{{ProviderID: "cut"}}, emulatedSearchRequest())
+		chain("cut", "p2"), emulatedSearchRequest())
 	if err != nil {
 		t.Fatalf("ExecuteStream: %v", err)
 	}
 	defer cancel()
 
+	events := drainStream(t, ch)
+	if p2.calls != 0 {
+		t.Errorf("p2.calls = %d, want 0 — a mid-stream failure must not fail over", p2.calls)
+	}
 	var sawText bool
 	errorAt := -1
-	events := drainStream(t, ch)
 	for i, ev := range events {
 		if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaText && ev.Delta.Text == "partial" {
 			sawText = true
