@@ -3,8 +3,8 @@
 # with Claude Code", "AI-generated", ...), and the matrix harness must not
 # name programs outside the supported client list. The unsupported names are
 # derived, never listed: a register key in cli_plain.py that is missing from
-# cli_matrix.json's clients is a finding, as is a page under docs/programs or
-# docs/providers whose name is not a supported client.
+# cli_matrix.json's clients is a finding, as is a program profile under
+# docs/programs whose name is not a supported client.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,7 +31,8 @@ MARKERS = [
     re.compile(r"\bAI-generated\b", re.IGNORECASE),
 ]
 REGISTERS = {"STREAMING", "FALLBACK_STREAMING", "READY_MARKERS"}
-DOC_DIRS = ("docs/programs", "docs/providers")
+# Program profiles only; docs/providers documents provider types, not clients.
+DOC_DIRS = ("docs/programs",)
 SKIP_NAMES = {"readme", "index"}
 
 
