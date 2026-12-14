@@ -114,3 +114,14 @@ func TestOllamaChat_UnauthorizedShape(t *testing.T) {
 		t.Fatalf("body = %s, want Ollama error shape", body)
 	}
 }
+
+// TestOllama_EmulatedRoundsArriveEarly: the NDJSON wire cannot carry the
+// server tool blocks, so the observable early delivery is the framing line —
+// the stream opens while the model is still working on the final answer.
+func TestOllama_EmulatedRoundsArriveEarly(t *testing.T) {
+	e, _ := newHoldEnv(t)
+	body := e.readUntil(t, "/api/chat", holdOllamaRequest, `"role":"assistant"`)
+	if strings.Contains(body, `"content":"done"`) {
+		t.Fatalf("the final answer arrived although the model still holds it: %q", body)
+	}
+}

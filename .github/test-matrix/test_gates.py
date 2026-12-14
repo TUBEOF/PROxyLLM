@@ -89,6 +89,23 @@ class CheckCLIManifestTests(unittest.TestCase):
         self.assertTrue(check_cli_manifest.validate(self.manifest(), {"answer"}, ""))
 
 
+class Fault529GateTests(unittest.TestCase):
+    def test_foreign_error_text_on_a_200_row_is_rejected(self) -> None:
+        # The 200 shape is a stream that opened before the model call; its
+        # error text must name the injected fault, never another failure such
+        # as the 404 a retry sees after the one-shot fault was consumed.
+        rows = [(1, 200, "model: (unknown)")]
+        self.assertFalse(cli_plain.fault_529_logged(rows))
+
+    def test_injected_529_error_text_on_a_200_row_is_accepted(self) -> None:
+        rows = [(1, 200, "injected chaos error")]
+        self.assertTrue(cli_plain.fault_529_logged(rows))
+
+    def test_bare_529_row_is_accepted(self) -> None:
+        rows = [(1, 529, "")]
+        self.assertTrue(cli_plain.fault_529_logged(rows))
+
+
 class PrepareTests(unittest.TestCase):
     def test_prepare_mkdirs_only_path_keys(self) -> None:
         old = os.getcwd()

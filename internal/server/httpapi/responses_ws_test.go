@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/tubeof/proxyllm/internal/testutil/mockprovider"
 )
 
 func TestResponsesWebSocket_TwoTurns(t *testing.T) {
@@ -67,6 +68,70 @@ func TestResponsesWebSocket_TwoTurns(t *testing.T) {
 	}
 	if !strings.Contains(body, "Again") {
 		t.Errorf("second upstream body does not carry the new input: %s", body)
+	}
+}
+
+// TestResponsesWS_ErrorAfterPartialEndsTurn: a turn that fails after partial
+// output must end on the wire. The socket stays open for the next turn, so a
+// bare error event is not a turn end Codex can act on — the terminal
+// response.failed event is.
+func TestResponsesWS_ErrorAfterPartialEndsTurn(t *testing.T) {
+	e := newEnv(t)
+	firstDelta := `data: {"id":"x","object":"chat.completion.chunk","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"}}]}` + "\n\n"
+	e.mock.Enqueue(mockprovider.NewScript().SSEFrames(firstDelta).Abort())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/responses"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + e.key}},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+	frame := `{"type":"response.create","model":"gpt-5","input":"Hello","stream":true}`
+	if err := conn.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	var sawText, sawError, sawFailed bool
+	var failedResp map[string]any
+	for !sawFailed {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("the turn did not end after the error (saw error=%v): %v", sawError, err)
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var ev map[string]any
+		if err := json.Unmarshal(data, &ev); err != nil {
+			t.Fatalf("frame not JSON: %v (%s)", err, data)
+		}
+		switch ev["type"] {
+		case "response.output_text.delta":
+			sawText = true
+		case "error":
+			sawError = true
+		case "response.failed":
+			sawFailed = true
+			failedResp, _ = ev["response"].(map[string]any)
+		}
+	}
+	if !sawText {
+		t.Error("the partial text never reached the client")
+	}
+	if !sawError {
+		t.Error("the client never received the error event")
+	}
+	if failedResp == nil || failedResp["status"] != "failed" {
+		t.Fatalf("response.failed carries no failed response snapshot: %+v", failedResp)
+	}
+	if e, ok := failedResp["error"].(map[string]any); !ok || e["message"] == "" {
+		t.Errorf("response.failed carries no error message: %+v", failedResp)
 	}
 }
 
@@ -198,4 +263,38 @@ func lastEvent(events []map[string]any) map[string]any {
 		return nil
 	}
 	return events[len(events)-1]
+}
+
+// TestResponsesWS_EmulatedRoundsArriveEarly: over the WebSocket transport the
+// first round's web_search_call frame reaches the client while the model is
+// still working on the final answer.
+func TestResponsesWS_EmulatedRoundsArriveEarly(t *testing.T) {
+	e, _ := newHoldEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/responses"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + e.key}},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+	frame := `{"type":"response.create","model":"hold-model","input":"search the web","stream":true,` +
+		`"tools":[{"type":"function","name":"WebSearch","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}]}`
+	if err := conn.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	frames := readWSUntil(t, ctx, conn, `"type":"web_search_call"`)
+	if !strings.Contains(strings.Join(frames, "\n"), "response.created") {
+		t.Fatalf("the stream did not open with a response.created: %v", frames)
+	}
+	for _, f := range frames {
+		if strings.Contains(f, `"delta":"done"`) {
+			t.Fatalf("the final answer arrived although the model still holds it: %s", f)
+		}
+	}
 }
