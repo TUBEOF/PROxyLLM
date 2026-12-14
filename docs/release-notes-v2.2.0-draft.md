@@ -6,16 +6,23 @@
 
 - **Emulated web tools stream.** A streaming request whose tools the proxy
   serves (`web_search`, `web_fetch`, the claimed `WebSearch`/`WebFetch`, or
-  the injected `analyze_image`) now opens its stream immediately and delivers
-  during the emulation loop: a round's text and thinking arrive as the model
-  produces them, and its `server_tool_use` + result blocks follow when the
-  round is final. Before, the client received every event at once, after the
-  whole loop had finished. There is no setting: the previous buffered
-  behaviour is gone.
-- **Failed WebSocket turns end.** A Responses turn that fails after partial
-  output now terminates with `response.failed`; previously the socket stayed
-  open with no terminal event and Codex waited for its own timeout.
+  the injected `analyze_image`) opens its stream as soon as the request is
+  accepted and delivers during the emulation loop: each round is dispatched as
+  an upstream stream, so its text and thinking arrive as the model produces
+  them, and its `server_tool_use` + result blocks follow before the next
+  dispatch.
+- **Failed turns end.** A Responses turn that fails after partial output
+  terminates with `response.failed` on the WebSocket transport — the socket
+  stays open for the next `response.create` — and with the flat `error` event
+  followed by EOF on SSE.
 
-The event order and shapes are unchanged (`docs/routing-and-fallbacks.md`);
-the failover rule from ADR-005 still applies — no provider switch after a
-block has been sent, and the stream ends with a protocol-conform error event.
+The failover rule is round by round (ADR-005): once a round's first block has
+been sent, that round is never re-dispatched and the request does not switch
+providers within it; a failure after that point ends the stream with a
+protocol-conform error event, and the blocks already sent stay with the client.
+A dispatch that fails before its round's first event may repeat the same
+provider or fail over to the next chain entry, and a later round may do so
+again. One exception follows from holding tool calls back: text that arrives
+after a tool call in the same round is delivered before that round's tool
+blocks, whereas the non-streaming response keeps the tool call's position
+(`docs/routing-and-fallbacks.md`).
