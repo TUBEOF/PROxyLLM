@@ -28,9 +28,12 @@ resolution, per-model compatibility policies.
 
 **Failover semantics**: retry and failover are per dispatch and happen only
 before that dispatch's first streamed block. A rate limit retries the same
-provider within the retry budget, honoring `Retry-After` (an announced wait
-beyond the backoff ceiling cools the account and the walk moves on); other
-retryable failures fail over to the next chain entry. Once a dispatch has sent
+provider within the retry budget, honoring `Retry-After`; an announced wait
+beyond the backoff ceiling cools the account and the walk moves on. When such
+cooling is the only reason the chain ran out, the request waits out the
+shortest announced window once — at most 30 seconds — and queries that account
+again, which stays cooled for the window it named. Other retryable failures
+fail over to the next chain entry. Once a dispatch has sent
 its first block, that round is never re-dispatched and the request does not
 switch providers within it — an upstream failure terminates the stream with a
 protocol-conform error event, and the blocks already sent stay with the client.
