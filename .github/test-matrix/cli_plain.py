@@ -1139,6 +1139,20 @@ def scenario_fault_429(cli: str, manifest: Path, home: Path, base_url: str, key:
         raise AssertionError("fault_429: the upstream saw no turn request")
 
 
+# MockServer 9.2.0's fixed message for an injected errorStatus chaos body
+# (the OpenAI shape carries it in error.message); a 200 row from a stream
+# that opened before the model call persists it verbatim in error_redacted.
+FAULT_529_ERROR = "injected chaos error"
+
+
+def fault_529_logged(rows: list[tuple]) -> bool:
+    """A failed 529 turn: the bare status for a request without emulated defs,
+    or the 200 row whose terminal stream error names the injected chaos error.
+    A 200 row with any other error text is another fault, not this one."""
+    return any(status == 529 or (status == 200 and FAULT_529_ERROR in (error or ""))
+               for _, status, error in rows)
+
+
 def scenario_fault_529(cli: str, manifest: Path, home: Path, base_url: str, key: str,
                        mockserver: str, port: int, since: int) -> None:
     """A one-shot 529 is a server error: fail over, never retry the same
@@ -1171,9 +1185,10 @@ def scenario_fault_529(cli: str, manifest: Path, home: Path, base_url: str, key:
         raise AssertionError("fault_529: the CLI rendered a fabricated answer")
     # A request with emulated defs opens its stream before the model call, so
     # the 529 arrives as a terminal error event inside a 200 row; the bare
-    # status remains for requests without emulated defs. An answered turn
-    # carries no error text, so it can never satisfy this.
-    if not any(r[1] == 529 or (r[1] == 200 and r[2]) for r in rows):
+    # status remains for requests without emulated defs. The 200 shape only
+    # counts when its error text names the injected fault: an answered turn
+    # carries none, and a retry's 404 names the routing failure instead.
+    if not fault_529_logged(rows):
         raise AssertionError(f"fault_529: no failed request-log row: {rows}")
     real = turn_requests(ms_requests(mockserver), prompt, cli)
     if not real:
