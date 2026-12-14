@@ -678,10 +678,15 @@ func respWithContent(resp ir.Response, content []ir.Part) ir.Response {
 
 // appendRoundTrip extends the request with the model's assistant turn
 // and the synthesized tool-result answers (client-tool exchange shape:
-// assistant tool calls → user tool_result message).
+// assistant tool calls → user tool_result message). The messages are
+// rebuilt in a fresh slice because req.Messages may share its backing
+// array with the caller's request, which must never be written to.
 func appendRoundTrip(req ir.Request, resp ir.Response, results []ir.ToolResultPart) ir.Request {
-	req.Messages = append(req.Messages, ir.Message{Role: ir.RoleAssistant, Parts: resp.Content})
-	req.Messages = append(req.Messages, ir.Message{Role: ir.RoleUser, Parts: partsOf(results)})
+	msgs := make([]ir.Message, 0, len(req.Messages)+2)
+	msgs = append(msgs, req.Messages...)
+	msgs = append(msgs, ir.Message{Role: ir.RoleAssistant, Parts: resp.Content})
+	msgs = append(msgs, ir.Message{Role: ir.RoleUser, Parts: partsOf(results)})
+	req.Messages = msgs
 	return req
 }
 

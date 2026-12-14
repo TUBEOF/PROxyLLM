@@ -583,6 +583,11 @@ func (e *Executor) executeEmulatedAsStream(ctx context.Context, chain []ChainEnt
 	// are answered before the loop re-dispatches.
 	ch := make(chan ir.StreamEvent) // unbuffered: backpressure to the caller
 	cancel := func() {}
+	// The loop appends to req.Messages and may read req.Tools after re-dispatch
+	// while the caller still owns its request: the goroutine works on its own
+	// slice headers so it can never write into the caller's backing arrays.
+	req.Messages = append([]ir.Message(nil), req.Messages...)
+	req.Tools = append([]ir.Tool(nil), req.Tools...)
 	go func() {
 		defer close(ch)
 		// Every send selects on ctx: relayStream stops reading when the
