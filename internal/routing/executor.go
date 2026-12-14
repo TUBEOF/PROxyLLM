@@ -141,6 +141,13 @@ type ExecutorConfig struct {
 	// only, which is what a caller without a model table gets.
 	ModelVisionLookup func(ctx context.Context, providerID, model string) (canSeeImages, known bool)
 
+	// QuotaWindow returns the reset time of one usage window from the
+	// account's usage snapshot; the window key is the snapshot's own
+	// ("session", "weekly"). A quota rejection with a provider-named window
+	// cools the account until it, instead of the hourly re-probe. Nil keeps
+	// the Retry-After/hourly behavior.
+	QuotaWindow func(providerID, window string) (time.Time, bool)
+
 	// now stamps attempt latencies; injectable for tests.
 	now func() time.Time
 }
@@ -381,12 +388,12 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 				return resp, nil
 			}
 			lastErr = err
-			c := ClassifyError(err, PreStream)
+			c := ClassifyErrorFor(p, err, PreStream)
 			ex.record(c, err)
 			status, code, _ := AsUpstreamError(err)
 			trace.Failed(entry.ProviderID, c, status, code, latency)
 			e.reportFailureFor(entry.ProviderID, c, status)
-			e.reportQuota(entry.ProviderID, err, c)
+			e.reportQuota(p, entry.ProviderID, err, c)
 			if c.Class != ClassCapabilityGap {
 				gapOnly = false
 			}
@@ -1036,12 +1043,12 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 				return ch, cancel, nil
 			}
 			lastErr = err
-			c := ClassifyError(err, PreStream)
+			c := ClassifyErrorFor(p, err, PreStream)
 			ex.record(c, err)
 			status, code, _ := AsUpstreamError(err)
 			trace.Failed(entry.ProviderID, c, status, code, latency)
 			e.reportFailureFor(entry.ProviderID, c, status)
-			e.reportQuota(entry.ProviderID, err, c)
+			e.reportQuota(p, entry.ProviderID, err, c)
 			if c.Class != ClassCapabilityGap {
 				gapOnly = false
 			}
@@ -1181,9 +1188,10 @@ func (e *Executor) reportFailureFor(pid string, c Classification, status int) {
 
 // reportQuota marks a class-insufficient_quota rejection as a dedicated
 // account cooldown: the next request must not re-pay the
-// exhaustion; the account re-probes at the announced reset window (the
-// upstream Retry-After when carried) or hourly.
-func (e *Executor) reportQuota(pid string, err error, c Classification) {
+// exhaustion. The cooldown ends at the latest known deadline — the
+// upstream-announced reset window, or the account usage window the provider's
+// own wording names — and re-probes hourly when none is known.
+func (e *Executor) reportQuota(p provider.Provider, pid string, err error, c Classification) {
 	if e.cfg.Health == nil || c.Class != ClassInsufficientQuota {
 		return
 	}
@@ -1192,7 +1200,26 @@ func (e *Executor) reportQuota(pid string, err error, c Classification) {
 	if errors.As(err, &ue) && ue.RetryAfter > 0 {
 		until = e.cfg.now().Add(ue.RetryAfter)
 	}
+	if window, ok := quotaWindow(p, err); ok && e.cfg.QuotaWindow != nil {
+		if reset, known := e.cfg.QuotaWindow(pid, window); known && reset.After(until) {
+			until = reset
+		}
+	}
 	e.cfg.Health.ReportQuotaExhausted(pid, until)
+}
+
+// quotaWindow returns the usage window a provider's own report names as
+// exhausted, when the provider implements the optional surface.
+func quotaWindow(p provider.Provider, err error) (string, bool) {
+	q, ok := p.(provider.QuotaExhaustedReporter)
+	if !ok {
+		return "", false
+	}
+	var ue *provider.UpstreamError
+	if !errors.As(err, &ue) {
+		return "", false
+	}
+	return q.QuotaExhausted(ue)
 }
 
 // withModel stamps the chain entry's target model onto the request (the
