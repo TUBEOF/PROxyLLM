@@ -96,6 +96,17 @@ menusay() {
   fi
 }
 
+# menuraw writes one menu fragment — text or a control sequence — to the
+# same place menusay draws, byte for byte. Cursor movement must never go
+# through a pipeline or command substitution: those consume or re-quote the
+# escape bytes before they reach the terminal.
+menuraw() {
+  local out="${KEY_FD:-$TTY_FD}"
+  if ! { printf '%s' "$1" >&"$out"; } 2>/dev/null; then
+    printf '%s' "$1" >&2
+  fi
+}
+
 # menu_choose [-m] QUESTION ITEM… — draws an interactive list on the key fd.
 #   single: arrows move, Enter picks (printed on stdout), Escape exits 9 and
 #           the caller answers from the environment (non-interactive path).
@@ -112,7 +123,8 @@ menu_choose() {
   local n=${#items[@]}
   local sel=${MENU_START:-0}
   [ "$sel" -ge "$n" ] && sel=0
-  local i key marks="" redraw=$(( n + 1 ))
+  local i key marks="" drawn=0 erase
+  local hide=$'\033[?25l' show=$'\033[?25h'
   if [ "$multi" = 1 ] && [ -n "${MENU_PRE:-}" ]; then
     # MENU_PRE (csv of item values) preselects the multi marks; unknown
     # values are ignored. A single menu never preselects.
@@ -135,19 +147,26 @@ menu_choose() {
     while (( ${#marks} < n )); do marks+="0"; done
   fi
   while (( ${#marks} < n )); do marks+="0"; done
+  menuraw "$hide"
   while :; do
-    printf '\033[%dA\033[J' "$redraw" 2>/dev/null | menusay ""
-    redraw=$n
-    menusay "$question"
+    # Move back over the lines the previous frame drew (question plus one
+    # per item) and erase them before drawing again; the first frame has
+    # nothing above it.
+    if [ "$drawn" -gt 0 ]; then
+      printf -v erase '\033[%dA\033[J' "$drawn"
+      menuraw "$erase"
+    fi
+    menuraw "$question"$'\n'
+    drawn=$(( n + 1 ))
     for i in "${!items[@]}"; do
       local m=""
       if [ "$multi" = 1 ]; then
         if [ "${marks:i:1}" = "1" ]; then m='[x] '; else m='[ ] '; fi
       fi
       if [ "$i" = "$sel" ]; then
-        menusay "\033[7m> $m${items[i]}\033[0m"
+        menuraw $'\033[7m'"  > $m${items[i]}"$'\033[0m\n'
       else
-        menusay "  $m${items[i]}"
+        menuraw "  $m${items[i]}"$'\n'
       fi
     done
     key="$(read_key)"
@@ -160,6 +179,7 @@ menu_choose() {
         fi ;;
       enter)
         if [ "$multi" = 0 ]; then
+          menuraw "$show"
           printf '%s\n' "${items[$sel]}"
           return 0
         fi
@@ -170,10 +190,13 @@ menu_choose() {
             sep=", "
           fi
         done
+        menuraw "$show"
         [ -z "$out" ] && return 9
         printf '%s\n' "$out"
         return 0 ;;
-      esc) return 9 ;;
+      esc)
+        menuraw "$show"
+        return 9 ;;
     esac
   done
 }
@@ -487,7 +510,7 @@ codex_merge() {
     printf 'name = "PROxyLLM"\n'
     printf 'base_url = "%s/v1"\n' "$base"
     printf 'wire_api = "responses"\n'
-    printf 'env_key = "PROXYLLM_API_KEY"\n'
+    printf 'requires_openai_auth = true\n'
     printf 'model_catalog_url = "%s/v1/model_catalog"\n' "$base"
   } >"$file.new"
   mv "$file.new" "$file"
@@ -508,7 +531,58 @@ codex_unmerge() {
   ' "$1" >"$1.new" && mv "$1.new" "$1"
 }
 
+# codex_auth is the credential store Codex reads when the proxy provider asks
+# for OpenAI authentication.
+codex_auth() { printf '%s/.codex/auth.json' "$HOME"; }
+
+# codex_auth_merge sets the two fields Codex reads from auth.json and leaves
+# every other key in the user's file untouched.
+codex_auth_merge() {
+  CODEX_KEY="$PROXY_KEY" python3 - "$1" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+try:
+    text = open(path, encoding="utf-8").read()
+except FileNotFoundError:
+    text = ""
+if not text.strip():
+    data = {}
+else:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        sys.exit("error: existing auth.json is not valid JSON")
+data["OPENAI_API_KEY"] = os.environ["CODEX_KEY"]
+data["auth_mode"] = "apikey"
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+PY
+}
+
+codex_auth_unmerge() {
+  python3 - "$1" <<'PY'
+import json, sys
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+except (FileNotFoundError, ValueError):
+    sys.exit(0)
+data.pop("OPENAI_API_KEY", None)
+data.pop("auth_mode", None)
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+PY
+}
+
 install_codex() {
+  if [ "$have_python" != 1 ]; then
+    CODEX_MODEL=""
+    warn "Codex configuration needs python3 for the auth.json merge; skipping"
+    return
+  fi
   local suggest; suggest=$(printf '%s\n' "$MODELS" | head -n 1)
   if [ "$ASSUME_YES" = 1 ] || [ -n "$CLIS_ENV" ]; then
     CODEX_MODEL="$suggest"
@@ -525,7 +599,30 @@ install_codex() {
   fi
   EFFORT_PICKED="$CODEX_EFFORT"
   propose "$(codex_config)" codex_merge
+  propose "$(codex_auth)" codex_auth_merge
   log "Codex: model $CODEX_MODEL, effort $CODEX_EFFORT"
+}
+
+uninstall_codex() {
+  local f
+  f=$(codex_config)
+  if [ -f "$f" ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      log "--- would remove the PROxyLLM blocks from $f"
+    else
+      cp -p "$f" "$f.bak.$(date +%s)"
+      codex_unmerge "$f"
+      log "cleaned $f"
+    fi
+  fi
+  f=$(codex_auth)
+  [ -f "$f" ] || return 0
+  [ "$have_python" = 1 ] || { warn "python3 required to edit $f"; return 0; }
+  if [ "$DRY_RUN" = 1 ]; then log "--- would remove the PROxyLLM key from $f"; return; fi
+  cp -p "$f" "$f.bak.$(date +%s)"
+  codex_auth_unmerge "$f"
+  chmod 600 "$f" 2>/dev/null || true
+  log "cleaned $f"
 }
 
 # --- OpenCode -----------------------------------------------------------
@@ -626,34 +723,8 @@ rc_file() {
   esac
 }
 
-# offer_rc_export asks once and appends the export block to the shell rc —
-# the environment is what Codex reads its credential from. A rc that already
-# sets the variable is left alone.
-offer_rc_export() {
-  local answer f
-  f=$(rc_file)
-  if [ "$DRY_RUN" = 1 ]; then
-    log "--- would append the PROXYLLM_API_KEY export to $f"
-    return 0
-  fi
-  [ -n "${KEY_FD:-$TTY_FD}" ] || return 0
-  local answer
-  answer=$(menu_choose "Write the export PROXYLLM_API_KEY line to $f?" \
-      "Write it" "Skip it") || return 0
-  case "$answer" in "Skip it"|Ab*|ab*) return 0 ;; esac
-  if grep -q 'PROXYLLM_API_KEY' "$f" 2>/dev/null; then
-    log "$(basename "$f") already sets PROXYLLM_API_KEY — left alone"
-    return 0
-  fi
-  {
-    printf '\n# managed by PROxyLLM: begin\n'
-    printf 'export PROXYLLM_API_KEY=%q\n' "$PROXY_KEY"
-    printf '# managed by PROxyLLM: end\n'
-  } >>"$f"
-  log "export line written to $f"
-}
-
-# uninstall_rc removes the managed export block only.
+# uninstall_rc removes a managed PROXYLLM_API_KEY export block from the shell
+# rc; the key itself lives in each CLI's own configuration.
 uninstall_rc() {
   local f
   f=$(rc_file)
@@ -787,15 +858,7 @@ main() {
   if [ "$UNINSTALL" = 1 ]; then
     state_load >/dev/null 2>&1 || true
     uninstall_claude
-    if [ -f "$(codex_config)" ]; then
-      if [ "$DRY_RUN" = 1 ]; then
-        log "--- would remove the PROxyLLM blocks from $(codex_config)"
-      else
-        cp -p "$(codex_config)" "$(codex_config).bak.$(date +%s)"
-        codex_unmerge "$(codex_config)"
-        log "cleaned $(codex_config)"
-      fi
-    fi
+    uninstall_codex
     uninstall_opencode
     uninstall_rc
     local sf="${STATE_FILE:-$HOME/.config/proxyllm/installer.json}"
@@ -834,7 +897,6 @@ main() {
       opencode) install_opencode; STATE_MODEL_PICKED="$OPENCODE_MAIN" ;;
     esac
   done
-  case " ${SELECTED[*]} " in *" codex "*) offer_rc_export ;; esac
   state_save
 
   verify
@@ -865,7 +927,7 @@ closing_page() {
   for ok in "${SELECTED[@]}"; do
     case "$ok" in
       claude) log "  Claude Code: claude" ;;
-      codex) log "  Codex:       codex (reads PROXYLLM_API_KEY from the environment)" ;;
+      codex) log "  Codex:       codex (reads the key from ~/.codex/auth.json)" ;;
       opencode) log "  OpenCode:    opencode" ;;
     esac
   done
