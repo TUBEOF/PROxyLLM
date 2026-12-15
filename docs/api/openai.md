@@ -89,8 +89,8 @@ top-level `models` array, each entry carrying `slug`, `display_name`,
 `description`, `supported_in_api`, `visibility`, `priority`,
 `context_window` / `max_context_window` (when the row declares one),
 `shell_type`, `support_verbosity`, `truncation_policy`,
-`experimental_supported_tools`, `supported_reasoning_levels` (always an
-array — Codex 0.153 rejects a document whose entries omit it),
+`experimental_supported_tools`, `model_messages`, `supported_reasoning_levels`
+(always an array — Codex 0.153 rejects a document whose entries omit it),
 `input_modalities` and `use_responses_lite`.
 
 Codex's catalog decoder applies no default to `shell_type`,
@@ -100,12 +100,19 @@ entry: `shell_type` is `unified_exec`, `support_verbosity` is `false`,
 `truncation_policy` is `{"mode":"tokens","limit":10000}`, and
 `experimental_supported_tools` is empty.
 
+An entry must also carry `model_messages.instructions_template` (or the
+deprecated top-level `base_instructions`); the catalog decoder rejects the
+whole document when an entry has neither. The proxy has no model
+instructions to state, so the template is empty and the upstream's own
+defaults apply.
+
 ```json
 {"models":[{"slug":"ollamacloud/glm-5.3","display_name":"glm-5.3",
             "supported_in_api":true,"visibility":"list","priority":0,
             "shell_type":"unified_exec","support_verbosity":false,
             "truncation_policy":{"mode":"tokens","limit":10000},
             "experimental_supported_tools":[],
+            "model_messages":{"instructions_template":""},
             "supported_reasoning_levels":[],"input_modalities":["text"]}]}
 ```
 
