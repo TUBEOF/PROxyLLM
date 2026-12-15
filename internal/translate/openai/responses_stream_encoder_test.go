@@ -68,11 +68,12 @@ type sseNamedEvent struct {
 	Data string
 }
 
-// sseDataResponse is a minimal shape to pull .type and .response.status out
-// of a named event's data payload.
+// sseDataResponse is a minimal shape to pull .type, .response.status and the
+// text-event addressing fields out of a named event's data payload.
 type sseDataResponse struct {
-	Type     string `json:"type"`
-	Response *struct {
+	Type           string `json:"type"`
+	SequenceNumber int    `json:"sequence_number"`
+	Response       *struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
 		Model  string `json:"model"`
@@ -85,14 +86,21 @@ type sseDataResponse struct {
 			} `json:"output_tokens_details,omitempty"`
 		} `json:"usage,omitempty"`
 	} `json:"response,omitempty"`
-	OutputIndex int `json:"output_index,omitempty"`
-	Item        *struct {
+	ItemID       string `json:"item_id,omitempty"`
+	OutputIndex  int    `json:"output_index,omitempty"`
+	ContentIndex int    `json:"content_index,omitempty"`
+	Item         *struct {
 		Type   string `json:"type"`
 		ID     string `json:"id"`
 		CallID string `json:"call_id"`
 		Name   string `json:"name"`
 	} `json:"item,omitempty"`
+	Part *struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"part,omitempty"`
 	Delta string `json:"delta,omitempty"`
+	Text  string `json:"text,omitempty"`
 }
 
 // captureSink records the payloads the non-SSE (WebSocket) transport writes.
@@ -199,9 +207,13 @@ func TestResponsesStreamEncode_FullSequenceRoundTrip(t *testing.T) {
 	events := parseSSEEvents(t, encoded)
 	wantNames := []string{
 		"response.created",
+		"response.in_progress",
 		"response.output_item.added",
+		"response.content_part.added",
 		"response.output_text.delta",
 		"response.output_text.delta",
+		"response.output_text.done",
+		"response.content_part.done",
 		"response.output_item.done",
 		"response.completed",
 	}
@@ -220,9 +232,98 @@ func TestResponsesStreamEncode_FullSequenceRoundTrip(t *testing.T) {
 	testutil.AssertEventsEqual(t, "responses-stream-encoder round-trip", want, got)
 }
 
-// TestResponsesStreamEncode_CreatedSnapshotShape: response.created carries a
-// full response snapshot with id, object:"response", status:"in_progress",
-// model, and usage:null (fixture line 2).
+// TestResponsesStreamEncode_TextEventSequence: a text stream emits the
+// official event sequence with consecutive sequence_number values
+// (developers.openai.com/api/reference/resources/responses/streaming-events,
+// accessed 2026-12-15): response.created → response.in_progress →
+// response.output_item.added → response.content_part.added →
+// response.output_text.delta ×N → response.output_text.done →
+// response.content_part.done → response.output_item.done →
+// response.completed. The lifecycle events address the item by
+// item_id/output_index and the part by content_index.
+func TestResponsesStreamEncode_TextEventSequence(t *testing.T) {
+	evs := []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "resp_1", Model: "gpt-5"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "Hi"}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: " there!"}},
+		{Type: ir.BlockStop, Index: 0},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+	}
+	events := parseSSEEvents(t, encodeResponsesAll(t, evs))
+	wantNames := []string{
+		"response.created",
+		"response.in_progress",
+		"response.output_item.added",
+		"response.content_part.added",
+		"response.output_text.delta",
+		"response.output_text.delta",
+		"response.output_text.done",
+		"response.content_part.done",
+		"response.output_item.done",
+		"response.completed",
+	}
+	if len(events) != len(wantNames) {
+		t.Fatalf("encoded event count = %d, want %d; events=%+v", len(events), len(wantNames), events)
+	}
+	byName := make(map[string]sseDataResponse)
+	for i, ev := range events {
+		if ev.Name != wantNames[i] {
+			t.Errorf("encoded event %d: name = %q, want %q", i, ev.Name, wantNames[i])
+		}
+		var d sseDataResponse
+		if err := json.Unmarshal([]byte(ev.Data), &d); err != nil {
+			t.Fatalf("event %s data not JSON: %v (%s)", ev.Name, err, ev.Data)
+		}
+		if d.SequenceNumber != i {
+			t.Errorf("event %s sequence_number = %d, want %d", ev.Name, d.SequenceNumber, i)
+		}
+		if d.Type != ev.Name {
+			t.Errorf("event %s payload type = %q", ev.Name, d.Type)
+		}
+		byName[ev.Name] = d
+	}
+
+	itemID := byName["response.output_item.added"].Item.ID
+	if !strings.HasPrefix(itemID, "msg_") {
+		t.Fatalf("output_item.added item id = %q, want msg_ prefix", itemID)
+	}
+	cpAdded := byName["response.content_part.added"]
+	if cpAdded.ItemID != itemID || cpAdded.OutputIndex != 0 || cpAdded.ContentIndex != 0 {
+		t.Errorf("content_part.added addressing = %q/%d/%d, want %q/0/0",
+			cpAdded.ItemID, cpAdded.OutputIndex, cpAdded.ContentIndex, itemID)
+	}
+	if cpAdded.Part == nil || cpAdded.Part.Type != "output_text" || cpAdded.Part.Text != "" {
+		t.Errorf("content_part.added part = %+v, want an empty output_text part", cpAdded.Part)
+	}
+
+	textDone := byName["response.output_text.done"]
+	if textDone.ItemID != itemID || textDone.OutputIndex != 0 || textDone.ContentIndex != 0 {
+		t.Errorf("output_text.done addressing = %q/%d/%d, want %q/0/0",
+			textDone.ItemID, textDone.OutputIndex, textDone.ContentIndex, itemID)
+	}
+	if textDone.Text != "Hi there!" {
+		t.Errorf("output_text.done text = %q, want the assembled Hi there!", textDone.Text)
+	}
+
+	cpDone := byName["response.content_part.done"]
+	if cpDone.ItemID != itemID || cpDone.OutputIndex != 0 || cpDone.ContentIndex != 0 {
+		t.Errorf("content_part.done addressing = %q/%d/%d, want %q/0/0",
+			cpDone.ItemID, cpDone.OutputIndex, cpDone.ContentIndex, itemID)
+	}
+	if cpDone.Part == nil || cpDone.Part.Type != "output_text" || cpDone.Part.Text != "Hi there!" {
+		t.Errorf("content_part.done part = %+v, want output_text Hi there!", cpDone.Part)
+	}
+
+	if done := byName["response.output_item.done"]; done.Item == nil || done.Item.ID != itemID {
+		t.Errorf("output_item.done item = %+v, want %q", done.Item, itemID)
+	}
+}
+
+// TestResponsesStreamEncode_CreatedSnapshotShape: response.created and the
+// response.in_progress that follows it carry the full response snapshot with
+// id, object:"response", status:"in_progress", model, and usage:null
+// (fixture lines 2, 5).
 func TestResponsesStreamEncode_CreatedSnapshotShape(t *testing.T) {
 	evs := []ir.StreamEvent{
 		{Type: ir.Start, Response: &ir.Response{
@@ -232,8 +333,18 @@ func TestResponsesStreamEncode_CreatedSnapshotShape(t *testing.T) {
 	}
 	encoded := encodeResponsesAll(t, evs)
 	events := parseSSEEvents(t, encoded)
-	if len(events) != 1 || events[0].Name != "response.created" {
-		t.Fatalf("events = %+v, want one response.created", events)
+	if len(events) != 2 || events[0].Name != "response.created" || events[1].Name != "response.in_progress" {
+		t.Fatalf("events = %+v, want response.created then response.in_progress", events)
+	}
+	var ip sseDataResponse
+	if err := json.Unmarshal([]byte(events[1].Data), &ip); err != nil {
+		t.Fatalf("unmarshal response.in_progress data: %v", err)
+	}
+	if ip.Type != "response.in_progress" || ip.Response == nil || ip.Response.ID != "resp_abc123" || ip.Response.Status != "in_progress" {
+		t.Errorf("response.in_progress = %+v, want the in_progress snapshot for resp_abc123", ip)
+	}
+	if !strings.Contains(events[1].Data, `"usage":null`) {
+		t.Errorf("response.in_progress must carry usage:null, got: %s", events[1].Data)
 	}
 	var d sseDataResponse
 	if err := json.Unmarshal([]byte(events[0].Data), &d); err != nil {
