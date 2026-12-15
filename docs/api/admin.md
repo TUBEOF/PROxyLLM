@@ -77,7 +77,10 @@ An OpenAI-compatible endpoint is a provider of its own: its address, logo,
 tag and capability pins live in the provider row's config, never in the
 shared `custom-openai` type settings. The catalogue hides that type; these
 routes create and edit one provider per endpoint. Rows sharing a tag are the
-same provider — the first is its display row, the rest are its keys.
+same provider — the first is its display row, the rest are its keys. The
+model sync reads the provider's list from `GET <endpoint>/models`; a failed
+read skips the provider with the reason in `POST /model-sync/run`'s
+`last_run`, and models added by hand stay in place.
 
 The card mark is an uploaded raster image (`logo_image`) or the operator's
 short text mark (`logo`); with neither, the console renders its default
