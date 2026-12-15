@@ -109,7 +109,9 @@ jobs:
         working-directory: webui
         run: |
           set -o pipefail
-          npx playwright test -c playwright.config.ts e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts e2e/custom-provider.spec.ts e2e/tag-names.spec.ts e2e/confirm-consequences.spec.ts e2e/provider-logo.spec.ts \
+          # One worker: the specs share one fixture server, and several mutate
+          # it (providers, models, keys), so parallel files race the state.
+          npx playwright test -c playwright.config.ts --workers=1 e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts e2e/custom-provider.spec.ts e2e/tag-names.spec.ts e2e/confirm-consequences.spec.ts e2e/provider-logo.spec.ts \
             2>&1 | tee e2e/run-logs/results-assertions.txt
 
       # Every spec must be referenced by some step above or below; a new file
