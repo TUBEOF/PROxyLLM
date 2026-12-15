@@ -96,7 +96,7 @@ jobs:
       # dies early still uploads its results file, not nothing. The logs live
       # outside Playwright's outputDir, which the runner empties on every start.
       - name: prepare artifact directories
-        run: mkdir -p webui/e2e/artifacts webui/e2e/artifacts-empty webui/e2e/run-logs
+        run: mkdir -p webui/e2e/artifacts webui/e2e/artifacts-empty webui/e2e/artifacts-assertions webui/e2e/run-logs
 
       # Phase 1 — BLOCKING. Assertions only: computed styles and behaviour, no
       # baseline PNGs, so a rendering-environment change cannot fail it. Every
@@ -111,7 +111,7 @@ jobs:
           set -o pipefail
           # One worker: the specs share one fixture server, and several mutate
           # it (providers, models, keys), so parallel files race the state.
-          npx playwright test -c playwright.config.ts --workers=1 e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts e2e/custom-provider.spec.ts e2e/tag-names.spec.ts e2e/confirm-consequences.spec.ts e2e/provider-logo.spec.ts \
+          npx playwright test -c playwright.config.ts --workers=1 --output=e2e/artifacts-assertions e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts e2e/custom-provider.spec.ts e2e/tag-names.spec.ts e2e/confirm-consequences.spec.ts e2e/provider-logo.spec.ts \
             2>&1 | tee e2e/run-logs/results-assertions.txt
 
       # Every spec must be referenced by some step above or below; a new file
@@ -159,6 +159,7 @@ jobs:
           path: |
             webui/e2e/artifacts
             webui/e2e/artifacts-empty
+            webui/e2e/artifacts-assertions
             webui/e2e/run-logs
           retention-days: 30
           if-no-files-found: error
