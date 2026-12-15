@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/tubeof/proxyllm/internal/storage"
 )
@@ -210,6 +211,96 @@ func (a *AdminAPI) putModelFallbacks(w http.ResponseWriter, r *http.Request) {
 		a.reloadModelFallbacks()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// modelFallbackMatchDTO is one source model and the same-name models on
+// other providers that can serve as its fallbacks.
+type modelFallbackMatchDTO struct {
+	Model   string   `json:"model"`
+	Targets []string `json:"targets"`
+}
+
+// getModelFallbackMatches serves the computed Matches list: for every model,
+// the models carrying exactly the same wire name on another provider. The
+// list is derived from the model rows on every read and never stored; only
+// the operator's chosen directions live in model_fallbacks, so a saved link
+// whose target disappears stays stored — it simply stops appearing here.
+//
+// A model is eligible when its account row is enabled, holds a credential
+// and is no web-tool backend: an account that cannot dispatch is no
+// fallback. Two accounts of one provider (one fixed type, or custom rows
+// sharing a tag) are the same upstream, so they never suggest each other.
+func (a *AdminAPI) getModelFallbackMatches(w http.ResponseWriter, r *http.Request) {
+	models, err := a.store.ListModels(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	providers, err := a.store.ListProviders(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	accounts := make(map[string]storage.Provider, len(providers))
+	for _, p := range providers {
+		accounts[p.ID] = p
+	}
+
+	type candidate struct {
+		model    storage.Model
+		name     string
+		provider string
+	}
+	eligible := make([]candidate, 0, len(models))
+	for _, m := range models {
+		p, ok := accounts[m.ProviderID]
+		if !ok || !p.Enabled || !a.hasCredential(r, p.ID) {
+			continue
+		}
+		if desc, known := providerTypeByID(p.Type); known && desc.Kind == KindWebTool {
+			continue
+		}
+		name := m.Name
+		if name == "" {
+			// A pre-tag row keeps its wire name in the ID.
+			if _, tail, found := strings.Cut(m.ID, "/"); found {
+				name = tail
+			} else {
+				name = m.ID
+			}
+		}
+		if name == "" {
+			continue
+		}
+		eligible = append(eligible, candidate{model: m, name: name, provider: providerGroupKey(p)})
+	}
+
+	out := make([]modelFallbackMatchDTO, 0, len(eligible))
+	for _, source := range eligible {
+		targets := make([]string, 0, len(eligible))
+		for _, target := range eligible {
+			if target.model.ID != source.model.ID && target.name == source.name && target.provider != source.provider {
+				targets = append(targets, target.model.ID)
+			}
+		}
+		if len(targets) > 0 {
+			out = append(out, modelFallbackMatchDTO{Model: source.model.ID, Targets: targets})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"matches": out})
+}
+
+// providerGroupKey names the provider an account row belongs to: the fixed
+// type (one provider per type), or the tag custom-openai rows share. A
+// custom row without a tag is its own provider — the console's own grouping.
+func providerGroupKey(p storage.Provider) string {
+	if p.Type == ProviderTypeCustomOpenAI {
+		if tag := providerConfigOf(p).Tag; tag != "" {
+			return "custom:" + tag
+		}
+		return "account:" + p.ID
+	}
+	return "type:" + p.Type
 }
 
 // validateModelFallbacks enforces the list's invariants: a known source,

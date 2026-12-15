@@ -32,7 +32,9 @@ const ALIASES_KEY = 'model_aliases';
 // accounts join without rule edits. The ADR-010 fallback lists (vision /
 // web_search / web_fetch) are global PrioLists: vision entries are
 // provider IDs/types appended to vision-less chains, web entries are
-// web_tool accounts tried in order by the emulator pool. The global
+// web_tool accounts tried in order by the emulator pool. Per-model fallback
+// links are set direction by direction on the Matches list, which the server
+// derives from same-name models on other active providers. The global
 // allow/warn/block switch stays on Models (the model-surface policy).
 
 const STRATEGIES: { value: Strategy; label: string; desc: string }[] = [
@@ -188,6 +190,184 @@ function CapabilityFallbacksCard() {
 // Providers page owns the canonical type; here only id/type/name matter).
 interface ProvidersResponseLike {
   providers: { id: string; type: string; name: string }[];
+}
+
+interface ModelFallbackGroup {
+  model: string;
+  targets: string[];
+}
+
+// ModelFallbackCard: per-model fallbacks. The Matches list is computed from
+// the model rows — the same wire name on another active provider — and each
+// switch links ONE direction through the stored per-source list (the GET
+// reads it, the toggle appends or removes its own target, the PUT replaces
+// it). A saved link whose target is gone from the matches stays stored and
+// renders unavailable instead of being dropped.
+function ModelFallbackCard() {
+  const { data: matchesData, loading: matchesLoading, error: matchesError, reload: reloadMatches } =
+    useAdminData<{ matches: ModelFallbackGroup[] }>(
+      (signal) => apiCall<{ matches: ModelFallbackGroup[] }>('GET', '/api/admin/model-fallbacks/matches', undefined, signal),
+    );
+  const { data: savedData, loading: savedLoading, error: savedError, reload: reloadSaved } =
+    useAdminData<{ fallbacks: ModelFallbackGroup[] }>(
+      (signal) => apiCall<{ fallbacks: ModelFallbackGroup[] }>('GET', '/api/admin/model-fallbacks', undefined, signal),
+    );
+  const { data: modelsData } = useAdminData<ModelsResponse>(
+    (signal) => apiCall<ModelsResponse>('GET', '/api/admin/models', undefined, signal),
+  );
+  const { data: providersData } = useAdminData<ProvidersResponseLike>(
+    (signal) => apiCall<ProvidersResponseLike>('GET', '/api/admin/providers', undefined, signal),
+  );
+  const save = useMutation();
+
+  const modelLabels = useMemo(() => {
+    const providerNames = new Map((providersData?.providers ?? []).map((p) => [p.id, p.name]));
+    const out = new Map<string, string>();
+    for (const m of modelsData?.models ?? []) {
+      const prov = providerNames.get(m.provider_id);
+      out.set(m.id, `${m.name !== '' ? m.name : m.id}${prov ? ` — ${prov}` : ''}`);
+    }
+    return out;
+  }, [modelsData, providersData]);
+
+  const matches = useMemo(
+    () => new Map((matchesData?.matches ?? []).map((g) => [g.model, g.targets])),
+    [matchesData],
+  );
+  const saved = useMemo(
+    () => new Map((savedData?.fallbacks ?? []).map((g) => [g.model, g.targets])),
+    [savedData],
+  );
+  // Every source with a suggestion or a saved link, in ID order.
+  const sources = useMemo(
+    () => [...new Set([...matches.keys(), ...saved.keys()])].sort(),
+    [matches, saved],
+  );
+
+  const toggle = useCallback(
+    async (source: string, target: string, on: boolean) => {
+      if (source === '' || target === '') return;
+      const ok = await save.run(async () => {
+        // Read the stored list first: its order is the operator's, and a
+        // toggle only appends or removes its own target.
+        const current = await apiCall<ModelFallbackGroup>(
+          'GET',
+          `/api/admin/model-fallbacks?model=${encodeURIComponent(source)}`,
+        );
+        const targets = on
+          ? (current.targets.includes(target) ? current.targets : [...current.targets, target])
+          : current.targets.filter((id) => id !== target);
+        await apiCall('PUT', '/api/admin/model-fallbacks', { model: source, targets });
+        return true;
+      });
+      if (ok !== null) {
+        reloadMatches();
+        reloadSaved();
+      }
+    },
+    [save, reloadMatches, reloadSaved],
+  );
+
+  const error = matchesError ?? savedError ?? save.error;
+  const loading = matchesLoading || savedLoading;
+
+  return (
+    <div className="w-full" style={{ marginBottom: 8 }}>
+      <fieldset className="fieldset">
+        <legend>Model fallback</legend>
+        <p className="hint" style={{ marginTop: 0 }}>
+          Models that carry the same wire name on another active provider. Each
+          switch links one direction: once the source model&apos;s chain is
+          exhausted, the proxy tries the linked model next. Links are stored per
+          direction, and every switch is traced as a
+          <span className="mono"> model_fallback</span> event.
+        </p>
+        {error !== null && (
+          <p role="alert" className="form-note">
+            {error}
+          </p>
+        )}
+        <h4 style={{ margin: '0 0 6px' }}>Matches</h4>
+        {loading ? (
+          <p className="hint">Loading fallback matches…</p>
+        ) : sources.length === 0 ? (
+          <p className="hint">
+            No two models share a wire name on enabled providers, so there is
+            nothing to link.
+          </p>
+        ) : (
+          <div style={{ display: 'grid', gap: 12 }}>
+            {sources.map((source) => {
+              const linked = saved.get(source) ?? [];
+              const targets = matches.get(source) ?? [];
+              const unavailable = linked.filter((id) => !targets.includes(id));
+              if (targets.length === 0 && unavailable.length === 0) return null;
+              return (
+                <div className="widget" key={source}>
+                  <div className="widget-head">
+                    {/* A model id is variable-length text in a non-wrapping
+                        row: it ellipsizes rather than wrapping. */}
+                    <h3
+                      className="title"
+                      style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                      title={source}
+                    >
+                      {source}
+                    </h3>
+                  </div>
+                  <div className="widget-body" style={{ gap: 10 }}>
+                    <span className="hint" style={{ margin: 0, overflowWrap: 'anywhere' }}>
+                      {modelLabels.get(source) ?? source}
+                    </span>
+                    {targets.map((target) => (
+                      <label
+                        key={target}
+                        className="toggle"
+                        style={{ display: 'flex', justifyContent: 'space-between' }}
+                      >
+                        <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+                          <span className="mono">{target}</span>
+                          <span className="hint" style={{ marginLeft: 8 }}>
+                            {modelLabels.get(target) ?? ''}
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          aria-label={`Fallback from ${source} to ${target}`}
+                          checked={linked.includes(target)}
+                          disabled={save.pending}
+                          onChange={(e) => void toggle(source, target, e.target.checked)}
+                        />
+                        <span className="tswitch" />
+                      </label>
+                    ))}
+                    {unavailable.map((target) => (
+                      <div key={target} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <span className="mono" style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+                          {target}
+                        </span>
+                        <span className="badge paused">not available</span>
+                        <span className="toggle" style={{ cursor: 'default' }}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Fallback from ${source} to ${target} (not available)`}
+                            checked
+                            disabled
+                            readOnly
+                          />
+                          <span className="tswitch" />
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </fieldset>
+    </div>
+  );
 }
 
 // AliasCard: the model alias map, relocated here from
@@ -490,6 +670,8 @@ export default function Routing() {
         </div>
         {/* ADR-010: the three global capability fallback lists. */}
         <CapabilityFallbacksCard />
+        {/* Per-model fallback links, suggested by wire name. */}
+        <ModelFallbackCard />
         {/* The model alias map — relocated from Models. */}
         <AliasCard />
         {error !== null ? (
