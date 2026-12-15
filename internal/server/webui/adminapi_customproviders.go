@@ -22,6 +22,7 @@ import (
 type customProviderSettings struct {
 	Endpoint     string          `json:"endpoint"`
 	Tag          string          `json:"tag"`
+	TagNames     []string        `json:"tag_names"`
 	Logo         string          `json:"logo"`
 	Capabilities map[string]bool `json:"capabilities"`
 }
@@ -149,6 +150,7 @@ func (a *AdminAPI) customSettings(ctx context.Context, row storage.Provider) cus
 	settings := customProviderSettings{
 		Endpoint: cfg.BaseURL,
 		Tag:      cfg.Tag,
+		TagNames: cfg.TagNames,
 		Logo:     cfg.Logo,
 	}
 	if settings.Endpoint == "" {
@@ -311,6 +313,14 @@ func (a *AdminAPI) putCustomProvider(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// Additional names have their own route: keep the stored list across a
+	// settings save, which rebuilds the blob without it.
+	if names := providerConfigOf(row).TagNames; len(names) > 0 {
+		if raw, err = withTagNames(raw, names); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	group, err := a.customProviderGroup(r.Context(), row)
 	if err != nil {

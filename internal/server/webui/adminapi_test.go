@@ -67,6 +67,8 @@ type adminEnv struct {
 	st   *storage.Store
 	now  int64
 	keys reloadRecorder // records reload-hook invocations
+
+	settingsReloads reloadRecorder // records ReloadSettings hook invocations
 }
 
 // reloadRecorder captures routing-rule reload calls so tests can assert that
@@ -101,6 +103,7 @@ func newAdminEnv(t *testing.T) *adminEnv {
 		Store:           st,
 		ReloadRouting:   env.keys.record,
 		ReloadProviders: env.keys.record,
+		ReloadSettings:  env.settingsReloads.record,
 		Now:             func() int64 { return env.now },
 		MasterKey:       []byte("0123456789abcdef0123456789abcdef"),
 	})

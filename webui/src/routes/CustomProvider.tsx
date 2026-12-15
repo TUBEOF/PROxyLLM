@@ -9,6 +9,7 @@ import type {
 } from '../types';
 import { EmptyState, ErrorNote, PageHead, useAdminData, useMutation } from '../hooks';
 import { ConfirmDialog, Drawer } from '../components/Overlays';
+import TagNamesEditor from '../components/TagNamesEditor';
 import { IconPlus } from '../icons';
 
 // One custom provider: its endpoint, logo, tag and capability pins live in
@@ -72,6 +73,12 @@ export default function CustomProviderPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const saveSettings = useMutation();
 
+  // Additional names have their own route, so a settings save never rewrites
+  // the list.
+  const [tagNames, setTagNames] = useState<string[]>([]);
+  const [tagNamesError, setTagNamesError] = useState<string | null>(null);
+  const saveTagNames = useMutation();
+
   // Seed the form once the detail lands; a reload after a settings save must
   // not overwrite what the operator is typing.
   const seeded = useRef<string | null>(null);
@@ -90,6 +97,7 @@ export default function CustomProviderPage() {
       vision: settings.capabilities.vision === true,
       thinking: settings.capabilities.thinking === true,
     });
+    setTagNames(settings.tag_names ?? []);
     seeded.current = id;
   }, [id, detail.data, detail.loading]);
 
@@ -117,6 +125,27 @@ export default function CustomProviderPage() {
       if (ok !== null) detail.reload();
     },
     [form, capabilities, id, saveSettings, detail],
+  );
+
+  // Additional names: their own route, so the settings save and the name list
+  // cannot overwrite each other.
+  const submitTagNames = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault();
+      // Empty rows are not-yet-typed drafts; the server refuses empty names.
+      const names = tagNames.map((name) => name.trim()).filter((name) => name !== '');
+      setTagNamesError(null);
+      const ok = await saveTagNames.run(() =>
+        apiCall('PUT', `/api/admin/custom-providers/${encodeURIComponent(id)}/tag-names`, {
+          tag_names: names,
+        }),
+      );
+      if (ok !== null) {
+        setTagNames(names);
+        detail.reload();
+      }
+    },
+    [tagNames, id, saveTagNames, detail],
   );
 
   // Additional keys: one provider row per key, all sharing this provider's
@@ -291,6 +320,31 @@ export default function CustomProviderPage() {
               </fieldset>
               <button type="submit" className="btn btn-primary btn-sm" disabled={saveSettings.pending}>
                 Save settings
+              </button>
+            </fieldset>
+          </form>
+
+          {/* Additional names — alternative prefixes of this provider's model
+              IDs. Their own form and route, so a settings save never rewrites
+              the list. */}
+          <form className="form" onSubmit={submitTagNames}>
+            <fieldset className="fieldset">
+              <legend>Additional names</legend>
+              <p className="hint" style={{ marginTop: 0 }}>
+                Alternative prefixes for this provider&apos;s model IDs: a client that calls{' '}
+                <span className="mono">name/{'{'}model{'}'}</span> routes exactly like{' '}
+                <span className="mono">{form.tag}/{'{'}model{'}'}</span> — same models, capabilities and
+                keys, and the response keeps the name the client sent. At most eight; each uses
+                lowercase letters, digits and hyphens.
+              </p>
+              {(tagNamesError ?? saveTagNames.error) !== null && (
+                <p role="alert" className="form-note">
+                  {tagNamesError ?? saveTagNames.error}
+                </p>
+              )}
+              <TagNamesEditor value={tagNames} onChange={setTagNames} disabled={saveTagNames.pending} />
+              <button type="submit" className="btn btn-primary btn-sm" disabled={saveTagNames.pending}>
+                Save names
               </button>
             </fieldset>
           </form>

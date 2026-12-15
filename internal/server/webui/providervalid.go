@@ -79,6 +79,12 @@ type ProviderConfig struct {
 	// create/edit boundary derives it from the name when the operator leaves
 	// it empty.
 	Tag string `json:"tag"`
+	// TagNames are the provider's additional model-ID prefixes: a request
+	// for "<name>/<model>" routes exactly like "<tag>/<model>". Optional;
+	// at most maxTagNames entries, each shaped like a tag. A fixed type
+	// keeps them in its shared type settings, a custom provider in its own
+	// row config.
+	TagNames []string `json:"tag_names"`
 	// Logo is the short mark the Providers card renders for a custom
 	// provider. Optional; plain text, never markup.
 	Logo string `json:"logo"`
@@ -275,6 +281,11 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 			return cfg, fmt.Errorf("aliases must map a non-empty alias to a non-empty model id (got %q → %q)", alias, target)
 		}
 	}
+	// Additional names are model-ID prefixes; a malformed one would build an
+	// ID no request can type.
+	if err := checkTagNames(cfg.TagNames); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
 }
 
@@ -283,6 +294,9 @@ func validPrefixRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-'
 }
 
+// maxTagNames caps a provider's additional names.
+const maxTagNames = 8
+
 // checkTag validates a custom provider's tag: the same shape model-identity
 // tags use, because it becomes one. Empty is legal in a stored config; the
 // create/edit boundary derives it from the name.
@@ -290,16 +304,44 @@ func checkTag(tag string) error {
 	if tag == "" {
 		return nil
 	}
-	if tag != strings.ToLower(tag) {
-		return fmt.Errorf("tag must be lowercase (got %q)", tag)
+	return checkTagShape(tag, "tag")
+}
+
+// checkTagNames validates a provider's additional model-ID prefixes: at
+// most maxTagNames, each non-empty and shaped like a tag, no duplicates.
+func checkTagNames(names []string) error {
+	if len(names) > maxTagNames {
+		return fmt.Errorf("at most %d additional names are allowed", maxTagNames)
 	}
-	for _, r := range tag {
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" {
+			return fmt.Errorf("an additional name must not be empty")
+		}
+		if err := checkTagShape(name, "additional name"); err != nil {
+			return err
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate additional name %q", name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+// checkTagShape validates a lowercase letters/digits/hyphens name of at
+// most 64 characters. what names the field in the operator-facing error.
+func checkTagShape(name, what string) error {
+	if name != strings.ToLower(name) {
+		return fmt.Errorf("%s must be lowercase (got %q)", what, name)
+	}
+	for _, r := range name {
 		if !validPrefixRune(r) {
-			return fmt.Errorf("tag %q must contain only lowercase letters, digits, and hyphens", tag)
+			return fmt.Errorf("%s %q must contain only lowercase letters, digits, and hyphens", what, name)
 		}
 	}
-	if len(tag) > 64 {
-		return fmt.Errorf("tag is too long (max 64 characters)")
+	if len(name) > 64 {
+		return fmt.Errorf("%s is too long (max 64 characters)", what)
 	}
 	return nil
 }
