@@ -82,6 +82,11 @@ jobs:
       - name: docs links
         run: bash scripts/check-docs.sh
 
+      # The release guards decide from invented registry answers here; the
+      # release workflow itself only runs on a tag.
+      - name: release guard self-tests
+        run: python3 -I .github/scripts/test_check_release.py
+
       - name: openapi contract
         if: github.event_name == 'pull_request'
         run: |
