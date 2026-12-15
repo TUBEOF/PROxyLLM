@@ -43,7 +43,9 @@ import (
 //     items are FLAT — call_id + name at the item level, no
 //     nested function wrapper)
 //   - BlockStart(thinking) → response.output_item.added
-//     {item:{id:"rs_n", type:"reasoning"}}
+//     {item:{id:"rs_n", type:"reasoning", status:"in_progress", summary:[]}},
+//     then response.reasoning_summary_part.added {item_id, output_index,
+//     summary_index:0, part:{type:"summary_text", text:""}}
 //   - Delta(text) → response.output_text.delta
 //     {item_id, output_index, content_index:0, delta}
 //   - Delta(thinking) → response.reasoning_summary_text.delta
@@ -55,6 +57,10 @@ import (
 //     assembled part, then response.output_item.done with the completed item
 //   - BlockStop(tool_use) → response.function_call_arguments.done with the
 //     assembled arguments string, then response.output_item.done
+//   - BlockStop(thinking) → response.reasoning_summary_text.done
+//     {item_id, output_index, summary_index:0, text}, then
+//     response.reasoning_summary_part.done with the assembled part, then
+//     response.output_item.done
 //   - BlockStop(other) → response.output_item.done with the completed item
 //   - MessageDelta → response.completed with the FULL final snapshot:
 //     status:"completed", usage mapped from IR
@@ -275,7 +281,13 @@ func (e *responsesStreamEncoder) emitBlockStart(ev ir.StreamEvent) error {
 		item.wireID = fmt.Sprintf("rs_%d", ix)
 		item.kind = "reasoning"
 		e.openItems = append(e.openItems, item)
-		return e.emitEvent("response.output_item.added", e.outputItemAddedReasoning(item))
+		if err := e.emitEvent("response.output_item.added", e.outputItemAddedReasoning(item)); err != nil {
+			return err
+		}
+		// The summary part opens before its first delta (streaming-events
+		// reference, accessed 2026-12-15).
+		return e.emitEvent("response.reasoning_summary_part.added",
+			e.reasoningSummaryPartEvent("response.reasoning_summary_part.added", item, ""))
 	case ir.ServerToolUsePart:
 		if p.Name != "web_search" {
 			// web_fetch and friends have no item type this wire defines
@@ -368,6 +380,18 @@ func (e *responsesStreamEncoder) emitBlockStop(ev ir.StreamEvent) error {
 		// The arguments are final once the call closes: finalize them before
 		// the item (streaming-events reference, accessed 2026-12-15).
 		if err := e.emitEvent("response.function_call_arguments.done", e.functionCallArgumentsDone(item)); err != nil {
+			return err
+		}
+	}
+	if item.kind == "reasoning" {
+		// The summary is final once its block closes: close the text and its
+		// part before the item (streaming-events reference, accessed
+		// 2026-12-15).
+		if err := e.emitEvent("response.reasoning_summary_text.done", e.reasoningSummaryTextDone(item)); err != nil {
+			return err
+		}
+		if err := e.emitEvent("response.reasoning_summary_part.done",
+			e.reasoningSummaryPartEvent("response.reasoning_summary_part.done", item, item.text)); err != nil {
 			return err
 		}
 	}
@@ -759,6 +783,44 @@ func (e *responsesStreamEncoder) reasoningDelta(item *responsesEncItem, text str
 		OutputIndex:  item.outputIx,
 		SummaryIndex: 0,
 		Delta:        text,
+	})
+	return string(raw)
+}
+
+// reasoningSummaryPartEvent builds response.reasoning_summary_part.added /
+// .done for a reasoning item's single summary part.
+func (e *responsesStreamEncoder) reasoningSummaryPartEvent(eventType string, item *responsesEncItem, text string) string {
+	raw, _ := json.Marshal(struct {
+		Type         string            `json:"type"`
+		ItemID       string            `json:"item_id"`
+		OutputIndex  int               `json:"output_index"`
+		SummaryIndex int               `json:"summary_index"`
+		Part         responsesWirePart `json:"part"`
+	}{
+		Type:         eventType,
+		ItemID:       item.wireID,
+		OutputIndex:  item.outputIx,
+		SummaryIndex: 0,
+		Part:         responsesWirePart{Type: "summary_text", Text: text},
+	})
+	return string(raw)
+}
+
+// reasoningSummaryTextDone builds response.reasoning_summary_text.done with
+// the assembled summary text.
+func (e *responsesStreamEncoder) reasoningSummaryTextDone(item *responsesEncItem) string {
+	raw, _ := json.Marshal(struct {
+		Type         string `json:"type"`
+		ItemID       string `json:"item_id"`
+		OutputIndex  int    `json:"output_index"`
+		SummaryIndex int    `json:"summary_index"`
+		Text         string `json:"text"`
+	}{
+		Type:         "response.reasoning_summary_text.done",
+		ItemID:       item.wireID,
+		OutputIndex:  item.outputIx,
+		SummaryIndex: 0,
+		Text:         item.text,
 	})
 	return string(raw)
 }
