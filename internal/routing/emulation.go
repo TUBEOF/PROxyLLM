@@ -88,6 +88,11 @@ type roundStream struct {
 // untouched: those belong to the client, and the loop must not answer
 // (or swallow) them.
 func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry, req ir.Request, state *visionToolState, trace *Trace, rounds *roundStream) (ir.Response, error) {
+	// sources collects what the proxy's own web-tool calls answered during
+	// this request; a later text block cites them. The stream side reads the
+	// same list when a block closes, the complete side when a round returns.
+	var sources []ir.Source
+
 	// A streaming caller reads each round as a stream: text and thinking go
 	// out as the model produces them, while the complete response is
 	// assembled for the loop's next decision. The complete path reads the
@@ -96,7 +101,7 @@ func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry,
 		if rounds == nil {
 			return e.executeOnce(ctx, chain, r, trace)
 		}
-		return e.streamRound(ctx, chain, r, trace, rounds)
+		return e.streamRound(ctx, chain, r, trace, rounds, &sources)
 	}
 	resp, err := dispatch(req)
 	if err != nil {
@@ -122,6 +127,9 @@ func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry,
 
 	for round := 0; ; round++ {
 		usage = addUsage(usage, resp.Usage)
+		// This round's answer was produced before its own tool calls were
+		// answered: cite only the sources a previous round already returned.
+		annotateText(resp.Content, sources)
 		resp = claimAliasCalls(resp, defs, req.ClientToolAliases, trace)
 
 		// Split the response's tool calls: web-tool emulations (answered via
@@ -207,6 +215,7 @@ func (e *Executor) executeWithEmulation(ctx context.Context, chain []ChainEntry,
 		roundParts, results, roundUsage := e.answerEmulatedRound(ctx, resp.Content, defs, state, req,
 			uses, trace, true, "")
 		usage = addUsage(usage, roundUsage)
+		sources = requestSources(sources, roundParts)
 		synth = append(synth, roundParts...)
 		// A stream sink takes the round as soon as it is final — the client
 		// sees it while the re-dispatch is still in flight. false means the
@@ -462,6 +471,35 @@ func (e *Executor) answerEmulatedRound(
 		}
 	}
 	return parts, results, usage
+}
+
+// requestSources adds the citable sources of one answered round — search
+// results and the fetched page, in wire order — to the request's list.
+func requestSources(dst []ir.Source, parts []ir.Part) []ir.Source {
+	for _, part := range parts {
+		res, ok := part.(ir.ServerToolResultPart)
+		if !ok {
+			continue
+		}
+		for _, item := range res.Search {
+			dst = append(dst, ir.Source{URL: item.URL, Title: item.Title})
+		}
+		if res.Fetch != nil {
+			dst = append(dst, ir.Source{URL: res.Fetch.URL, Title: res.Fetch.Title})
+		}
+	}
+	return dst
+}
+
+// annotateText resolves every text part's citations against the sources known
+// when the part's block ended.
+func annotateText(content []ir.Part, sources []ir.Source) {
+	for i, part := range content {
+		if tp, ok := part.(ir.TextPart); ok {
+			tp.Annotations = ir.SourceAnnotations(tp.Text, sources)
+			content[i] = tp
+		}
+	}
 }
 
 // EnvEmulatorName is the fixed identity the trace names for the single
