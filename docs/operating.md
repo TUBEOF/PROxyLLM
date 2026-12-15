@@ -23,9 +23,14 @@ Every row that opens a detail — a request log row, a routing rule, a model or
 provider card — is reachable with Tab and opens with Enter or Space. Row
 actions appear on keyboard focus as well as hover. Dialogs and drawers trap
 focus, close on Escape and restore focus to the control that opened them.
-Destructive actions (model, account and routing-rule delete) ask first and name
-the object; the API-key page keeps its own confirmation. The collapsed
-sidebar keeps an accessible name on every link.
+Destructive actions ask first and the question names the consequences, not
+just the object: a provider delete states that its model rows and credentials
+go with it, which routing rules name it, and that model fallback links to its
+models stop resolving; removing or renaming an additional name states which
+prefix stops routing; a model, routing-rule or API-key delete states what
+stops resolving. The warning counts the entries the page has loaded and names
+the rest as categories. The collapsed sidebar keeps an accessible name on
+every link.
 
 ## First run
 
@@ -84,7 +89,9 @@ up to eight alternative model-ID prefixes. A client that calls
 `ollama-cloud/glm-5.3`, and the response keeps the name the client sent. The
 names are independent of model aliases and do not appear in the model list.
 A name may not collide with any provider's prefix or with another provider's
-additional name — the save is refused instead of picking a winner.
+additional name — the save is refused instead of picking a winner. Renaming
+or removing a name asks before the save writes it: clients still calling the
+old prefix get a model-not-found error until they use the main tag.
 
 Codex accounts sign in with the device flow: start it, open the verification
 URL, enter the code. The account shows "sign-in required" until the token
@@ -167,8 +174,8 @@ Semantics — capability filtering, failover, what opens the breaker — are in
 An API key (`pk_…`) is created with a name and displayed **once**: only a
 one-way keyed hash is stored, so it cannot be shown again. **Regenerate**
 mints a new secret for the same key (same id and name) and the old secret
-stops working immediately; **Delete** removes the row from the database and
-the secret stops working at once. Only current keys are listed. The log
+stops working immediately; **Delete** asks first, removes the row from the
+database and the secret stops working at once. Only current keys are listed. The log
 shows which key opened a request, by name; a deleted key's historical rows
 keep its id and fall back to that id in the name column.
 
