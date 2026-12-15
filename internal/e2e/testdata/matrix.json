@@ -625,7 +625,7 @@
     },
     {
       "id": "web__emulated-search-plain-client",
-      "test": "TestMatrix_WebEmulation_InjectWebTools_PlainClient",
+      "test": "TestMatrix_WebEmulation_PlainClientGetsWebTools",
       "status": "green",
       "note": ""
     },

@@ -154,25 +154,24 @@ func TestMatrix_WebEmulation_AnthropicClient_Search(t *testing.T) {
 	}
 }
 
-// TestMatrix_WebEmulation_InjectWebTools_PlainClient runs the plain-CLI
-// scenario inject_web_tools exists for (codex started WITHOUT --search asks a
-// weather question): the client declares NO tools, the model row's compat
-// blob injects the emulated web families, the simulated upstream calls
-// web_search, the emulator answers through MockServer's Firecrawl wire, and
-// the final answer carries the source. The injected defs must be visible in
-// the FIRST upstream round's wire bytes.
-func TestMatrix_WebEmulation_InjectWebTools_PlainClient(t *testing.T) {
+// TestMatrix_WebEmulation_PlainClientGetsWebTools runs the plain-CLI
+// scenario (codex started WITHOUT --search asks a weather question): the
+// client declares NO tools, the emulation policy adds the web families an
+// enabled web-tool account serves, the simulated upstream calls web_search,
+// the emulator answers through MockServer's Firecrawl wire, and the final
+// answer carries the source. The added defs must be visible in the FIRST
+// upstream round's wire bytes.
+func TestMatrix_WebEmulation_PlainClientGetsWebTools(t *testing.T) {
 	ctx := context.Background()
 	up := upstream{ID: "codex-plain", Type: "custom-openai"}
 	e := newMatrixEnvEmulated(t, up)
 	if err := e.store.PutModel(ctx, storage.Model{
 		ID: up.ID, ProviderID: up.ID, Name: up.ID,
-		Compat: json.RawMessage(`{"inject_web_tools":true}`),
 	}); err != nil {
 		t.Fatalf("seed model row: %v", err)
 	}
 
-	// Round 1: the upstream model calls the injected web_search tool. Exactly
+	// Round 1: the upstream model calls the added web_search tool. Exactly
 	// once, so the follow-up dispatch matches the next expectation.
 	e.ms.Upsert(t, map[string]any{
 		"httpRequest": map[string]any{"method": "POST", "path": "/v1/chat/completions"},
@@ -220,7 +219,7 @@ func TestMatrix_WebEmulation_InjectWebTools_PlainClient(t *testing.T) {
 		t.Fatalf("final answer carries no source citation: %q", text)
 	}
 
-	// The FIRST upstream round must carry the injected tool defs in its wire
+	// The FIRST upstream round must carry the added tool defs in its wire
 	// bytes — a client that declared no tools still sees them offered.
 	reqs := e.ms.Requests(t)
 	var first map[string]any
@@ -239,7 +238,7 @@ func TestMatrix_WebEmulation_InjectWebTools_PlainClient(t *testing.T) {
 	}
 	raw, _ := json.Marshal(first["tools"])
 	if first["tools"] == nil || !strings.Contains(string(raw), "web_search") || !strings.Contains(string(raw), "web_fetch") {
-		t.Fatalf("round-1 upstream request declares tools = %s, want the injected web_search and web_fetch defs", raw)
+		t.Fatalf("round-1 upstream request declares tools = %s, want the added web_search and web_fetch defs", raw)
 	}
 
 	// The web-tool backend received the model's query.

@@ -108,11 +108,12 @@ def configure(home: Path, port: int, mockserver: str) -> str:
     admin.put(client, "/api/admin/models/" + MODEL, {
         "provider_id": "acc-sim", "name": MODEL, "capabilities": {}, "compat": {},
     })
-    # The web scenario's model injects the emulated web tools into the model
-    # request; MockServer also plays the Firecrawl v2 backend.
+    # The web scenario's model gets the emulated web tools added because the
+    # Firecrawl account below serves the families and the request declares
+    # none; MockServer also plays the Firecrawl v2 backend.
     admin.put(client, "/api/admin/models/" + WEB_MODEL, {
         "provider_id": "acc-sim", "name": WEB_MODEL,
-        "capabilities": {}, "compat": {"inject_web_tools": True},
+        "capabilities": {}, "compat": {},
     })
     admin.put(client, "/api/admin/providers/acc-firecrawl", {
         "type": "firecrawl",
