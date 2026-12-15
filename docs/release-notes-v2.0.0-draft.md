@@ -2,26 +2,26 @@
 
 > Draft. Do not publish before the maintainer tags the release.
 
-## Breaking changes
+## Surfaces
 
-v2.0.0 narrows the surface. Read [Upgrading from v1](release-migration.md)
-before installing.
+PROxyLLM v2.0.0 serves three client protocol families through one endpoint:
 
-- **Removed provider types:** `gemini`, `openai-responses` (the generic
-  provider), `openai-decisions`.
-- **Removed client surfaces:** `/v1beta/*`, `/v1/systemone`, `/v1/decisions`,
-  and the decision IR operation class.
-- **M2 CLI matrix:** reduced to Claude Code, Codex and OpenCode plus a
-  headless scenario layer; the nine extra adapters are gone.
-- The `decision` capability flag is removed from model rows, the provider
-  catalog and the console.
+- **OpenAI-compatible:** `POST /v1/chat/completions`, `POST /v1/responses`,
+  `GET /v1/models`.
+- **Anthropic-compatible:** `POST /v1/messages`,
+  `POST /v1/messages/count_tokens`.
+- **Native Ollama:** `POST /api/chat`, `GET /api/tags`.
+
+The provider types are `anthropic`, `anthropic-oauth`, `codex-oauth`,
+`custom-openai`, `ollama-cloud`, `ollama-native`, `firecrawl` and
+`ollama-cloud-web`.
 
 ## Features
 
 - **Anthropic OAuth (Teams/Enterprise)** — `anthropic-oauth` provider with a
   browser PKCE flow, loopback callback and pasted-callback fallback; a
   versioned risk notice gates the first sign-in; consumer subscriptions are
-  documented as unsupported (blocked by Anthropic since January 2026).
+  documented as unsupported (blocked by Anthropic for third-party use).
 - **Dynamic model discovery** — `display_name`/`description` on the
   Anthropic model list, and `GET /v1/model_catalog` (Codex-native shape) for
   Codex's `/model` picker.
@@ -41,21 +41,14 @@ before installing.
 - Installer end-to-end, ShellCheck, docs links and the OpenAPI contract gate
   run in CI.
 
-## Migration
-
-[Upgrading from v1 to v2.0.0](release-migration.md): replace removed provider
-rows with `custom-openai` (or delete them), fix routing rules that name a
-removed type, and move clients off the removed surfaces.
-
 ## Maintainer checklist (not part of the published notes)
 
-1. Merge the PR chain in order and confirm CI is green on `main`.
+1. Confirm CI is green on `main`.
 2. Tag `v2.0.0`; push tags; let Release publish the image and archives.
-3. After the image exists, pin it: `docker/compose.yaml` (`v1.24.0` →
-   `v2.0.0`), the `docker run` example in `docs/deployment.md`, and the
-   README quickstart. Do **not** pin before the tag exists — the image would
-   not resolve.
-4. Move `SECURITY.md`'s supported line to 2.x only.
+3. After the image exists, pin `v2.0.0` in `docker/compose.yaml`, the
+   `docker run` example in `docs/deployment.md`, and the README quickstart.
+   Do **not** pin before the tag exists — the image would not resolve.
+4. Set `SECURITY.md`'s supported line to 2.x only.
 5. Smoke: `/healthz`, bootstrap, wizard, Connect a CLI, one request from an
    installed CLI.
 6. Rename this file to the published release body (drop the draft/checklist

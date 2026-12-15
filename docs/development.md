@@ -278,8 +278,8 @@ its own.
 The pin moves after the image publishes, never with the tag: the tagged
 tree keeps pointing at the previous release's image, so a fresh
 `docker compose up` from any checkout always names a tag the registry can
-serve. Pinning first has stranded deployments before — a publish job that
-GitHub's billing check refused left the default image unpullable.
+serve. Pinning first can strand deployments when the publish job fails and
+the default image stays unpullable.
 
 Never commit a built `webui/dist/index.html`: it is a placeholder that lets
 a fresh clone compile without Node. `make webui-build` overwrites the
