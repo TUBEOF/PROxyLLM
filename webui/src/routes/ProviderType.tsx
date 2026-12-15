@@ -11,6 +11,7 @@ import { EmptyState, ErrorNote, PageHead, useAdminData, useMutation } from '../h
 import { Drawer, ConfirmDialog } from '../components/Overlays';
 import OAuthSignIn from '../components/OAuthSignIn';
 import RiskNoticeModal from '../components/RiskNoticeModal';
+import TagNamesEditor from '../components/TagNamesEditor';
 import { IconCheck, IconClose, IconPlus } from '../icons';
 
 // The how-to for an ollama.com session cookie lives in the repository's
@@ -47,6 +48,13 @@ function asStringMap(v: unknown): Record<string, string> {
     if (typeof val === 'string') out[k] = val;
   }
   return out;
+}
+
+// tagNamesFrom reads a provider's additional names out of a settings blob (an
+// array field beside the catalog's text fields).
+function tagNamesFrom(settings: unknown): string[] {
+  const raw = (settings as Record<string, unknown> | null)?.tag_names;
+  return Array.isArray(raw) ? raw.filter((name): name is string => typeof name === 'string') : [];
 }
 
 export default function ProviderTypePage() {
@@ -88,6 +96,12 @@ export default function ProviderTypePage() {
   // field): seeded alongside the string fields.
   const [aliasRows, setAliasRows] = useState<{ alias: string; target: string }[]>([]);
 
+  // Additional names (array field in the settings blob): managed by their own
+  // route, seeded alongside the string fields.
+  const [tagNames, setTagNames] = useState<string[]>([]);
+  const [tagNamesError, setTagNamesError] = useState<string | null>(null);
+  const saveTagNames = useMutation();
+
   // The catalog — which names the fields — and the detail — which carries their
   // values — arrive from two independent requests, and the detail is refetched
   // when the type changes while keeping its previous value until the new one
@@ -104,6 +118,7 @@ export default function ProviderTypePage() {
     for (const f of meta.settings_fields) seed[f.key] = savedSettings[f.key] ?? '';
     setSettingsForm(seed);
     setAliasRows(aliasRowsFrom(detail.data.settings));
+    setTagNames(tagNamesFrom(detail.data.settings));
     seededType.current = type;
   }, [type, meta, detail.loading, detail.data, savedSettings]);
 
@@ -146,6 +161,25 @@ export default function ProviderTypePage() {
       if (ok !== null) detail.reload();
     },
     [meta, settingsForm, aliasRows, saveSettings, type, detail],
+  );
+
+  // Additional names: their own route, so the settings save and the name
+  // list cannot overwrite each other.
+  const submitTagNames = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault();
+      // Empty rows are not-yet-typed drafts; the server refuses empty names.
+      const names = tagNames.map((name) => name.trim()).filter((name) => name !== '');
+      setTagNamesError(null);
+      const ok = await saveTagNames.run(() =>
+        apiCall('PUT', `/api/admin/provider-types/${encodeURIComponent(type)}/tag-names`, { tag_names: names }),
+      );
+      if (ok !== null) {
+        setTagNames(names);
+        detail.reload();
+      }
+    },
+    [tagNames, type, saveTagNames, detail],
   );
 
   // Add-account flow state.
@@ -413,6 +447,31 @@ export default function ProviderTypePage() {
               )}
               <button type="submit" className="btn btn-primary btn-sm" disabled={saveSettings.pending}>
                 Save settings
+              </button>
+            </fieldset>
+          </form>
+
+          {/* Additional names — alternative prefixes of this type's model IDs.
+              Their own form and route, so a settings save never rewrites the
+              list. */}
+          <form className="form" onSubmit={submitTagNames}>
+            <fieldset className="fieldset">
+              <legend>Additional names</legend>
+              <p className="hint" style={{ marginTop: 0 }}>
+                Alternative prefixes for this type&apos;s model IDs: a client that calls{' '}
+                <span className="mono">name/{'{'}model{'}'}</span> routes exactly like{' '}
+                <span className="mono">{meta.tag}/{'{'}model{'}'}</span> — same rules, capabilities and
+                accounts, and the response keeps the name the client sent. At most eight; each uses
+                lowercase letters, digits and hyphens.
+              </p>
+              {(tagNamesError ?? saveTagNames.error) !== null && (
+                <p role="alert" className="form-note">
+                  {tagNamesError ?? saveTagNames.error}
+                </p>
+              )}
+              <TagNamesEditor value={tagNames} onChange={setTagNames} disabled={saveTagNames.pending} />
+              <button type="submit" className="btn btn-primary btn-sm" disabled={saveTagNames.pending}>
+                Save names
               </button>
             </fieldset>
           </form>

@@ -24,3 +24,11 @@ func FixedTag(typ string) (string, bool) {
 	}
 	return "", false
 }
+
+// FixedTags returns every fixed model-identity tag (a copy: callers treat
+// the catalog as read-only).
+func FixedTags() []string {
+	out := make([]string, len(fixedTags))
+	copy(out, fixedTags)
+	return out
+}

@@ -101,6 +101,12 @@ type Config struct {
 	// resolves.
 	Aliases map[string]string
 
+	// TagAliases map a provider's additional names to its main tag: a
+	// request for "<name>/<model>" routes exactly like "<tag>/<model>".
+	// The map is one hop by construction (a target is a main tag, never
+	// another name — the admin write boundary refuses such a save).
+	TagAliases map[string]string
+
 	// KeyScopes maps client key ID → allowed model patterns; a key with
 	// no entry is unrestricted.
 	KeyScopes map[string][]string
@@ -176,6 +182,15 @@ func (r *Router) SetAliases(aliases map[string]string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cfg.Aliases = aliases
+}
+
+// SetTagAliases atomically replaces the live additional-name map (the admin
+// API's reload hook after a provider's names are saved — same live-swap
+// contract as SetAliases).
+func (r *Router) SetTagAliases(aliases map[string]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg.TagAliases = aliases
 }
 
 // SetStrategy atomically replaces the live global strategy (the admin
@@ -277,13 +292,36 @@ func (r *Router) AliasTarget(model string) (string, bool) {
 	return r.aliasTarget(model)
 }
 
+// tagAliasTarget resolves a model ID whose prefix is one of a provider's
+// additional names to the provider's main prefix ("ax/glm-5.3" →
+// "ollama-cloud/glm-5.3"). One hop only: the map's values are main tags,
+// never other names. A name without a "/" is not a model ID and stays put.
+func (r *Router) tagAliasTarget(model string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	prefix, rest, ok := strings.Cut(model, "/")
+	if !ok {
+		return "", false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	tag, ok := r.cfg.TagAliases[prefix]
+	if !ok {
+		return "", false
+	}
+	return tag + "/" + rest, true
+}
+
 // resolveWithTrace runs the deterministic pipeline:
 //
-//  1. key scope  — the key's allowed patterns must match the model
-//  2. alias      — the requested name maps to the configured primary
-//  3. rule match — exact before wildcard, priority before order
-//  4. capability — skip chain entries lacking a required capability
-//  5. health     — skip providers in cooldown
+//  1. key scope  — the key's allowed patterns must match the model in the
+//     spelling the client used or the provider's main-prefix spelling
+//  2. tag name   — the model's prefix maps to the provider's main prefix
+//  3. alias      — the requested name maps to the configured primary
+//  4. rule match — exact before wildcard, priority before order
+//  5. capability — skip chain entries lacking a required capability
+//  6. health     — skip providers in cooldown
 func (r *Router) resolveWithTrace(model string, required provider.Capabilities, keyID string, ctx context.Context) ([]ChainEntry, *Trace, error) {
 	trace := &Trace{}
 
@@ -297,19 +335,42 @@ func (r *Router) resolveWithTrace(model string, required provider.Capabilities, 
 		trace.ContextOverride(typed, base)
 	}
 
+	// A provider's additional names are alternative spellings of its model
+	// IDs: resolve the prefix up front so the key-scope check below covers
+	// the main-prefix spelling too, then record the rewrite as its own
+	// transition. One hop only.
+	tagModel, tagAliased := r.tagAliasTarget(model)
+
 	// Step 1: key scope. A key with patterns must match; a key with no
 	// entry is unrestricted. Checked against the TYPED name first, then
-	// also against the base name when a marker was stripped — an
-	// operator scope entry naming either form allows the request; a
-	// scope without either still rejects.
+	// also against the base name when a marker was stripped, and against
+	// the main-prefix spelling when the prefix is an additional name — an
+	// operator scope entry naming either form allows the request; a scope
+	// without any still rejects.
 	if pats := r.cfg.KeyScopes[keyID]; keyID != "" && len(pats) > 0 {
-		if !matchAny(typed, pats) && (!hadMarker || !matchAny(base, pats)) {
+		allowed := matchAny(typed, pats)
+		if !allowed && hadMarker {
+			allowed = matchAny(base, pats)
+		}
+		if !allowed && tagAliased {
+			allowed = matchAny(tagModel, pats)
+		}
+		if !allowed {
 			trace.add(Event{Type: EventRejected, Reason: "key scope: model not allowed for key", Model: model})
 			return nil, trace, noRoute(model)
 		}
 	}
 
-	// Step 2: alias resolution. The exact entry first; then the wildcard
+	// Step 2: additional provider names. The request then routes exactly
+	// like the main prefix — same alias resolution, rules, capabilities and
+	// accounts — and the client keeps the name it typed (the surfaces echo
+	// the requested ID).
+	if tagAliased {
+		trace.TagAlias(model, tagModel)
+		model = tagModel
+	}
+
+	// Step 3: alias resolution. The exact entry first; then the wildcard
 	// entries, the pattern with the most literal characters winning (ties:
 	// lexicographic — one deterministic answer). Claude Code fires auxiliary
 	// requests (the WebFetch apply call, the auto-mode classifier) with
@@ -325,7 +386,7 @@ func (r *Router) resolveWithTrace(model string, required provider.Capabilities, 
 		trace.add(Event{Type: EventAlias, From: requested, To: model})
 	}
 
-	// Step 3: rule matching. Exact matches beat wildcards; within a tier,
+	// Step 4: rule matching. Exact matches beat wildcards; within a tier,
 	// higher priority wins; registration order breaks remaining ties.
 	var rule Rule
 	rules, err := r.matchingRules(model)
@@ -353,7 +414,7 @@ func (r *Router) resolveWithTrace(model string, required provider.Capabilities, 
 		rule = rules[0]
 	}
 
-	// Step 4 (ADR-009): chain expansion. Each entry resolves as an exact
+	// Step 5 (ADR-009): chain expansion. Each entry resolves as an exact
 	// provider ID first (legacy rows whose id equals a type string keep
 	// their behavior); otherwise a known provider type expands to all its
 	// credentialed accounts in stable registry order. Every expansion and
@@ -364,7 +425,7 @@ func (r *Router) resolveWithTrace(model string, required provider.Capabilities, 
 		return nil, trace, noRoute(model)
 	}
 
-	// Step 5 (ADR-009): strategy. Round robin rotates the expanded
+	// Step 6 (ADR-009): strategy. Round robin rotates the expanded
 	// candidates by the per-rule counter BEFORE the capability/health
 	// filter — rotation never overrides the gates, it only reorders.
 	// The global strategy is written by SetStrategy under r.mu; read it
@@ -377,7 +438,7 @@ func (r *Router) resolveWithTrace(model string, required provider.Capabilities, 
 		entries = r.rotate(rule, entries, trace)
 	}
 
-	// Step 6: capability + health filter, recording every skip (never
+	// Step 7: capability + health filter, recording every skip (never
 	// silent). The filter loop is unchanged — it walks whatever order the
 	// strategy produced. Vision is not gated here: a vision request goes out, and
 	// a real upstream rejection (capability_gap) fails over to the executor's

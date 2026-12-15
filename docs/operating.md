@@ -78,6 +78,14 @@ The model identity a type contributes is its fixed tag
 (`ollama-cloud/glm-5.3`); it never changes, so the models a type imports keep
 their IDs.
 
+Both the type page and a custom provider's page carry **Additional names**:
+up to eight alternative model-ID prefixes. A client that calls
+`ax/glm-5.3` gets the same rules, capabilities and accounts as
+`ollama-cloud/glm-5.3`, and the response keeps the name the client sent. The
+names are independent of model aliases and do not appear in the model list.
+A name may not collide with any provider's prefix or with another provider's
+additional name — the save is refused instead of picking a winner.
+
 Codex accounts sign in with the device flow: start it, open the verification
 URL, enter the code. The account shows "sign-in required" until the token
 exists — and an unsigned account is excluded from routing, because sending

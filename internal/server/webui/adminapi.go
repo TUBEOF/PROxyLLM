@@ -170,6 +170,7 @@ func (a *AdminAPI) Handler() http.Handler {
 	mux.Handle("GET /api/admin/provider-types", a.sessions.RequireAdmin(http.HandlerFunc(a.listProviderTypes)))
 	mux.Handle("GET /api/admin/provider-types/{type}", a.sessions.RequireAdmin(http.HandlerFunc(a.getProviderType)))
 	mux.Handle("PUT /api/admin/provider-types/{type}/settings", a.sessions.RequireAdmin(http.HandlerFunc(a.putProviderTypeSettings)))
+	mux.Handle("PUT /api/admin/provider-types/{type}/tag-names", a.sessions.RequireAdmin(http.HandlerFunc(a.putProviderTypeTagNames)))
 	mux.Handle("POST /api/admin/provider-types/{type}/accounts", a.sessions.RequireAdmin(http.HandlerFunc(a.postProviderTypeAccount)))
 	mux.Handle("GET /api/admin/providers", a.sessions.RequireAdmin(http.HandlerFunc(a.listProviders)))
 	mux.Handle("PUT /api/admin/providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.putProvider)))
@@ -180,6 +181,7 @@ func (a *AdminAPI) Handler() http.Handler {
 	mux.Handle("POST /api/admin/custom-providers", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProvider)))
 	mux.Handle("GET /api/admin/custom-providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.getCustomProvider)))
 	mux.Handle("PUT /api/admin/custom-providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.putCustomProvider)))
+	mux.Handle("PUT /api/admin/custom-providers/{id}/tag-names", a.sessions.RequireAdmin(http.HandlerFunc(a.putCustomProviderTagNames)))
 	mux.Handle("POST /api/admin/custom-providers/{id}/accounts", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProviderAccount)))
 	// OAuth device flow: start surfaces the operator pair
 	// (user_code + verification URL); poll performs ONE issuer round trip
@@ -572,7 +574,11 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 	// an editable field. A config blob carrying a different tag is refused; a
 	// blob that does not name it keeps the row's stored tag.
 	if err == nil && existing.Type == ProviderTypeCustomOpenAI {
-		var stored, submitted struct {
+		var stored struct {
+			Tag      string   `json:"tag"`
+			TagNames []string `json:"tag_names"`
+		}
+		var submitted struct {
 			Tag string `json:"tag"`
 		}
 		_ = json.Unmarshal(existing.Config, &stored)
@@ -587,6 +593,16 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 				tag, _ := json.Marshal(stored.Tag)
 				blob["tag"] = tag
 				if merged, err := json.Marshal(blob); err == nil {
+					own = merged
+				}
+			}
+		}
+		// Additional names have their own route: a blob that omits them keeps
+		// the stored list, an explicitly empty list clears it.
+		var keys map[string]json.RawMessage
+		if json.Unmarshal(own, &keys) == nil {
+			if _, ok := keys["tag_names"]; !ok && len(stored.TagNames) > 0 {
+				if merged, merr := withTagNames(own, stored.TagNames); merr == nil {
 					own = merged
 				}
 			}
@@ -1016,13 +1032,29 @@ func (a *AdminAPI) putProviderTypeSettings(w http.ResponseWriter, r *http.Reques
 	if len(req.Settings) == 0 {
 		req.Settings = json.RawMessage("{}")
 	}
-	if _, err := ParseProviderConfig(typ, req.Settings); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	settings, err := a.store.GetProviderTypeSettings(r.Context())
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	// The extra names have their own route and the settings form does not
+	// carry them: preserve the stored list so a settings save cannot wipe it.
+	var submitted map[string]json.RawMessage
+	if json.Unmarshal(req.Settings, &submitted) == nil {
+		if _, ok := submitted["tag_names"]; !ok {
+			var stored struct {
+				TagNames []string `json:"tag_names"`
+			}
+			_ = json.Unmarshal(settings[typ], &stored)
+			if len(stored.TagNames) > 0 {
+				if merged, merr := withTagNames(req.Settings, stored.TagNames); merr == nil {
+					req.Settings = merged
+				}
+			}
+		}
+	}
+	if _, err := ParseProviderConfig(typ, req.Settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	settings[typ] = req.Settings
