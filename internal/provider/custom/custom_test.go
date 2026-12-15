@@ -335,3 +335,61 @@ func TestStream_DispatchFailure(t *testing.T) {
 		t.Errorf("HTTPStatus = %d, want 500", up.HTTPStatus)
 	}
 }
+
+// TestCustom_ListModelsReadsProviderEndpoint pins the per-provider model
+// list: the provider is constructed with its own endpoint (the row's
+// base_url), and ListModels GETs {endpoint}/models — two providers over
+// different endpoints report their own catalogs, never a shared one.
+func TestCustom_ListModelsReadsProviderEndpoint(t *testing.T) {
+	listServer := func(t *testing.T, ids ...string) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+				t.Errorf("request = %s %s, want GET /v1/models", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer "+testAPIKey {
+				t.Errorf("Authorization = %q, want Bearer %q", got, testAPIKey)
+			}
+			data := make([]map[string]string, 0, len(ids))
+			for _, id := range ids {
+				data = append(data, map[string]string{"id": id, "object": "model"})
+			}
+			body, err := json.Marshal(map[string]any{"object": "list", "data": data})
+			if err != nil {
+				t.Fatalf("marshal model list: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			mustWrite(t, w, body)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	names := func(models []provider.ModelInfo) []string {
+		out := make([]string, 0, len(models))
+		for _, m := range models {
+			out = append(out, m.Name)
+		}
+		return out
+	}
+
+	alpha := listServer(t, "alpha-1", "alpha-2")
+	beta := listServer(t, "beta-1")
+
+	gotAlpha, err := custom.New("custom-a", alpha.URL+"/v1", testAPIKey, provider.Capabilities{}).ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels(alpha): %v", err)
+	}
+	if want := []string{"alpha-1", "alpha-2"}; !reflect.DeepEqual(names(gotAlpha), want) {
+		t.Errorf("alpha models = %v, want %v", names(gotAlpha), want)
+	}
+
+	gotBeta, err := custom.New("custom-b", beta.URL+"/v1", testAPIKey, provider.Capabilities{}).ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels(beta): %v", err)
+	}
+	if want := []string{"beta-1"}; !reflect.DeepEqual(names(gotBeta), want) {
+		t.Errorf("beta models = %v, want %v", names(gotBeta), want)
+	}
+}

@@ -264,9 +264,10 @@ rejects unknown fields and trailing data, requires `base_url` for
 `custom-openai` and `issuer` for `codex-oauth`, refuses the other type's URL
 field, and validates `model_prefix` (lowercase letters, digits and hyphens,
 at most 64 characters) and the alias map (both sides non-empty).
-`tag` and `logo` are `custom-openai` fields: the tag has the model-prefix
-shape and must be unique among custom providers, the logo is a short plain
-text mark (max 32 characters, no control characters).
+`tag` and `logo` are `custom-openai` fields: the tag is the provider's model
+prefix (its models import as `<tag>/<model>`) and must be unique among custom
+providers, the logo is a short plain text mark (max 32 characters, no control
+characters).
 
 Capability pins are limited to the seven known names — `streaming`, `tools`,
 `vision`, `web_search`, `web_fetch`, `code_execution`, `thinking` — and
