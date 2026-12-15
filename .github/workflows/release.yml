@@ -2,7 +2,8 @@ name: Release
 
 # Tag-triggered release pipeline:
 #   1. perf-budget gate
-#   2. GoReleaser: archives + multi-arch GHCR images
+#   2. release guards: the compose default names the tag, the image label is free
+#   3. GoReleaser: prerelease, archives + multi-arch GHCR images
 
 on:
   push:
@@ -51,6 +52,30 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      # The operator bumps the compose default before setting the tag, so
+      # the tagged tree names the image it publishes. A tree whose default
+      # carries another version stops here.
+      - name: check the compose default names the release
+        run: python3 -I .github/scripts/check_release.py compose --tag "$GITHUB_REF_NAME" --file docker/compose.yaml
+
+      # A version's image label is immutable, so ask GHCR for the manifest
+      # before GoReleaser pushes anything: 200 stops the run, and so does
+      # every status other than 404 — an unreachable or unauthorized
+      # registry must not read as "free".
+      - name: check the image label is free
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          token=$(curl -fsS -u "${GITHUB_ACTOR}:${GHCR_TOKEN}" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:tubeof/proxyllm:pull" \
+            | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["token"])')
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --head \
+            -H "Authorization: Bearer ${token}" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/tubeof/proxyllm/manifests/${GITHUB_REF_NAME}")
+          python3 -I .github/scripts/check_release.py registry \
+            --tag "${GITHUB_REF_NAME}" --status "${status}"
 
       # QEMU + buildx for the arm64 image leg; login before GoReleaser
       # because its publish phase pushes during the run.
