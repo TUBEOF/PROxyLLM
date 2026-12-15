@@ -3,6 +3,7 @@ package webui
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/storage"
@@ -28,6 +29,9 @@ func TestOnboarding_StatusAndProgress(t *testing.T) {
 	fresh := get()
 	if !fresh.NeedsSetup {
 		t.Fatal("a fresh instance must need setup")
+	}
+	if fresh.HasState {
+		t.Fatal("a fresh instance must not carry persisted onboarding state")
 	}
 	if fresh.Counts.Providers != 0 || fresh.Counts.Models != 0 || fresh.Counts.ClientKeys != 0 {
 		t.Fatalf("fresh counts = %+v, want zero", fresh.Counts)
@@ -63,6 +67,9 @@ func TestOnboarding_StatusAndProgress(t *testing.T) {
 	if len(progress.State.Completed) != 6 || progress.State.Version != storage.OnboardingStateVersion {
 		t.Fatalf("state = %+v, want the six completed steps", progress.State)
 	}
+	if !progress.HasState {
+		t.Fatal("a written state must be reported as present")
+	}
 
 	w = e.authedCall(t, http.MethodPut, "/api/admin/onboarding",
 		`{"completed":["not-a-step"]}`, s)
@@ -73,5 +80,56 @@ func TestOnboarding_StatusAndProgress(t *testing.T) {
 	assertStatus(t, w, http.StatusOK, "dismiss")
 	if get().NeedsSetup {
 		t.Fatal("a dismissed wizard must not reopen on its own")
+	}
+}
+
+// A dismissed or completed wizard is final: a write that would return it to
+// progress is refused with a conflict, and the stored state stays final.
+func TestPutOnboarding_CannotClearDismissed(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	get := func() onboardingResponseDTO {
+		t.Helper()
+		w := e.authedCall(t, http.MethodGet, "/api/admin/onboarding", "", s)
+		assertStatus(t, w, http.StatusOK, "onboarding status")
+		var got onboardingResponseDTO
+		decodeJSON(t, w, &got)
+		return got
+	}
+
+	w := e.authedCall(t, http.MethodPut, "/api/admin/onboarding", `{"dismissed":true}`, s)
+	assertStatus(t, w, http.StatusOK, "dismiss")
+	if !get().State.Dismissed {
+		t.Fatal("the dismissal must be stored")
+	}
+
+	w = e.authedCall(t, http.MethodPut, "/api/admin/onboarding",
+		`{"completed":[],"dismissed":false,"completed_at":0}`, s)
+	assertStatus(t, w, http.StatusConflict, "reopen dismissed")
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	decodeJSON(t, w, &refusal)
+	if !strings.Contains(refusal.Error, "final") {
+		t.Fatalf("refusal = %q, want a message naming the final state", refusal.Error)
+	}
+	if st := get().State; !st.Dismissed || st.CompletedAt != 0 {
+		t.Fatalf("state = %+v, want the dismissal intact", st)
+	}
+
+	// A final state may move between final shapes, but never leave them.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/onboarding",
+		`{"completed":["done"],"dismissed":false,"completed_at":123}`, s)
+	assertStatus(t, w, http.StatusOK, "complete after dismiss")
+	if st := get().State; st.CompletedAt != 123 || st.Dismissed {
+		t.Fatalf("state = %+v, want the completion stored", st)
+	}
+
+	w = e.authedCall(t, http.MethodPut, "/api/admin/onboarding",
+		`{"completed":["provider"],"dismissed":false,"completed_at":0}`, s)
+	assertStatus(t, w, http.StatusConflict, "reopen completed")
+	if st := get().State; st.CompletedAt != 123 {
+		t.Fatalf("completed_at = %d, want 123 after the refused write", st.CompletedAt)
 	}
 }
