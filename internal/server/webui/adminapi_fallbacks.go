@@ -7,6 +7,7 @@ package webui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/tubeof/proxyllm/internal/storage"
@@ -146,6 +147,105 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// ---------------------------------------------------------------------------
+// Per-model fallbacks
+// ---------------------------------------------------------------------------
+
+// maxModelFallbackTargets caps one source model's list. A longer chain is
+// an operator mistake, not a routing plan: each target is a full upstream
+// round trip on the same request.
+const maxModelFallbackTargets = 8
+
+// modelFallbackDTO is the wire shape of one source model's ordered fallback
+// list. GET without ?model answers {"fallbacks":[…]} of these.
+type modelFallbackDTO struct {
+	Model   string   `json:"model"`
+	Targets []string `json:"targets"`
+}
+
+// getModelFallbacks serves one source's list when ?model= names it, or every
+// saved list for the console.
+func (a *AdminAPI) getModelFallbacks(w http.ResponseWriter, r *http.Request) {
+	if source := r.URL.Query().Get("model"); source != "" {
+		targets, err := a.store.GetModelFallbacks(r.Context(), source)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, modelFallbackDTO{Model: source, Targets: nonNil(targets)})
+		return
+	}
+	groups, err := a.store.ListModelFallbacks(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	out := make([]modelFallbackDTO, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, modelFallbackDTO{Model: g.Source, Targets: nonNil(g.Targets)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fallbacks": out})
+}
+
+// putModelFallbacks validates and replaces one source model's list. The
+// validation lives here, at the write boundary: a typo must fail the save,
+// never silently skip at request time.
+func (a *AdminAPI) putModelFallbacks(w http.ResponseWriter, r *http.Request) {
+	var req modelFallbackDTO
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := a.validateModelFallbacks(r.Context(), req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.store.PutModelFallbacks(r.Context(), req.Model, req.Targets); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if a.reloadModelFallbacks != nil {
+		a.reloadModelFallbacks()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// validateModelFallbacks enforces the list's invariants: a known source,
+// at most maxModelFallbackTargets known targets, no self-reference, and
+// every target on a different provider than the source (a same-provider
+// "fallback" is the same account failing again).
+func (a *AdminAPI) validateModelFallbacks(ctx context.Context, req modelFallbackDTO) error {
+	if req.Model == "" {
+		return errors.New("model is required")
+	}
+	source, err := a.store.GetModel(ctx, req.Model)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return errors.New("model " + req.Model + " is not a known model")
+		}
+		return err
+	}
+	if len(req.Targets) > maxModelFallbackTargets {
+		return fmt.Errorf("at most %d fallback targets are allowed", maxModelFallbackTargets)
+	}
+	for _, target := range req.Targets {
+		if target == req.Model {
+			return errors.New("target model " + target + " is the source model")
+		}
+		row, err := a.store.GetModel(ctx, target)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return errors.New("target model " + target + " is not a known model")
+			}
+			return err
+		}
+		if row.ProviderID == source.ProviderID {
+			return errors.New("target model " + target + " belongs to the same provider as " + req.Model)
+		}
+	}
+	return nil
 }
 
 // modelSyncDTO is the wire shape of the sync config + last-run state.

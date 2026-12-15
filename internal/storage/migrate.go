@@ -197,6 +197,21 @@ var migrations = []string{
 	// read as active. Historical request_logs.client_key_id strings are
 	// untouched (no foreign key); their name projection falls back to the id.
 	`DELETE FROM client_keys WHERE revoked = 1;`,
+
+	// v10: operator-defined per-model fallbacks. A source model names an
+	// ordered list of target models, and one row per (source, position,
+	// target) keeps that order without a JSON blob; a put replaces the
+	// source's rows in one transaction. The relation is one-way by
+	// construction (rows hang off the source). ON DELETE CASCADE keeps the
+	// list consistent when a model row disappears — including a provider
+	// deletion's cascade through its model rows. Append-only: earlier
+	// statements are never edited.
+	`CREATE TABLE IF NOT EXISTS model_fallbacks (
+		source_model_id TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+		position        INTEGER NOT NULL,
+		target_model_id TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+		PRIMARY KEY (source_model_id, position)
+	);`,
 }
 
 func (s *Store) migrate() error {

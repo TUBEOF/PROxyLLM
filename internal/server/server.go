@@ -154,6 +154,14 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 	aliases := loadModelAliases(context.Background(), store, logger)
 	tagAliases := loadTagAliases(context.Background(), store, logger)
 
+	// Per-model fallbacks (one-way, operator-ordered) ride the same DB
+	// layer: a read failure at startup logs and starts empty, never a
+	// startup death — the reload path keeps the last known-good map.
+	modelFallbacks, err := loadModelFallbacks(context.Background(), store)
+	if err != nil {
+		logger.Error("model fallbacks unreadable — routing without them", "error", err)
+	}
+
 	health := routing.NewHealthTracker()
 	globalStrategy := routing.Strategy(storage.DefaultRoutingStrategy)
 	if stored, err := store.GetRoutingStrategy(context.Background()); err != nil {
@@ -164,7 +172,7 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 	} else {
 		globalStrategy = routing.Strategy(stored)
 	}
-	router := routing.NewRouter(routing.Config{Rules: rules, Aliases: aliases, TagAliases: tagAliases, GlobalStrategy: globalStrategy},
+	router := routing.NewRouter(routing.Config{Rules: rules, Aliases: aliases, TagAliases: tagAliases, GlobalStrategy: globalStrategy, ModelFallbacks: modelFallbacks},
 		routing.WithRegistry(reg),
 		routing.WithHealth(health),
 		// ADR-011 implicit model routes: a models-table row routes its
@@ -383,6 +391,15 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 				exec.SetEmulator(emu)
 				handler.SetWebToolFamilies(routing.WebToolFamilies(emu))
 			},
+			ReloadModelFallbacks: func() {
+				// A model-fallback write swaps the live per-model lists —
+				// same last-known-good contract: a failed read keeps them.
+				if lists, err := loadModelFallbacks(context.Background(), store); err != nil {
+					logger.Error("model fallback reload failed; keeping last known-good lists", "error", err)
+				} else {
+					router.SetModelFallbacks(lists)
+				}
+			},
 			SyncNow: func(ctx context.Context) (storage.ModelSyncState, error) {
 				return modelsync.New(store, reg, logger).Run(ctx)
 			},
@@ -584,6 +601,21 @@ func loadModelAliases(ctx context.Context, store *storage.Store, logger *slog.Lo
 		}
 	}
 	return clean
+}
+
+// loadModelFallbacks reads the stored per-model fallback lists into the
+// router's live map. The error is returned so the reload path can keep the
+// last known-good map; startup logs it and routes without fallbacks.
+func loadModelFallbacks(ctx context.Context, store *storage.Store) (map[string][]string, error) {
+	groups, err := store.ListModelFallbacks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(groups))
+	for _, g := range groups {
+		out[g.Source] = g.Targets
+	}
+	return out, nil
 }
 
 // loadTagAliases builds the router's additional-name map: every provider's
