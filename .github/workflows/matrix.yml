@@ -65,9 +65,21 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # The web-tool history cell restores a result the client wire does not
+      # carry; like the cache tests, it runs against a real Redis.
+      redis:
+        image: redis:8
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       MOCKSERVER_URL: http://127.0.0.1:1080
       DATABASE_URL: postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable
+      REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

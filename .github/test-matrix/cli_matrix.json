@@ -29,6 +29,7 @@
     "toolsearch_flow",
     "web_original_name",
     "web_own_tools",
+    "web_followup",
     "installer",
     "model_catalog"
   ],
@@ -56,7 +57,8 @@
       "toolsearch_flow",
       "web_turn2",
       "web_original_name",
-      "web_own_tools"
+      "web_own_tools",
+      "web_followup"
     ],
     "long": [
       "multi_turn",
@@ -471,6 +473,23 @@
       "scenario": "model_catalog",
       "status": "skipped",
       "note": "OpenCode resolves custom-provider models from the static models block in opencode.json; it never reads Codex's /v1/model_catalog (ADR-023)"
+    },
+    {
+      "client": "claude-code",
+      "scenario": "web_followup",
+      "status": "green"
+    },
+    {
+      "client": "codex",
+      "scenario": "web_followup",
+      "status": "skipped",
+      "note": "plain-start Codex sends its turns over the Responses wire; the replayed web_search_call history is not the Messages server-tool replay this cell records"
+    },
+    {
+      "client": "opencode",
+      "scenario": "web_followup",
+      "status": "skipped",
+      "note": "no verified plain-start replay of the proxy-rendered server_tool_use + web_search_tool_result blocks in this client's next request; Claude Code's is the recorded shape"
     }
   ]
 }

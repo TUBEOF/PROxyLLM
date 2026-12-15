@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	openaioption "github.com/openai/openai-go/v3/option"
 
 	"github.com/tubeof/proxyllm/internal/auth"
+	"github.com/tubeof/proxyllm/internal/cache"
 	"github.com/tubeof/proxyllm/internal/config"
 	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/provider"
@@ -82,7 +84,7 @@ func allCaps() provider.Capabilities {
 // the expectations afterwards (after a Reset, which the harness performs).
 func newMatrixEnv(t *testing.T, ups ...upstream) *matrixEnv {
 	t.Helper()
-	return buildMatrixEnv(t, nil, ups...)
+	return buildMatrixEnv(t, nil, nil, ups...)
 }
 
 // newMatrixEnvEmulated assembles the same proxy with the web-tool emulator
@@ -91,16 +93,44 @@ func newMatrixEnv(t *testing.T, ups ...upstream) *matrixEnv {
 // web-tool backend.
 func newMatrixEnvEmulated(t *testing.T, ups ...upstream) *matrixEnv {
 	t.Helper()
-	return buildMatrixEnv(t, func(base string) routing.Emulator {
-		emu := firecrawl.NewEmulator(base, "simulated-key", nil)
-		return routing.NewEmulatorPool([]routing.Emulator{emu}, []routing.Emulator{emu})
-	}, ups...)
+	return buildMatrixEnv(t, emulatedPool, nil, ups...)
+}
+
+// newMatrixEnvEmulatedCached is newMatrixEnvEmulated with the tool-result
+// cache wired the way the server wires it from REDIS_URL: every answered
+// web-tool call is stored, and a later request's history restores the
+// content the client wire does not carry. The local default matches the
+// development instance the other Redis-backed tests use.
+func newMatrixEnvEmulatedCached(t *testing.T, ups ...upstream) *matrixEnv {
+	t.Helper()
+	url := os.Getenv("REDIS_URL")
+	if url == "" {
+		url = "redis://127.0.0.1:6379/0"
+	}
+	c, err := cache.New(url, nil)
+	if err != nil {
+		t.Fatalf("cache.New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, _, err := c.Get(ctx, "matrix-cache-probe", "probe"); err != nil {
+		t.Fatalf("Redis (REDIS_URL or the local default) is not reachable: %v", err)
+	}
+	return buildMatrixEnv(t, emulatedPool, c, ups...)
+}
+
+// emulatedPool points the web-tool emulator at the MockServer base URL.
+func emulatedPool(base string) routing.Emulator {
+	emu := firecrawl.NewEmulator(base, "simulated-key", nil)
+	return routing.NewEmulatorPool([]routing.Emulator{emu}, []routing.Emulator{emu})
 }
 
 // buildMatrixEnv assembles the proxy; emuFactory (nil for none) receives the
 // MockServer base URL so the web-tool backend and the expectations share one
-// instance.
-func buildMatrixEnv(t *testing.T, emuFactory func(base string) routing.Emulator, ups ...upstream) *matrixEnv {
+// instance, and toolCache (nil for none) backs the cross-turn tool-result
+// store.
+func buildMatrixEnv(t *testing.T, emuFactory func(base string) routing.Emulator, toolCache *cache.Cache, ups ...upstream) *matrixEnv {
 	t.Helper()
 	ms := mockserver.New(t)
 	ms.Reset(t)
@@ -148,6 +178,7 @@ func buildMatrixEnv(t *testing.T, emuFactory func(base string) routing.Emulator,
 		Registry:     reg,
 		Health:       health,
 		Emulator:     emu,
+		Cache:        toolCache,
 		RetrySleeper: func(time.Duration) {},
 		// The shipped learning contract rides with the assembly (the server
 		// wires learnCapabilityGap, which persists vision:false through
