@@ -148,6 +148,13 @@ type ExecutorConfig struct {
 	// the Retry-After/hourly behavior.
 	QuotaWindow func(providerID, window string) (time.Time, bool)
 
+	// ModelFallbackSource resolves the model a request names to the model ID
+	// the router routed it as (the context marker stripped, an additional
+	// provider name rewritten, an alias resolved). The per-model lists are
+	// stored on that row, so an aliased request finds its list. Nil reads the
+	// request's own model. The client keeps the name it typed.
+	ModelFallbackSource func(model string) string
+
 	// ModelFallbackTargets returns the model IDs linked as fallbacks to the
 	// source model, in the operator's stored order. The executor consults it
 	// only after the chain is exhausted — the links are not extra chain

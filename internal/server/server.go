@@ -240,10 +240,13 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 		// (the account usage snapshot's reset), not at the hourly re-probe —
 		// an exhausted session is not going to serve before it resets.
 		QuotaWindow: accountUsageWindow(store),
-		// Linked per-model fallbacks: the executor reads the router's live
-		// per-model lists once the chain is exhausted and resolves each target
-		// model ID through its row (provider + wire name). Both reads are live,
-		// so a saved list edit applies without restart.
+		// Linked per-model fallbacks: the source is the model the router routed
+		// the request as (alias, additional name and context marker resolved),
+		// so an aliased request finds the list stored on its canonical row. The
+		// executor reads the router's live lists once the chain is exhausted and
+		// resolves each target model ID through its row (provider + wire name).
+		// Both reads are live, so a saved list edit applies without restart.
+		ModelFallbackSource:  router.RoutedModel,
 		ModelFallbackTargets: router.ModelFallbacks,
 		ModelFallbackEntry: func(ctx context.Context, modelID string) (routing.ChainEntry, bool) {
 			row, err := store.GetModel(ctx, modelID)
