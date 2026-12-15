@@ -201,24 +201,34 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 			rest := make([]ir.Part, 0, len(m.Parts))
 			hasResult := false
 			for _, p := range m.Parts {
-				tr, ok := p.(ir.ToolResultPart)
-				if !ok {
-					rest = append(rest, p)
-					continue
-				}
-				hasResult = true
-				tm := wireMessage{Role: "tool"}
-				for _, cp := range tr.Content {
-					switch cpt := cp.(type) {
-					case ir.TextPart:
-						tm.Content += cpt.Text
-					case ir.ImagePart:
-						if cpt.Source == "base64" {
-							tm.Images = append(tm.Images, cpt.Data)
+				switch pt := p.(type) {
+				case ir.ToolResultPart:
+					hasResult = true
+					tm := wireMessage{Role: "tool"}
+					for _, cp := range pt.Content {
+						switch cpt := cp.(type) {
+						case ir.TextPart:
+							tm.Content += cpt.Text
+						case ir.ImagePart:
+							if cpt.Source == "base64" {
+								tm.Images = append(tm.Images, cpt.Data)
+							}
 						}
 					}
+					w.Messages = append(w.Messages, tm)
+				case ir.ServerToolResultPart:
+					// A replayed server-tool result: /api/chat names the tool on
+					// the result message and carries the model-facing payload in
+					// content (docs/api.md at b207a5a, read 2026-12-15).
+					hasResult = true
+					w.Messages = append(w.Messages, wireMessage{
+						Role:     "tool",
+						ToolName: pt.ToolName,
+						Content:  ir.ServerToolResultPayload(ir.ToolCallPart{ID: pt.ToolUseID, Name: pt.ToolName}, pt),
+					})
+				default:
+					rest = append(rest, p)
 				}
-				w.Messages = append(w.Messages, tm)
 			}
 			if !hasResult || len(rest) > 0 {
 				um := wireMessage{Role: "user"}
@@ -265,6 +275,15 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 				case ir.ThinkingPart:
 					wm.Thinking = pt.Thinking
 				case ir.ToolCallPart:
+					wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
+						Function: wireToolCallFunction{
+							Name:      pt.Name,
+							Arguments: json.RawMessage(pt.Input),
+						},
+					})
+				case ir.ServerToolUsePart:
+					// A replayed server-tool call keeps the client tool-call
+					// shape: function name plus object arguments, no id.
 					wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
 						Function: wireToolCallFunction{
 							Name:      pt.Name,
@@ -411,10 +430,11 @@ type wireMessage struct {
 	Images    []string       `json:"images,omitempty"`
 	Thinking  string         `json:"thinking,omitempty"`
 	ToolCalls []wireToolCall `json:"tool_calls,omitempty"`
+	ToolName  string         `json:"tool_name,omitempty"`
 }
 
-// wireToolCall mirrors Ollama's response tool_calls entries: function-shaped
-// with OBJECT arguments. Requests never carry tool_calls entries.
+// wireToolCall mirrors Ollama's tool_calls entries: function-shaped with
+// OBJECT arguments, in responses and in a replayed assistant turn.
 type wireToolCall struct {
 	Function wireToolCallFunction `json:"function"`
 }
