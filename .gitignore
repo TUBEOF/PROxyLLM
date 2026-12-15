@@ -11,9 +11,6 @@ coverage.txt
 
 # Data & secrets — never commit
 /data/
-*.db
-*.db-shm
-*.db-wal
 *.key
 .env
 .env.*
