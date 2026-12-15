@@ -10,6 +10,7 @@ const Login = lazy(() => import('./routes/Login'));
 const Overview = lazy(() => import('./routes/Overview'));
 const Providers = lazy(() => import('./routes/Providers'));
 const ProviderType = lazy(() => import('./routes/ProviderType'));
+const CustomProvider = lazy(() => import('./routes/CustomProvider'));
 const Models = lazy(() => import('./routes/Models'));
 const Routing = lazy(() => import('./routes/Routing'));
 const Logs = lazy(() => import('./routes/Logs'));
@@ -34,6 +35,7 @@ export default function App() {
           <Route index element={<Overview />} />
           <Route path="quota" element={<Quota />} />
           <Route path="providers" element={<Providers />} />
+          <Route path="providers/custom/:id" element={<CustomProvider />} />
           <Route path="providers/:type" element={<ProviderType />} />
           <Route path="models" element={<Models />} />
           <Route path="routing" element={<Routing />} />

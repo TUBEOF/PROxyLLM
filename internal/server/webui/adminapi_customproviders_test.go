@@ -1,0 +1,271 @@
+package webui
+
+// Tests for the custom-provider surface: an OpenAI-compatible endpoint is a
+// provider of its own (its address in its own row config, never in the shared
+// type settings every custom-openai account used to read), its key rides the
+// encrypted token store, and the type disappears from the console catalog.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestPostCustomProvider_CreatesProviderWithOwnEndpoint(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	const (
+		endpoint = "https://api.openai.com/v1"
+		apiKey   = "sk-custom-secret-value"
+	)
+	body := fmt.Sprintf(`{"name":"My Provider","endpoint":%q,"api_key":%q,`+
+		`"logo":"MP","tag":"my-provider",`+
+		`"capabilities":{"streaming":true,"tools":true,"vision":false,"thinking":true}}`,
+		endpoint, apiKey)
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers", body, s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+
+	var resp struct {
+		Provider struct {
+			ID      string          `json:"id"`
+			Type    string          `json:"type"`
+			Name    string          `json:"name"`
+			Config  json.RawMessage `json:"config"`
+			Enabled bool            `json:"enabled"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &resp)
+	if resp.Provider.ID == "" {
+		t.Fatal("server must mint the provider id")
+	}
+	if resp.Provider.Type != ProviderTypeCustomOpenAI {
+		t.Errorf("provider type = %q, want %q", resp.Provider.Type, ProviderTypeCustomOpenAI)
+	}
+	if resp.Provider.Name != "My Provider" {
+		t.Errorf("provider name = %q, want My Provider", resp.Provider.Name)
+	}
+	if strings.Contains(w.Body.String(), apiKey) {
+		t.Error("the response must not carry the API key")
+	}
+
+	row, err := e.st.GetProvider(ctx, resp.Provider.ID)
+	if err != nil {
+		t.Fatalf("stored provider: %v", err)
+	}
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+	if err != nil {
+		t.Fatalf("stored config does not parse: %v", err)
+	}
+	if cfg.BaseURL != endpoint {
+		t.Errorf("stored base_url = %q, want %q (the endpoint belongs to the provider row)", cfg.BaseURL, endpoint)
+	}
+	if cfg.Tag != "my-provider" {
+		t.Errorf("stored tag = %q, want my-provider", cfg.Tag)
+	}
+	if cfg.Logo != "MP" {
+		t.Errorf("stored logo = %q, want MP", cfg.Logo)
+	}
+	if !cfg.Capabilities["streaming"] || !cfg.Capabilities["tools"] || !cfg.Capabilities["thinking"] || cfg.Capabilities["vision"] {
+		t.Errorf("stored capabilities = %v, want streaming/tools/thinking on and vision off", cfg.Capabilities)
+	}
+	if strings.Contains(string(row.Config), apiKey) {
+		t.Error("the config blob must not carry the API key")
+	}
+
+	// The key lands in the encrypted token store (the same kind every other
+	// provider account uses), not in the config or the type settings.
+	tok, err := e.st.GetProviderToken(ctx, resp.Provider.ID, "access_token")
+	if err != nil {
+		t.Fatalf("stored access token: %v", err)
+	}
+	if string(tok.Secret) != apiKey {
+		t.Error("stored token does not match the submitted key")
+	}
+	settings, err := e.st.GetProviderTypeSettings(ctx)
+	if err != nil {
+		t.Fatalf("type settings: %v", err)
+	}
+	if blob, ok := settings[ProviderTypeCustomOpenAI]; ok && strings.Contains(string(blob), endpoint) {
+		t.Error("the endpoint must not land in the shared type settings")
+	}
+}
+
+func TestPostCustomProvider_RefusesPrivateURLWithoutSwitch(t *testing.T) {
+	t.Setenv(OptOutEnv, "")
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	body := `{"name":"Private","endpoint":"http://127.0.0.1:8080/v1","tag":"private"}`
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers", body, s)
+	assertStatus(t, w, http.StatusBadRequest, "private endpoint without opt-out")
+
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("rejected create left %d provider row(s) behind", len(rows))
+	}
+}
+
+func TestProviderCatalog_HasNoCustomOpenAIEntry(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	w := e.authedCall(t, http.MethodGet, "/api/admin/provider-types", "", s)
+	assertStatus(t, w, http.StatusOK, "catalog")
+	var resp struct {
+		Types []struct {
+			Type string `json:"type"`
+		} `json:"types"`
+	}
+	decodeJSON(t, w, &resp)
+	if len(resp.Types) == 0 {
+		t.Fatal("catalog is empty")
+	}
+	for _, pt := range resp.Types {
+		if pt.Type == ProviderTypeCustomOpenAI {
+			t.Errorf("catalog still offers %q; a custom provider is created through its own form", ProviderTypeCustomOpenAI)
+		}
+	}
+}
+
+// Editing the provider's settings applies them to every key in the group:
+// the endpoint belongs to the provider, not to one account row.
+func TestCustomProvider_SettingsApplyToEveryKey(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Editable","endpoint":"https://api.openai.com/v1","tag":"editable"}`, s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers/"+created.Provider.ID+"/accounts",
+		`{"name":"Second key","api_key":"sk-second"}`, s)
+	assertStatus(t, w, http.StatusOK, "add key")
+	var added struct {
+		Account struct {
+			ID string `json:"id"`
+		} `json:"account"`
+	}
+	decodeJSON(t, w, &added)
+
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID,
+		`{"name":"Renamed","endpoint":"https://api.anthropic.com/v1","tag":"editable",`+
+			`"logo":"RN","capabilities":{"streaming":true,"tools":false,"vision":true,"thinking":false}}`, s)
+	assertStatus(t, w, http.StatusOK, "update settings")
+
+	for _, id := range []string{created.Provider.ID, added.Account.ID} {
+		row, err := e.st.GetProvider(ctx, id)
+		if err != nil {
+			t.Fatalf("stored key %s: %v", id, err)
+		}
+		cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+		if err != nil {
+			t.Fatalf("key %s config: %v", id, err)
+		}
+		if cfg.BaseURL != "https://api.anthropic.com/v1" || cfg.Logo != "RN" {
+			t.Errorf("key %s config = %+v, want the edited endpoint and logo", id, cfg)
+		}
+		if !cfg.Capabilities["vision"] || cfg.Capabilities["tools"] {
+			t.Errorf("key %s capabilities = %v, want vision on and tools off", id, cfg.Capabilities)
+		}
+	}
+
+	row, err := e.st.GetProvider(ctx, created.Provider.ID)
+	if err != nil {
+		t.Fatalf("display row: %v", err)
+	}
+	if row.Name != "Renamed" {
+		t.Errorf("display row name = %q, want Renamed", row.Name)
+	}
+}
+
+// A second key joins the provider the first key created: same endpoint, same
+// tag, its own encrypted credential. The page resolves the group from any of
+// its member rows.
+func TestCustomProvider_AdditionalKeySharesTheEndpoint(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	const endpoint = "https://api.openai.com/v1"
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		fmt.Sprintf(`{"name":"Grouped","endpoint":%q,"api_key":"sk-first","tag":"grouped"}`, endpoint), s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers/"+created.Provider.ID+"/accounts",
+		`{"name":"Second key","api_key":"sk-second"}`, s)
+	assertStatus(t, w, http.StatusOK, "add key")
+	var added struct {
+		Account struct {
+			ID            string `json:"id"`
+			Type          string `json:"type"`
+			Name          string `json:"name"`
+			HasCredential bool   `json:"has_credential"`
+		} `json:"account"`
+	}
+	decodeJSON(t, w, &added)
+	if added.Account.ID == "" || added.Account.Type != ProviderTypeCustomOpenAI || !added.Account.HasCredential {
+		t.Fatalf("added account = %+v, want a credential-bearing custom-openai row", added.Account)
+	}
+	if added.Account.ID == created.Provider.ID {
+		t.Fatal("the additional key must be its own provider row")
+	}
+
+	second, err := e.st.GetProvider(ctx, added.Account.ID)
+	if err != nil {
+		t.Fatalf("stored second key: %v", err)
+	}
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, second.Config)
+	if err != nil {
+		t.Fatalf("second key config: %v", err)
+	}
+	if cfg.BaseURL != endpoint || cfg.Tag != "grouped" {
+		t.Errorf("second key config = %+v, want endpoint %q and tag grouped", cfg, endpoint)
+	}
+	tok, err := e.st.GetProviderToken(ctx, added.Account.ID, "access_token")
+	if err != nil || string(tok.Secret) != "sk-second" {
+		t.Errorf("second key credential not stored encrypted: %v", err)
+	}
+
+	// The detail endpoint resolves the whole group from either member.
+	for _, id := range []string{created.Provider.ID, added.Account.ID} {
+		w = e.authedCall(t, http.MethodGet, "/api/admin/custom-providers/"+id, "", s)
+		assertStatus(t, w, http.StatusOK, "detail "+id)
+		var detail struct {
+			Settings struct {
+				Endpoint string `json:"endpoint"`
+				Tag      string `json:"tag"`
+			} `json:"settings"`
+			Accounts []struct {
+				ID string `json:"id"`
+			} `json:"accounts"`
+		}
+		decodeJSON(t, w, &detail)
+		if detail.Settings.Endpoint != endpoint || detail.Settings.Tag != "grouped" {
+			t.Errorf("detail %s settings = %+v, want endpoint %q tag grouped", id, detail.Settings, endpoint)
+		}
+		if len(detail.Accounts) != 2 {
+			t.Errorf("detail %s accounts = %d, want 2", id, len(detail.Accounts))
+		}
+	}
+}

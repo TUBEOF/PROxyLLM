@@ -545,6 +545,9 @@ body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);
 .provider-type-card .type-desc{margin:0;font-size:var(--fs-sm);color:var(--muted);line-height:1.45}
 .provider-type-card .type-auth{font-size:var(--fs-xs);letter-spacing:0.04em;text-transform:uppercase;color:var(--neutral-400)}
 .provider-type-card .type-count{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+/* Custom-provider card mark (Providers page): a token-bound monogram tile,
+   fixed-size so a long mark never shifts the card's text block. */
+.provider-logo{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;background:var(--accent-dim);color:var(--accent);font-family:var(--font-display);font-size:var(--fs-sm);font-weight:var(--fw-semibold);letter-spacing:0.02em;text-transform:uppercase;flex-shrink:0;overflow:hidden}
 
 /* ============================================================
    REQUEST LOG TABLE (Logs-page redesign, 2026-10-06)

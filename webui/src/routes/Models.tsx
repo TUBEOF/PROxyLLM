@@ -34,6 +34,13 @@ import { IconCheck, IconClock, IconClose, IconDelta, IconPlus, IconRefresh } fro
 
 const CAPABILITY_FLAGS = ['streaming', 'tools', 'vision', 'thinking', 'web_search', 'web_fetch', 'code_execution'] as const;
 
+// Types the catalogue does not list but accounts can still carry.
+// custom-openai is created per provider now; its models keep the name
+// operators know while the per-provider grouping follows.
+const RETIRED_TYPE_LABELS: Record<string, string> = {
+  'custom-openai': 'Custom OpenAI-compatible',
+};
+
 function capsFromRaw(raw: unknown): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   for (const flag of CAPABILITY_FLAGS) {
@@ -361,7 +368,7 @@ export default function Models() {
     // A type an account carries but the catalog does not know (renamed or
     // removed type — the UI never hides data it was given).
     for (const typ of hasAccount) {
-      if (!seen.has(typ)) add(typ, typ);
+      if (!seen.has(typ)) add(typ, RETIRED_TYPE_LABELS[typ] ?? typ);
     }
     // Models of deleted providers (dangling rows should not exist — the FK
     // guarantees it — but the UI never hides data it was given).

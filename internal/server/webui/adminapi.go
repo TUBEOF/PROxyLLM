@@ -174,6 +174,13 @@ func (a *AdminAPI) Handler() http.Handler {
 	mux.Handle("GET /api/admin/providers", a.sessions.RequireAdmin(http.HandlerFunc(a.listProviders)))
 	mux.Handle("PUT /api/admin/providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.putProvider)))
 	mux.Handle("DELETE /api/admin/providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.deleteProvider)))
+	// Custom providers: one OpenAI-compatible endpoint per provider, its
+	// keys grouped by tag. The endpoint lives in the row's own config — no
+	// shared type settings are written here.
+	mux.Handle("POST /api/admin/custom-providers", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProvider)))
+	mux.Handle("GET /api/admin/custom-providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.getCustomProvider)))
+	mux.Handle("PUT /api/admin/custom-providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.putCustomProvider)))
+	mux.Handle("POST /api/admin/custom-providers/{id}/accounts", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProviderAccount)))
 	// OAuth device flow: start surfaces the operator pair
 	// (user_code + verification URL); poll performs ONE issuer round trip
 	// per call, throttled to the issuer interval. There is deliberately NO
@@ -859,10 +866,13 @@ func (a *AdminAPI) oauthPoll(w http.ResponseWriter, r *http.Request) {
 // change.
 func (a *AdminAPI) listProviderTypes(w http.ResponseWriter, r *http.Request) {
 	acks := a.riskAcks(r.Context())
-	types := make([]providerTypeDesc, len(providerTypes))
-	copy(types, providerTypes)
-	for i := range types {
-		types[i].RiskAcknowledged = acks[types[i].Type]
+	types := make([]providerTypeDesc, 0, len(providerTypes))
+	for _, pt := range providerTypes {
+		if pt.Hidden {
+			continue
+		}
+		pt.RiskAcknowledged = acks[pt.Type]
+		types = append(types, pt)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"types": types})
 }

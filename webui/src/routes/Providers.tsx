@@ -1,24 +1,59 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiCall } from '../api';
-import type { ProvidersResponse, ProviderTypesResponse } from '../types';
+import type { Provider, ProvidersResponse, ProviderTypesResponse } from '../types';
 import { CONFIG_LIVE_MS, EmptyState, ErrorNote, PageHead, useLiveData } from '../hooks';
 import { LiveBadge } from '../components/LiveBadge';
+import { Drawer } from '../components/Overlays';
+import CustomProviderForm from '../components/CustomProviderForm';
 
 // Providers (ADR-009): every supported provider type is a card — its
 // accounts, its connection state, and a click into the per-type settings
 // page. No JSON editing anywhere: the settings page renders forms from the
 // catalog the server ships. The old table+textarea drawer is gone.
+//
+// Custom providers are cards of their own: each OpenAI-compatible endpoint
+// is one provider (its row config carries the endpoint, its tag groups the
+// keys), so the catalogue does not list the shared custom-openai type.
+
+function providerConfig(p: Provider): Record<string, unknown> {
+  return p.config !== null && typeof p.config === 'object' && !Array.isArray(p.config)
+    ? (p.config as Record<string, unknown>)
+    : {};
+}
+
+function stringField(config: Record<string, unknown>, key: string): string {
+  const value = config[key];
+  return typeof value === 'string' ? value : '';
+}
+
+function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '?';
+  return words
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? '')
+    .join('');
+}
+
+interface CustomCard {
+  id: string;
+  name: string;
+  endpoint: string;
+  logo: string;
+  keys: number;
+}
 
 export default function Providers() {
   const { data: catalog, loading, error, updatedAt } = useLiveData<ProviderTypesResponse>(
     (signal) => apiCall<ProviderTypesResponse>('GET', '/api/admin/provider-types', undefined, signal),
     CONFIG_LIVE_MS,
   );
-  const { data: providersData } = useLiveData<ProvidersResponse>(
+  const { data: providersData, reload: reloadProvidersList } = useLiveData<ProvidersResponse>(
     (signal) => apiCall<ProvidersResponse>('GET', '/api/admin/providers', undefined, signal),
     CONFIG_LIVE_MS,
   );
+  const [addingCustom, setAddingCustom] = useState(false);
 
   const counts = useMemo(() => {
     const byType = new Map<string, { total: number }>();
@@ -30,13 +65,40 @@ export default function Providers() {
     return byType;
   }, [providersData]);
 
+  // One card per custom provider: rows of the same tag are its keys. A row
+  // without a tag is its own provider rather than merging.
+  const customCards = useMemo(() => {
+    const groups = new Map<string, CustomCard>();
+    for (const p of providersData?.providers ?? []) {
+      if (p.type !== 'custom-openai') continue;
+      const cfg = providerConfig(p);
+      const tag = stringField(cfg, 'tag');
+      const groupKey = tag === '' ? p.id : tag;
+      const existing = groups.get(groupKey);
+      if (existing !== undefined) {
+        existing.keys += 1;
+        continue;
+      }
+      groups.set(groupKey, {
+        id: p.id,
+        name: p.name,
+        endpoint: stringField(cfg, 'base_url'),
+        logo: stringField(cfg, 'logo'),
+        keys: 1,
+      });
+    }
+    return [...groups.values()];
+  }, [providersData]);
+
   // Stored accounts whose type the catalog no longer lists (a pre-v2 row):
   // the migration guide says "delete the row in the console" — so the
   // console must offer a delete path, not hide the data (honest-UI rule).
+  // custom-openai is deliberately out of the catalog and is represented by
+  // the provider cards above, not by the removed-types table.
   const removed = useMemo(
     () =>
       (providersData?.providers ?? []).filter(
-        (p) => !catalog?.types.some((t) => t.type === p.type),
+        (p) => p.type !== 'custom-openai' && !catalog?.types.some((t) => t.type === p.type),
       ),
     [providersData, catalog],
   );
@@ -48,6 +110,9 @@ export default function Providers() {
       actions={
         <>
           <LiveBadge updatedAt={updatedAt} intervalMs={CONFIG_LIVE_MS} />
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setAddingCustom(true)}>
+            Add custom provider
+          </button>
           <Link className="btn btn-ghost btn-sm" to="/setup">
             Setup wizard
           </Link>
@@ -115,6 +180,26 @@ export default function Providers() {
               </Link>
             );
           })}
+          {customCards.map((c) => (
+            <Link
+              key={c.id}
+              to={`/providers/custom/${encodeURIComponent(c.id)}`}
+              className="widget provider-type-card"
+            >
+              <div className="type-head">
+                <span className="provider-logo" aria-hidden="true">
+                  {c.logo !== '' ? c.logo : initials(c.name)}
+                </span>
+                <h3 className="title">{c.name}</h3>
+                <span className="badge up type-count">
+                  <span className="b-dot" />
+                  {c.keys} {c.keys === 1 ? 'key' : 'keys'}
+                </span>
+              </div>
+              <p className="type-desc mono">{c.endpoint !== '' ? c.endpoint : 'Endpoint not set'}</p>
+              <span className="mono hint type-auth">Custom OpenAI-compatible</span>
+            </Link>
+          ))}
         </div>
         {removed.length > 0 && (
           <div style={{ marginTop: 16 }}>
@@ -163,6 +248,25 @@ export default function Providers() {
           </div>
         )}
       </div>
+
+      {addingCustom && (
+        <Drawer
+          title="Add custom provider"
+          onClose={() => setAddingCustom(false)}
+          footer={
+            <button type="button" className="btn btn-secondary" onClick={() => setAddingCustom(false)}>
+              Cancel
+            </button>
+          }
+        >
+          <CustomProviderForm
+            onCreated={() => {
+              setAddingCustom(false);
+              reloadProvidersList();
+            }}
+          />
+        </Drawer>
+      )}
     </>
   );
 }

@@ -52,12 +52,22 @@ session of that admin.
 
 ## Providers and accounts
 
-Providers are grouped by **type** — Custom OpenAI-compatible, Anthropic (API
-key), Anthropic OAuth (Teams/Enterprise; ADR-022), Ollama Cloud,
-ChatGPT/Codex (OAuth), and the web-tool backends Firecrawl and Ollama Cloud
-Web Tools. An **account** is one credential of a type: several API keys or
-several Codex sign-ins are several accounts, and routing rules can name
-either a single account or the whole type.
+Providers are grouped by **type** — Anthropic (API key), Anthropic OAuth
+(Teams/Enterprise; ADR-022), Ollama Cloud, ChatGPT/Codex (OAuth), and the
+web-tool backends Firecrawl and Ollama Cloud Web Tools. An **account** is one
+credential of a type: several API keys or several Codex sign-ins are several
+accounts, and routing rules can name either a single account or the whole
+type.
+
+**Add custom provider** creates an OpenAI-compatible provider of its own: the
+form takes a name, the endpoint (the API root including the version prefix), an
+optional key, a logo mark, a tag derived from the name, and the four capability
+pins (streaming, tools, images, thinking). The endpoint belongs to that
+provider — a second custom provider can point somewhere else. Its card opens a
+page with the same settings, its **keys** (each additional key is one account
+of the provider, stored encrypted) and the **models** those keys serve. The
+shared `custom-openai` type is not in the type catalogue; accounts that carry
+it stay in the configuration and keep routing.
 
 Shared settings that belong to the type (an issuer, a base URL, a model
 prefix, aliases, and — for ChatGPT/Codex — the codex CLI version that model
