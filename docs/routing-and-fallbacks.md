@@ -539,6 +539,17 @@ never swaps providers for that round (ADR-005). Because the stream opens
 first, a failure of the very first model call is a terminal error *event*,
 not an HTTP error status.
 
+Between a round's events the proxy can be busy with no upstream connection
+open: an emulated tool call runs against the web-tool account, and a walk
+between rounds can pay an announced wait. The open stream does not sit silent
+through those stretches — a keepalive goes out every 10 seconds
+(`ExecutorConfig.KeepaliveInterval`), in the client's own form: an Anthropic
+`ping` event, an SSE comment line on the chat and Responses HTTP wires, and a
+WebSocket Ping frame on the Responses WebSocket transport. An upstream `ping`
+or comment inside a round is relayed the same way instead of being swallowed.
+The native Ollama NDJSON stream has no comment channel, so a keepalive has no
+representation there and is not emitted.
+
 ## Failover semantics
 
 - **Retry and failover are per dispatch, before that dispatch's first streamed
