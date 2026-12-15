@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>PROxyLLM — Setup mockup</title>
+<link rel="stylesheet" href="mockup.css">
+</head>
+<body>
+<div class="appshell">
+  <aside id="app-sidebar" class="sidebar">
+    <a class="sidebar-brand" href="overview.html" aria-label="PROxyLLM home">
+      <span class="dot"></span>
+      <span class="name">PROxyLLM</span>
+    </a>
+    <nav class="sidebar-nav" aria-label="Main navigation">
+      <div>
+        <div class="sidebar-section"><span>Monitor</span></div>
+        <a class="sidebar-link" href="overview.html" title="Overview" aria-label="Overview">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="m13.4 12.6 4.6-4.6"/><path d="M12 4a9 9 0 0 1 9 9"/><path d="M3 13a9 9 0 0 1 9-9" opacity="0.4"/><path d="M3 13c0 2 .7 3.9 1.8 5.4" opacity="0.4"/><path d="M12 21c3.9 0 7.3-2.5 8.6-6" opacity="0.4"/></svg></span>
+          <span>Overview</span>
+        </a>
+        <a class="sidebar-link" href="#" title="Quota" aria-label="Quota">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2" opacity="0.4"/></svg></span>
+          <span>Quota</span>
+        </a>
+        <a class="sidebar-link" href="logs.html" title="Logs" aria-label="Logs">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h10"/></svg></span>
+          <span>Logs</span>
+        </a>
+      </div>
+      <div>
+        <div class="sidebar-section"><span>Configuration</span></div>
+        <a class="sidebar-link" href="providers.html" title="Providers" aria-label="Providers">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6"/><path d="M15 3v6"/><path d="M7 9h10v3a5 5 0 0 1-10 0V9Z"/><path d="M12 17v4"/></svg></span>
+          <span>Providers</span>
+        </a>
+        <a class="sidebar-link" href="models.html" title="Models" aria-label="Models">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5"/><path d="M12 12v9"/></svg></span>
+          <span>Models</span>
+        </a>
+        <a class="sidebar-link" href="#" title="Routing" aria-label="Routing">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 6h5a4 4 0 0 1 4 4v0a4 4 0 0 0 0 2" opacity="0.4"/><path d="M7.5 6H14a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4h-4.5"/></svg></span>
+          <span>Routing</span>
+        </a>
+      </div>
+      <div>
+        <div class="sidebar-section"><span>Access</span></div>
+        <a class="sidebar-link" href="#" title="API keys" aria-label="API keys">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4.5"/><path d="m11.5 11.5 8-8"/><path d="m16 5 3 3"/><path d="m19.5 8.5 1.5-1.5" opacity="0.4"/></svg></span>
+          <span>API keys</span>
+        </a>
+        <a class="sidebar-link" href="#" title="Connect a CLI" aria-label="Connect a CLI">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6"/><path d="M15 3v6"/><path d="M7 9h10v3a5 5 0 0 1-10 0V9Z"/><path d="M12 17v4"/></svg></span>
+          <span>Connect a CLI</span>
+        </a>
+      </div>
+    </nav>
+  </aside>
+
+  <div class="content">
+    <header class="topbar">
+      <button type="button" class="collapse-toggle" aria-label="Toggle navigation" aria-expanded="true" aria-controls="app-sidebar">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg>
+      </button>
+      <div class="topbar-actions">
+        <button type="button" class="avatar" aria-label="Account menu">AD</button>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="workspace-head">
+        <div>
+          <h1>Set up PROxyLLM</h1>
+          <p class="sub">Connect a provider, add web tools, then point your clients at the proxy. Every step can be skipped.</p>
+        </div>
+        <div class="workspace-actions">
+          <button type="button" class="btn btn-ghost btn-sm">Skip for now</button>
+        </div>
+      </div>
+
+      <div class="canvas">
+        <div class="setup-layout">
+          <nav class="widget setup-steps" aria-label="Setup steps">
+            <div class="widget-body">
+              <ol>
+                <li>
+                  <button type="button" class="setup-step"><span class="setup-step-num">1</span><span>Welcome</span></button>
+                </li>
+                <li>
+                  <button type="button" class="setup-step" aria-current="step"><span class="setup-step-num is-done"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 13 4 4 10-10"/></svg></span><span>Provider</span></button>
+                </li>
+                <li>
+                  <button type="button" class="setup-step"><span class="setup-step-num is-done"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 13 4 4 10-10"/></svg></span><span>Web tools</span></button>
+                </li>
+                <li>
+                  <button type="button" class="setup-step"><span class="setup-step-num is-done"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 13 4 4 10-10"/></svg></span><span>Fallbacks</span></button>
+                </li>
+                <li>
+                  <button type="button" class="setup-step"><span class="setup-step-num is-done"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 13 4 4 10-10"/></svg></span><span>Aliases</span></button>
+                </li>
+                <li>
+                  <button type="button" class="setup-step"><span class="setup-step-num is-done"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 13 4 4 10-10"/></svg></span><span>API key</span></button>
+                </li>
+                <li>
+                  <button type="button" class="setup-step"><span class="setup-step-num">7</span><span>Connect a CLI</span></button>
+                </li>
+                <li>
+                  <button type="button" class="setup-step"><span class="setup-step-num is-done"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 13 4 4 10-10"/></svg></span><span>Done</span></button>
+                </li>
+              </ol>
+              <p class="hint setup-counts">6 chat provider(s), 1 web-tool(s), 4 model(s), 2 key(s).</p>
+            </div>
+          </nav>
+
+          <section class="widget setup-card" aria-live="polite">
+            <div class="widget-body">
+              <div class="form">
+                <h2 class="title">First provider</h2>
+                <p class="sub">Add one chat provider and prove the connection with a real model test.</p>
+                <div class="form-row">
+                  <div class="field">
+                    <label for="setup-provider-type">Provider type</label>
+                    <select id="setup-provider-type" class="select">
+                      <option>ChatGPT / Codex</option>
+                      <option>Anthropic</option>
+                      <option>Ollama Cloud</option>
+                      <option>Ollama (native)</option>
+                      <option>Custom provider (OpenAI-compatible)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="setup-account-name">Account name</label>
+                    <input id="setup-account-name" class="input" value="Work account">
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="setup-issuer">OAuth issuer</label>
+                  <input id="setup-issuer" class="input" type="url" value="https://auth.openai.com">
+                  <span class="hint">The issuer all accounts of this type sign in against.</span>
+                </div>
+                <div class="form-actions">
+                  <button type="button" class="btn btn-ghost">Continue without a passing test</button>
+                  <button type="button" class="btn btn-primary">Connect and test</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+<script src="mockup.js"></script>
+</body>
+</html>
