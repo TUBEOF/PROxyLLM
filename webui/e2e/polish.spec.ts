@@ -76,7 +76,7 @@ test.describe('interaction polish', () => {
     const csrf = async (): Promise<string> => {
       const probe = await page.request.get('/api/admin/models');
       const token = probe.headers()['x-csrf-token'];
-      expect(token).toBeTruthy();
+      if (!token) throw new Error('missing CSRF token on the authenticated response');
       return token;
     };
     const targets = async (model: string): Promise<string[]> => {
@@ -135,7 +135,7 @@ test.describe('interaction polish', () => {
     const csrf = async (): Promise<string> => {
       const probe = await page.request.get('/api/admin/models');
       const token = probe.headers()['x-csrf-token'];
-      expect(token).toBeTruthy();
+      if (!token) throw new Error('missing CSRF token on the authenticated response');
       return token;
     };
     const targets = async (model: string): Promise<string[]> => {
