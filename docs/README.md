@@ -32,6 +32,9 @@ Four ways in, depending on what you are doing.
 | How do I run Claude Code against a non-Claude model? | [Claude Code](cli-claude-code.md) |
 | How do I configure Codex? | [Codex](cli-codex.md) |
 | How do I configure OpenCode? | [OpenCode](cli-opencode.md) |
+| What does Claude Code send and expect on its wire? | [Claude Code program profile](programs/claude-code.md) |
+| What does Codex send and expect on its wire? | [Codex program profile](programs/codex.md) |
+| What does OpenCode send and expect on its wire? | [OpenCode program profile](programs/opencode.md) |
 | How do I configure Claude Code, Codex or OpenCode automatically? | [CLI setup and installer](cli-setup.md) |
 | How do I connect an Anthropic Teams account via OAuth? | [Anthropic OAuth](providers/anthropic-oauth.md) |
 
@@ -61,7 +64,8 @@ restating it, because a fact stated twice drifts once. The homes are: the
 endpoints in `api/`, the compatibility settings in `reference/model-compat.md`,
 the trace schema in `reference/route-trace.md`, the configuration keys in
 `configuration.md`, the console behaviour in `operating.md`, the routing
-semantics in `routing-and-fallbacks.md`, and the *why* in `adr/`.
+semantics in `routing-and-fallbacks.md`, the client programs' wire
+expectations in `programs/`, and the *why* in `adr/`.
 
 The layers are:
 
@@ -85,6 +89,7 @@ Start from the template that matches the page's layer:
 | A task page (what to do, in order) | [`_templates/task-page.md`](_templates/task-page.md) |
 | A reference page (what exists, precisely) | [`_templates/reference-page.md`](_templates/reference-page.md) |
 | An endpoint block in `api/` | [`_templates/api-endpoint.md`](_templates/api-endpoint.md) |
+| A client program profile | [`_templates/program-profile.md`](_templates/program-profile.md) |
 | An ADR | [`adr/TEMPLATE.md`](adr/TEMPLATE.md) |
 | A wire fixture | [`../testdata/golden/_templates/fixture.meta.json`](../testdata/golden/_templates/fixture.meta.json) |
 
