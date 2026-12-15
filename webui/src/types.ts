@@ -80,6 +80,9 @@ export interface CustomProviderSettings {
   // dedicated tag-names route writes them; a settings save preserves them).
   tag_names: string[] | null;
   logo: string;
+  // The stored file name of the uploaded card image; empty when the provider
+  // shows the text logo or the default mark.
+  logo_image: string;
   capabilities: Record<string, boolean>;
 }
 

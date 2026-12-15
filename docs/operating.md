@@ -66,15 +66,18 @@ type.
 
 **Add custom provider** creates an OpenAI-compatible provider of its own: the
 form takes a name, the endpoint (the API root including the version prefix), an
-optional key, a logo mark, a tag derived from the name, and the four capability
-pins (streaming, tools, images, thinking). The endpoint belongs to that
-provider — a second custom provider can point somewhere else. Its tag names the
-models it imports (`<tag>/<model>`), so two providers can serve the same model
-name without colliding. Its card opens a page with the same settings, its
-**keys** (each additional key is one account of the provider, stored encrypted)
-and the **models** those keys serve. The shared `custom-openai` type is not in
-the type catalogue; accounts that carry it stay in the configuration and keep
-routing.
+optional key, a tag derived from the name, and the four capability pins
+(streaming, tools, images, thinking). The endpoint belongs to that provider — a
+second custom provider can point somewhere else. Its tag names the models it
+imports (`<tag>/<model>`), so two providers can serve the same model name
+without colliding. Its card opens a page with the same settings, its **keys**
+(each additional key is one account of the provider, stored encrypted) and the
+**models** those keys serve. The provider's page also uploads the card image:
+PNG, JPEG or WebP up to 200 KB, stored in the server's data directory and
+served back to the console. Without an image — and without the older text
+logo — the card shows the default provider mark. The shared `custom-openai`
+type is not in the type catalogue; accounts that carry it stay in the
+configuration and keep routing.
 
 Shared settings that belong to the type (an issuer, a base URL, aliases, and —
 for ChatGPT/Codex — the codex CLI version that model discovery announces) live

@@ -24,6 +24,7 @@ type customProviderSettings struct {
 	Tag          string          `json:"tag"`
 	TagNames     []string        `json:"tag_names"`
 	Logo         string          `json:"logo"`
+	LogoImage    string          `json:"logo_image"`
 	Capabilities map[string]bool `json:"capabilities"`
 }
 
@@ -148,10 +149,11 @@ func (a *AdminAPI) customProviderGroup(ctx context.Context, row storage.Provider
 func (a *AdminAPI) customSettings(ctx context.Context, row storage.Provider) customProviderSettings {
 	cfg := providerConfigOf(row)
 	settings := customProviderSettings{
-		Endpoint: cfg.BaseURL,
-		Tag:      cfg.Tag,
-		TagNames: cfg.TagNames,
-		Logo:     cfg.Logo,
+		Endpoint:  cfg.BaseURL,
+		Tag:       cfg.Tag,
+		TagNames:  cfg.TagNames,
+		Logo:      cfg.Logo,
+		LogoImage: cfg.LogoImage,
 	}
 	if settings.Endpoint == "" {
 		if typeSettings, err := a.store.GetProviderTypeSettings(ctx); err == nil {
@@ -318,6 +320,14 @@ func (a *AdminAPI) putCustomProvider(w http.ResponseWriter, r *http.Request) {
 	// settings save, which rebuilds the blob without it.
 	if names := providerConfigOf(row).TagNames; len(names) > 0 {
 		if raw, err = withTagNames(raw, names); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	// The uploaded logo is managed by its own route too: a settings save
+	// keeps the stored image.
+	if image := providerConfigOf(row).LogoImage; image != "" {
+		if raw, err = withLogoImage(raw, image); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}

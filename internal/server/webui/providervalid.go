@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -88,6 +89,10 @@ type ProviderConfig struct {
 	// Logo is the short mark the Providers card renders for a custom
 	// provider. Optional; plain text, never markup.
 	Logo string `json:"logo"`
+	// LogoImage is the stored file name of the custom provider's uploaded
+	// card image, relative to the data directory's logos/ folder. Optional;
+	// server-written, never a client-chosen path.
+	LogoImage string `json:"logo_image"`
 	// Aliases are the type's client-facing model aliases:
 	// alias → registered model ID. The server merges every type's map into
 	// the router's live alias map (KV model_aliases still wins on
@@ -185,6 +190,9 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 		if err := checkLogo(cfg.Logo); err != nil {
 			return cfg, err
 		}
+		if err := checkLogoImage(cfg.LogoImage); err != nil {
+			return cfg, err
+		}
 	case ProviderTypeAnthropic:
 		if cfg.BaseURL == "" {
 			return cfg, fmt.Errorf("anthropic requires base_url (the Messages API root, e.g. https://api.anthropic.com)")
@@ -258,6 +266,9 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 		}
 		if cfg.Logo != "" {
 			return cfg, fmt.Errorf("logo belongs to custom-openai (the mark its card renders)")
+		}
+		if cfg.LogoImage != "" {
+			return cfg, fmt.Errorf("logo_image belongs to custom-openai (the uploaded mark its card renders)")
 		}
 	}
 
@@ -359,6 +370,28 @@ func checkLogo(logo string) error {
 		if unicode.IsControl(r) {
 			return fmt.Errorf("logo must be plain text without control characters")
 		}
+	}
+	return nil
+}
+
+// checkLogoImage bounds the uploaded-logo reference to a bare file name in
+// the server-owned logos directory: never a path a client chose, and never
+// one the serve route could resolve outside it.
+func checkLogoImage(name string) error {
+	if name == "" {
+		return nil
+	}
+	if name != filepath.Base(name) || name == "." || name == ".." {
+		return fmt.Errorf("logo_image must be a bare file name")
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.' || r == '_' {
+			continue
+		}
+		return fmt.Errorf("logo_image must contain only lowercase letters, digits, dots, hyphens and underscores")
+	}
+	if len(name) > 128 {
+		return fmt.Errorf("logo_image is too long (max 128 characters)")
 	}
 	return nil
 }
