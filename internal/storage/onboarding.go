@@ -3,9 +3,8 @@ package storage
 // Onboarding state (the first-run wizard): a small structured blob in the
 // config KV under "onboarding_state". No migration — the config table is the
 // typed-free top layer. The state records which steps the operator finished
-// and whether the wizard was dismissed; the live "is this instance still
-// unconfigured?" answer is recomputed from the list endpoints, so a stale
-// flag can never hide a broken setup.
+// and whether the wizard was dismissed or completed; either marker is
+// terminal, so the wizard does not reappear once the operator closed it.
 
 import (
 	"context"

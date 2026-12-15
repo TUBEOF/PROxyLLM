@@ -43,16 +43,19 @@ provider and prove it with a real model test, add a web-search/web-fetch
 account and probe its credential, choose optional fallbacks, set alias
 presets, and create a client key shown once. Every step can be skipped; the
 wizard writes its progress to the `onboarding_state` KV entry and resumes with
-the completed markers intact. "Skip for now" dismisses it without claiming
-completion. A sign-in on an installation where that entry is still absent
-opens the wizard as well; once any state exists — including a dismissal —
-sign-in lands on the console. Existing admins reach the same page from the
-Overview "Finish setup" card or the Providers action. There is no global
-redirect gate.
+the completed markers intact.
 
-The Overview card is driven by live counts (an LLM provider, a model and a
-client key); deleting one of those later re-opens it even after the wizard
-completed. The detail is in [ADR-020](adr/ADR-020-first-run-onboarding.md).
+Finishing and "Skip for now" are final. Skipping asks for confirmation and
+names what stays untouched; either action writes a terminal state, after which
+`/setup` redirects to the **Overview** and `PUT /api/admin/onboarding` refuses
+to return the state to progress (it answers `409`). The wizard is entered
+once: the Overview carries no setup prompt, and later deletes do not bring it
+back. A sign-in on an installation where the entry is absent opens the wizard;
+once any state exists — including a terminal one — sign-in lands on the
+console. The Providers page keeps a "Setup wizard" link, which resumes an
+interrupted wizard and otherwise leads to the Overview. There is no global
+redirect gate. The detail is in
+[ADR-020](adr/ADR-020-first-run-onboarding.md).
 
 Sessions last 30 minutes idle and 12 hours absolute. Logging out invalidates
 the session immediately; changing the password invalidates every *other*

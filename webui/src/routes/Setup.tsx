@@ -5,6 +5,7 @@ import { copyText } from '../clipboard';
 import OAuthSignIn from '../components/OAuthSignIn';
 import ConnectSnippets from '../components/ConnectSnippets';
 import CustomProviderForm from '../components/CustomProviderForm';
+import { ConfirmDialog } from '../components/Overlays';
 import { EmptyState, ErrorNote, PageHead } from '../hooks';
 import { IconCheck, IconCopy } from '../icons';
 import type {
@@ -29,9 +30,9 @@ import type {
 //   4 Aliases (wildcard / exact presets)
 //   5 API key (display once)
 //   6 Done
-// Progress is persisted after every step; "Skip for now" dismisses the
-// wizard without claiming completion. The status is recomputed from the
-// live lists server-side, so deleting a provider later re-opens the card.
+// Progress is persisted after every step. Skipping (behind a confirmation)
+// and finishing both write a terminal state: the wizard does not return, and
+// /setup sends a terminal installation to the Overview.
 
 const STEPS = [
   { id: 'welcome', label: 'Welcome' },
@@ -81,6 +82,7 @@ export default function Setup() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [confirmSkip, setConfirmSkip] = useState(false);
 
   // Provider step
   const [llmType, setLlmType] = useState('ollama-cloud');
@@ -154,6 +156,14 @@ export default function Setup() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // A dismissed or completed wizard is closed for good: a bookmarked or
+  // stale /setup URL lands on the Overview instead of reopening it.
+  const isFinal =
+    status !== null && (status.state.dismissed || (status.state.completed_at ?? 0) > 0);
+  useEffect(() => {
+    if (isFinal) navigate('/', { replace: true });
+  }, [isFinal, navigate]);
 
   // Load the selected type's settings + accounts.
   useEffect(() => {
@@ -405,6 +415,7 @@ export default function Setup() {
       navigate('/', { replace: true });
     } catch (err) {
       setError(errorMessage(err));
+      setConfirmSkip(false);
     } finally {
       setBusy(false);
     }
@@ -450,6 +461,9 @@ export default function Setup() {
   if (status === null) {
     return <EmptyState title="Loading setup" body="Reading the instance state." />;
   }
+  if (isFinal) {
+    return null;
+  }
 
   return (
     <>
@@ -457,7 +471,7 @@ export default function Setup() {
         title="Set up PROxyLLM"
         sub="Connect a provider, add web tools, then point your clients at the proxy. Every step can be skipped."
         actions={
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void skip()} disabled={busy}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmSkip(true)} disabled={busy}>
             Skip for now
           </button>
         }
@@ -810,6 +824,16 @@ export default function Setup() {
           </section>
         </div>
       </div>
+      {confirmSkip && (
+        <ConfirmDialog
+          title="Skip setup?"
+          body="The wizard closes for good: this installation will not offer first-run setup again and /setup returns to the Overview. Nothing is deleted — providers, models, web tools, fallbacks, aliases and client keys stay as they are and remain editable on their pages."
+          confirmLabel="Skip setup"
+          onCancel={() => setConfirmSkip(false)}
+          onConfirm={() => void skip()}
+          pending={busy}
+        />
+      )}
     </>
   );
 }
