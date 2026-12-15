@@ -64,6 +64,7 @@ async function stubWizard(page: import('@playwright/test').Page) {
     if (path === '/api/admin/onboarding' && method === 'GET') {
       return ok({
         needs_setup: needsSetup,
+        has_state: true,
         state: { version: 1, completed, dismissed, completed_at: dismissed ? 1 : 0 },
         counts: {
           providers: completed.includes('provider') ? 1 : 0,
@@ -263,4 +264,28 @@ test('the connect step is reachable from the step rail without a key', async ({ 
   await rail.getByRole('button', { name: 'Connect a CLI' }).click();
   await expect(page.getByRole('heading', { name: 'Connect a CLI' })).toBeVisible();
   await expect(page.locator('.connect-snippet pre').first()).toContainText('pk_...');
+});
+
+// The server has no endpoint that reports whether an onboarding entry
+// exists for a signed-out caller, so the fixture's control route clears the
+// KV entry first and the seeded state is restored through the admin API.
+// The shared fixture store is left as seeded for the specs that follow.
+test('TestOnboarding_StartsAfterFirstSignIn', async ({ page, request }) => {
+  await request.post('/__fixture__/onboarding/clear');
+  try {
+    await login(page);
+    await expect(page).toHaveURL('/setup');
+    await expect(page.getByRole('heading', { name: 'Set up PROxyLLM' })).toBeVisible();
+  } finally {
+    const status = await page.request.get('/api/admin/onboarding');
+    await page.request.put('/api/admin/onboarding', {
+      headers: { 'X-CSRF-Token': status.headers()['x-csrf-token'] ?? '' },
+      data: {
+        version: 1,
+        completed: ['provider', 'web_tools', 'fallbacks', 'routing', 'key', 'done'],
+        dismissed: false,
+        completed_at: 1,
+      },
+    });
+  }
 });
