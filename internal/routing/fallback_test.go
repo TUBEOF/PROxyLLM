@@ -3,7 +3,7 @@ package routing_test
 // Capability-fallback contract tests, derived from the specification (not
 // implementation behavior). The vision fallback is not a router-side
 // pre-stream gate — static provider caps cannot know which MODEL accepts
-// images (ADR-010's amendment note). The contract:
+// images (ADR-010). The contract:
 //
 //   - Router: a vision-needing request resolves the rule chain without any
 //     vision gate (the upstream decides); an empty chain is ErrNoRoute

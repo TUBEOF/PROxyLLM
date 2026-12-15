@@ -1,9 +1,9 @@
 package webui
 
 // Tests for the custom-provider surface: an OpenAI-compatible endpoint is a
-// provider of its own (its address in its own row config, never in the shared
-// type settings every custom-openai account used to read), its key rides the
-// encrypted token store, and the type disappears from the console catalog.
+// provider of its own (its address in its own row config, never in shared
+// type settings), its key rides the encrypted token store, and the type does
+// not appear in the console catalog.
 
 import (
 	"context"

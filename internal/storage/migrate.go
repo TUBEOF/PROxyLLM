@@ -194,13 +194,13 @@ var migrations = []string{
 	// edited.
 	`ALTER TABLE providers ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE;`,
 
-	// Deleted client keys are actually deleted. The Keys page used to
-	// keep revoked rows as an audit trail; the operator's rule is that a
-	// deleted key leaves the database. Purge the soft-deleted rows once;
-	// DeleteClientKey is a hard delete from here on. The `revoked` column
-	// stays (default FALSE) — no destructive schema change, and existing rows
-	// read as active. Historical request_logs.client_key_id strings are
-	// untouched (no foreign key); their name projection falls back to the id.
+	// Deleted client keys are actually deleted. The Keys page keeps no
+	// audit trail of revoked keys: a deleted key leaves the database. Purge
+	// any soft-deleted rows; DeleteClientKey is a hard delete. The `revoked`
+	// column stays (default FALSE) — no destructive schema change, and
+	// existing rows read as active. Historical request_logs.client_key_id
+	// strings are untouched (no foreign key); their name projection falls
+	// back to the id.
 	`DELETE FROM client_keys WHERE revoked;`,
 
 	// v10: operator-defined per-model fallbacks. A source model names an
