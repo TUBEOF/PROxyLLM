@@ -5,7 +5,10 @@ package httpapi
 // [features] api_key_model_discovery switch; the shape is a top-level
 // "models" array (never the OpenAI "data" list) whose entry fields come from
 // codex-rs's openai_models::Model. supported_reasoning_levels is always an
-// array: codex 0.153 rejects a catalog whose entries omit it.
+// array: codex 0.153 rejects a catalog whose entries omit it. shell_type,
+// support_verbosity, truncation_policy and experimental_supported_tools are
+// likewise mandatory: ModelInfo gives them no default, so codex 0.177 rejects
+// an entry without them.
 
 import (
 	"encoding/json"
@@ -27,15 +30,19 @@ func (a *api) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
 			display = m.ID
 		}
 		entry := catalogModel{
-			Slug:                     m.ID,
-			DisplayName:              display,
-			Description:              "Model " + m.ID + " on provider " + m.ProviderID,
-			SupportedInAPI:           true,
-			Visibility:               "list",
-			Priority:                 i,
-			SupportedReasoningLevels: []any{},
-			InputModalities:          []string{"text"},
-			UseResponsesLite:         false,
+			Slug:                       m.ID,
+			DisplayName:                display,
+			Description:                "Model " + m.ID + " on provider " + m.ProviderID,
+			SupportedInAPI:             true,
+			Visibility:                 "list",
+			Priority:                   i,
+			ShellType:                  "unified_exec",
+			SupportVerbosity:           false,
+			TruncationPolicy:           truncationPolicy{Mode: "tokens", Limit: 10000},
+			ExperimentalSupportedTools: []string{},
+			SupportedReasoningLevels:   []any{},
+			InputModalities:            []string{"text"},
+			UseResponsesLite:           false,
 		}
 		if window := contextWindow(m); window > 0 {
 			entry.ContextWindow = window
@@ -52,19 +59,29 @@ func (a *api) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
 }
 
 // catalogModel is one Codex catalog entry. Optional fields carry omitempty;
-// supported_reasoning_levels never does (see the file header).
+// the fields every entry must state (see the file header) never do.
 type catalogModel struct {
-	Slug                     string   `json:"slug"`
-	DisplayName              string   `json:"display_name"`
-	Description              string   `json:"description,omitempty"`
-	SupportedInAPI           bool     `json:"supported_in_api"`
-	Visibility               string   `json:"visibility"`
-	Priority                 int      `json:"priority"`
-	ContextWindow            int      `json:"context_window,omitempty"`
-	MaxContextWindow         int      `json:"max_context_window,omitempty"`
-	SupportedReasoningLevels []any    `json:"supported_reasoning_levels"`
-	InputModalities          []string `json:"input_modalities"`
-	UseResponsesLite         bool     `json:"use_responses_lite"`
+	Slug                       string           `json:"slug"`
+	DisplayName                string           `json:"display_name"`
+	Description                string           `json:"description,omitempty"`
+	SupportedInAPI             bool             `json:"supported_in_api"`
+	Visibility                 string           `json:"visibility"`
+	Priority                   int              `json:"priority"`
+	ContextWindow              int              `json:"context_window,omitempty"`
+	MaxContextWindow           int              `json:"max_context_window,omitempty"`
+	ShellType                  string           `json:"shell_type"`
+	SupportVerbosity           bool             `json:"support_verbosity"`
+	TruncationPolicy           truncationPolicy `json:"truncation_policy"`
+	ExperimentalSupportedTools []string         `json:"experimental_supported_tools"`
+	SupportedReasoningLevels   []any            `json:"supported_reasoning_levels"`
+	InputModalities            []string         `json:"input_modalities"`
+	UseResponsesLite           bool             `json:"use_responses_lite"`
+}
+
+// truncationPolicy is codex-rs's TruncationPolicyConfig.
+type truncationPolicy struct {
+	Mode  string `json:"mode"`
+	Limit int    `json:"limit"`
 }
 
 // contextWindow reads compat.context_window from a model row.
