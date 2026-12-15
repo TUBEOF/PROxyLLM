@@ -14,8 +14,9 @@ test('TestProviders_AddCustomProviderShowsCardAndPage', async ({ page }) => {
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
 
-  // The shared form: name, endpoint, key, logo, tag and the four pins.
-  for (const label of ['Name', 'Endpoint', 'API key', 'Logo', 'Tag']) {
+  // The shared form: name, endpoint, key, tag and the four pins. The card
+  // image is uploaded on the provider's own page once it exists.
+  for (const label of ['Name', 'Endpoint', 'API key', 'Tag']) {
     await expect(dialog.getByLabel(label)).toBeVisible();
   }
   for (const label of ['Streaming', 'Tools', 'Images', 'Thinking']) {
@@ -27,7 +28,6 @@ test('TestProviders_AddCustomProviderShowsCardAndPage', async ({ page }) => {
   await expect(dialog.getByLabel('Tag')).toHaveValue('e2e-custom');
   await dialog.getByLabel('Endpoint').fill('https://api.openai.com/v1');
   await dialog.getByLabel('API key').fill('sk-e2e-custom');
-  await dialog.getByLabel('Logo').fill('EC');
   await dialog.getByRole('button', { name: 'Add provider' }).click();
   await expect(dialog).toHaveCount(0);
 

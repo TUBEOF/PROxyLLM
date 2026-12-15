@@ -6,6 +6,7 @@ import { CONFIG_LIVE_MS, EmptyState, ErrorNote, PageHead, useLiveData } from '..
 import { LiveBadge } from '../components/LiveBadge';
 import { Drawer, ConfirmDialog } from '../components/Overlays';
 import CustomProviderForm from '../components/CustomProviderForm';
+import ProviderLogo from '../components/ProviderLogo';
 
 // Providers (ADR-009): every supported provider type is a card — its
 // accounts, its connection state, and a click into the per-type settings
@@ -27,20 +28,12 @@ function stringField(config: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return '?';
-  return words
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase() ?? '')
-    .join('');
-}
-
 interface CustomCard {
   id: string;
   name: string;
   endpoint: string;
   logo: string;
+  logoImage: string;
   keys: number;
 }
 
@@ -85,6 +78,7 @@ export default function Providers() {
         name: p.name,
         endpoint: stringField(cfg, 'base_url'),
         logo: stringField(cfg, 'logo'),
+        logoImage: stringField(cfg, 'logo_image'),
         keys: 1,
       });
     }
@@ -197,9 +191,7 @@ export default function Providers() {
               className="widget provider-type-card"
             >
               <div className="type-head">
-                <span className="provider-logo" aria-hidden="true">
-                  {c.logo !== '' ? c.logo : initials(c.name)}
-                </span>
+                <ProviderLogo id={c.id} image={c.logoImage} logo={c.logo} />
                 <h3 className="title">{c.name}</h3>
                 <span className="badge up type-count">
                   <span className="b-dot" />

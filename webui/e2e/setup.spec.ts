@@ -225,7 +225,7 @@ test('TestSetup_ProviderStepOffersCustomProviderForm', async ({ page }) => {
   // Scope to the wizard card: the shell's "API keys" nav link also matches
   // the API-key label.
   const wizard = page.locator('.setup-card');
-  for (const label of ['Name', 'Endpoint', 'API key', 'Logo', 'Tag']) {
+  for (const label of ['Name', 'Endpoint', 'API key', 'Tag']) {
     await expect(wizard.getByLabel(label)).toBeVisible();
   }
   for (const label of ['Streaming', 'Tools', 'Images', 'Thinking']) {

@@ -4,9 +4,10 @@ import { useMutation } from '../hooks';
 import type { CustomProviderCreatedResponse, Provider } from '../types';
 
 // The custom-provider form (Providers page and setup wizard): name, endpoint,
-// key, logo, tag and the four capability pins. The endpoint belongs to this
+// key, tag and the four capability pins. The endpoint belongs to this
 // provider — it is stored in the provider row's own config, so every custom
-// provider can point at a different upstream.
+// provider can point at a different upstream. The card image is uploaded on
+// the provider's own page, once the provider exists.
 
 export const CUSTOM_PROVIDER_CAPABILITIES = ['streaming', 'tools', 'vision', 'thinking'] as const;
 type Capability = (typeof CUSTOM_PROVIDER_CAPABILITIES)[number];
@@ -39,7 +40,6 @@ export default function CustomProviderForm({ onCreated, submitLabel = 'Add provi
   const [name, setName] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [apiKey, setApiKey] = useState('');
-  const [logo, setLogo] = useState('');
   const [tag, setTag] = useState('');
   const [tagTouched, setTagTouched] = useState(false);
   const [capabilities, setCapabilities] = useState<Record<Capability, boolean>>({
@@ -67,7 +67,6 @@ export default function CustomProviderForm({ onCreated, submitLabel = 'Add provi
         name: name.trim(),
         endpoint: endpoint.trim(),
         api_key: apiKey === '' ? undefined : apiKey,
-        logo: logo.trim(),
         tag: tag.trim() === '' ? slugTag(name) : tag.trim(),
         capabilities,
       }),
@@ -129,18 +128,6 @@ export default function CustomProviderForm({ onCreated, submitLabel = 'Add provi
         </span>
       </div>
       <div className="form-row">
-        <div className="field">
-          <label htmlFor="cp-logo">Logo</label>
-          <input
-            id="cp-logo"
-            className="input"
-            type="text"
-            value={logo}
-            onChange={(e) => setLogo(e.target.value)}
-            placeholder="e.g. MI"
-          />
-          <span className="hint">A short mark shown on the card. Empty uses the name&apos;s initials.</span>
-        </div>
         <div className="field">
           <label htmlFor="cp-tag">Tag</label>
           <input
