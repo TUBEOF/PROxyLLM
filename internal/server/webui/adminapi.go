@@ -568,6 +568,30 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "provider type cannot be changed; delete and recreate the account")
 		return
 	}
+	// A custom provider's tag is its model identity: like the type, it is not
+	// an editable field. A config blob carrying a different tag is refused; a
+	// blob that does not name it keeps the row's stored tag.
+	if err == nil && existing.Type == ProviderTypeCustomOpenAI {
+		var stored, submitted struct {
+			Tag string `json:"tag"`
+		}
+		_ = json.Unmarshal(existing.Config, &stored)
+		_ = json.Unmarshal(own, &submitted)
+		switch {
+		case submitted.Tag != "" && submitted.Tag != stored.Tag:
+			writeError(w, http.StatusBadRequest, "tag cannot be changed after the provider is created")
+			return
+		case submitted.Tag == "" && stored.Tag != "":
+			var blob map[string]json.RawMessage
+			if err := json.Unmarshal(own, &blob); err == nil && blob != nil {
+				tag, _ := json.Marshal(stored.Tag)
+				blob["tag"] = tag
+				if merged, err := json.Marshal(blob); err == nil {
+					own = merged
+				}
+			}
+		}
+	}
 	if err := a.store.PutProvider(r.Context(), storage.Provider{
 		ID:     id,
 		Type:   req.Type,
