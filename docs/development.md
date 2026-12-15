@@ -68,9 +68,12 @@ the local development instance
 and fail — never skip — when no database answers. `make run` needs the
 same variable.
 
-Without a local JRE, `make test-e2e-container` starts MockServer through
-testcontainers (`MOCKSERVER_CONTAINER=1`, needs Docker) and runs the matrix;
-without Docker the suite keeps its documented skip (ADR-027d).
+`make test-e2e-container` needs Docker: it brings up the disposable
+PostgreSQL 18 and Redis 8 from the `test` profile in `docker/compose.yaml`
+(host ports 55432 and 56379, tmpfs data), points `DATABASE_URL` and
+`REDIS_URL` at them, starts MockServer through testcontainers
+(`MOCKSERVER_CONTAINER=1`) and runs the matrix; without Docker the suite
+keeps its documented skip (ADR-027d).
 
 A contributor stack with no Go toolchain:
 `PROXYLLM_DEV_KEY=pk_... docker compose -f docker/dev-compose.yaml up --build`

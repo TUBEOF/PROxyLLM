@@ -121,8 +121,24 @@ jobs:
         image: mockserver/mockserver:9.2.0
         ports:
           - 1080:1080
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: proxyllm
+          POSTGRES_PASSWORD: proxyllm
+          POSTGRES_DB: proxyllm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U proxyllm -d proxyllm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       MOCKSERVER_URL: http://127.0.0.1:1080
+      # The proxy writes request_logs here and the driver reads them back
+      # through psql; each run creates and drops its own schema.
+      DATABASE_URL: postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable
       # The scheduled and explicit-latest runs are unpinned so a new CLI
       # release is exercised before it can surprise a user; everything else
       # stays on the versions the adapters pin.
@@ -157,6 +173,12 @@ jobs:
           tmux -V
       - name: Build the proxy
         run: env -u GOROOT make build
+      - name: Ensure psql (the driver reads request_logs from PostgreSQL)
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          fi
+          psql --version
       - name: Plain-start CLI matrix
         run: python3 -I .github/test-matrix/cli_plain.py --home /tmp/plain-matrix --port ${{ matrix.port }} --mockserver "$MOCKSERVER_URL" --shard ${{ matrix.shard }}
       - name: Upload CLI matrix evidence (panes, client logs, proxy log, results)
