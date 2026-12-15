@@ -195,8 +195,8 @@ OpenCode's search providers.
 |---|---|---|---|---|
 | Search visible | ✓ `web_search_tool_result` blocks | ✓ `web_search_call` item (query only) | ✓ own search provider · ✗ proxy account | ✗ Chat Completions · ✓ Responses (`web_search_call`, query only) |
 | Page fetch visible | ✓ `web_fetch_tool_result` blocks | ✗ | ✓ own `webfetch` tool · ✗ proxy account | ✗ |
-| Source citations | — | — | — | — |
-| Results in later rounds | — | — | — | — |
+| Source citations | — | ✓ Responses `url_citation` | — | ✓ Responses · ✗ Chat |
+| Results in later rounds | ✓ history replay + cached excerpt | ✗ Responses sends no result item | ✓ proxy account; own provider keeps its results | ✓ Chat · ✗ Responses |
 | Model list | ✓ gateway model discovery | ✓ model catalog | ✗ static `models` block | ✓ `GET /v1/models` |
 
 An em dash marks a capability the proxy does not provide. A proxy-account

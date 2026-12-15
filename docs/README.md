@@ -1,6 +1,27 @@
 # PROxyLLM documentation
 
-Four ways in, depending on what you are doing.
+Set up a new installation first, then take the way in that matches your task.
+
+## Set up a new installation
+
+The recommended path is the compose stack. Copy the environment template
+beside the compose file, edit the credentials, and start it:
+
+```bash
+cp docker/.env.example docker/.env
+docker compose -f docker/compose.yaml up -d
+```
+
+The stack runs the published proxy image with PostgreSQL 18 and Redis 8,
+publishes port 8080 and keeps its state in bind mounts beside the compose
+file. The first visit at `http://localhost:8080` creates the admin account;
+the setup wizard then walks a provider (with a real model test), the
+web-search/web-fetch account, optional fallbacks, alias presets and a client
+key, and every step can be skipped.
+
+The full walkthrough is [Getting started](getting-started.md); container
+hardening, TLS, sizing, upgrades and backups are in
+[Deployment](deployment.md).
 
 ## Try it
 
@@ -68,9 +89,8 @@ error shape, streaming events, and the exact sources with their revisions.
 | What does a per-model compatibility setting do? | [Model compatibility](reference/model-compat.md) |
 | What is in a `route_trace`, and which versions exist? | [Route trace](reference/route-trace.md) |
 | How are wire facts captured and tested? | [Golden fixtures](../testdata/golden/README.md) |
-| What does v2.0.0 provide, and what must the maintainer do? | [v2.0.0 release notes and checklist](release-notes-v2.0.0-draft.md) |
-| What does v2.2.0 provide? | [v2.2.0 release notes (draft)](release-notes-v2.2.0-draft.md) |
-| What is the manual release smoke checklist? | [Release checklist](release-checklist.md) |
+| What does this release provide? | [v0.1.0 release notes](release-notes-v0.1.0.md) |
+| How do I run a release? | [Release checklist](release-checklist.md) |
 | Where are the vendor wire facts and their sources? | [Research notes](research/README.md) |
 
 ## How these docs are organised
