@@ -71,12 +71,12 @@ and the **models** those keys serve. The shared `custom-openai` type is not in
 the type catalogue; accounts that carry it stay in the configuration and keep
 routing.
 
-Shared settings that belong to the type (an issuer, a base URL, a model
-prefix, aliases, and — for ChatGPT/Codex — the codex CLI version that model
-discovery announces) live on the type card; an account's own configuration
-overrides them key by key. The model prefix decides the model identity the
-type contributes (`ollamacloud/glm-5.3`), so changing it renames the models
-that type imports.
+Shared settings that belong to the type (an issuer, a base URL, aliases, and —
+for ChatGPT/Codex — the codex CLI version that model discovery announces) live
+on the type card; an account's own configuration overrides them key by key.
+The model identity a type contributes is its fixed tag
+(`ollama-cloud/glm-5.3`); it never changes, so the models a type imports keep
+their IDs.
 
 Codex accounts sign in with the device flow: start it, open the verification
 URL, enter the code. The account shows "sign-in required" until the token

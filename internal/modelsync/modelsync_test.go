@@ -32,12 +32,18 @@ import (
 // stubProvider is a registry member with an optional model list.
 type stubProvider struct {
 	id     string
+	typ    string
 	list   []provider.ModelInfo
 	lstErr error
 }
 
-func (s *stubProvider) ID() string                          { return s.id }
-func (s *stubProvider) Type() string                        { return "custom-openai" }
+func (s *stubProvider) ID() string { return s.id }
+func (s *stubProvider) Type() string {
+	if s.typ != "" {
+		return s.typ
+	}
+	return "custom-openai"
+}
 func (s *stubProvider) Capabilities() provider.Capabilities { return provider.Capabilities{} }
 func (s *stubProvider) Complete(_ context.Context, _ ir.Request) (ir.Response, error) {
 	return ir.Response{}, nil
@@ -578,7 +584,7 @@ func TestModelSync_CustomProviderWithoutListKeepsManualRows(t *testing.T) {
 }
 
 // TestSync_CustomProvidersKeepTheirOwnModelIdentity pins per-provider model
-// identity: a custom provider's tag is its model prefix (rows sharing a tag
+// identity: a custom provider's tag is its model identity (rows sharing a tag
 // are one provider), so two endpoints serving the same wire model name
 // import two distinct rows instead of colliding on one type-wide ID.
 func TestSync_CustomProvidersKeepTheirOwnModelIdentity(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/storage"
 )
 
@@ -67,7 +68,7 @@ func (req customProviderRequest) buildConfig(name string) (json.RawMessage, Prov
 }
 
 // slugTag derives the provider tag from its name: lowercase letters, digits
-// and hyphens, the shape model prefixes are built from.
+// and hyphens, the shape model-identity tags are built from.
 func slugTag(name string) string {
 	var b strings.Builder
 	dash := true
@@ -171,15 +172,23 @@ func (a *AdminAPI) customSettings(ctx context.Context, row storage.Provider) cus
 	return settings
 }
 
-// ensureCustomTagFree reserves a tag for one provider group. Two groups
-// sharing a tag would merge into one card and collide their model prefixes.
+// ensureCustomTagFree reserves a tag for one provider group. A tag is a
+// model-identity namespace: the fixed provider types own theirs for good, and
+// two custom groups sharing a tag would merge into one card and collide their
+// model IDs.
 func (a *AdminAPI) ensureCustomTagFree(ctx context.Context, tag string, exempt map[string]bool) error {
+	if tag == "" {
+		return nil
+	}
+	if _, fixed := provider.FixedTag(tag); fixed {
+		return fmt.Errorf("tag %q is reserved by the %s provider type", tag, tag)
+	}
 	rows, err := a.store.ListProvidersByProviderType(ctx, ProviderTypeCustomOpenAI)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
-		if exempt[row.ID] || tag == "" {
+		if exempt[row.ID] {
 			continue
 		}
 		if providerConfigOf(row).Tag == tag {
@@ -270,7 +279,7 @@ func (a *AdminAPI) getCustomProvider(w http.ResponseWriter, r *http.Request) {
 // putCustomProvider updates the group's settings. The config change applies
 // to every key in the group, so all of them keep speaking the same endpoint
 // and capability set; the addressed row's name is the provider's display
-// name.
+// name. The tag is fixed at creation — a request that changes it is refused.
 func (a *AdminAPI) putCustomProvider(w http.ResponseWriter, r *http.Request) {
 	row, err := a.customProviderRow(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -287,6 +296,17 @@ func (a *AdminAPI) putCustomProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name is required")
 		return
 	}
+	// The tag is the model identity the provider's rows already import
+	// under: renaming it would orphan them, so an edit keeps the stored tag.
+	currentTag := providerConfigOf(row).Tag
+	if currentTag == "" {
+		currentTag = slugTag(row.Name)
+	}
+	if requested := strings.TrimSpace(req.Tag); requested != "" && requested != currentTag {
+		writeError(w, http.StatusBadRequest, "tag cannot be changed after the provider is created")
+		return
+	}
+	req.Tag = currentTag
 	raw, cfg, err := req.buildConfig(name)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

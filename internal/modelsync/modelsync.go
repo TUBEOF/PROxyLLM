@@ -5,15 +5,14 @@
 // edits to existing rows (capabilities/compat) are preserved, and synced
 // rows the upstream dropped are deleted — manual rows are never touched.
 //
-// Model identity: a synced row's ID is
-// "<prefix>/<upstream-name>". The prefix is the provider TYPE's model_prefix
-// from the shared type settings (default: the type string, e.g.
-// "ollama-cloud/glm-5.3") — except for a custom provider, which carries its
-// own tag in its row config and imports under that tag (rows sharing a tag
-// are one provider, so two endpoints never collide on model IDs). The Name
-// column carries the bare upstream wire name — what the upstream request
-// body's model field must contain. Unprefixed legacy rows keep working (no
-// migration): their wire name equals their ID.
+// Model identity: a synced row's ID is "<tag>/<upstream-name>". The tag is
+// the provider type's fixed catalog tag (e.g. "ollama-cloud/glm-5.3") — except
+// for a custom provider, which carries its own tag in its row config and
+// imports under that tag (rows sharing a tag are one provider, so two
+// endpoints never collide on model IDs). The Name column carries the bare
+// upstream wire name — what the upstream request body's model field must
+// contain. Unprefixed legacy rows keep working (no migration): their wire
+// name equals their ID.
 package modelsync
 
 import (
@@ -32,8 +31,8 @@ import (
 // the proxy — each account gets its own bounded window.
 const perProviderTimeout = 30 * time.Second
 
-// maxPrefixLen bounds the operator-set model prefix (sanity, not security).
-const maxPrefixLen = 64
+// maxTagLen bounds a custom provider's tag (sanity, not security).
+const maxTagLen = 64
 
 // customOpenAIType is the provider type whose rows carry their own endpoint
 // and tag — the model identity is per provider row, not per type.
@@ -66,13 +65,13 @@ func (s *Syncer) SetNow(now func() time.Time) { s.now = now }
 // which the caller (scheduler / admin API) logs.
 //
 // Policy details:
-//   - a synced row's ID is "<prefix>/<upstream-name>" (prefix = a custom
-//     provider's own tag, otherwise the type's model_prefix, default the
-//     type string); the Name column is the bare upstream wire name. An ID
-//     colliding with an existing row of a DIFFERENT provider type is
-//     skipped (logged) — the operator's row keeps its identity. A
-//     collision within the same type (another account of the type already
-//     synced it) is harmless: the row is refreshed in place.
+//   - a synced row's ID is "<tag>/<upstream-name>" (tag = a custom
+//     provider's own tag, otherwise the type's fixed catalog tag); the Name
+//     column is the bare upstream wire name. An ID colliding with an existing
+//     row of a DIFFERENT provider type is skipped (logged) — the operator's
+//     row keeps its identity. A collision within the same type (another
+//     account of the type already synced it) is harmless: the row is
+//     refreshed in place.
 //   - an existing row of the same provider keeps its capabilities/compat/
 //     priority (operator edits) and only refreshes its name.
 //   - synced rows absent from the upstream list are deleted; manual rows
@@ -81,20 +80,24 @@ func (s *Syncer) SetNow(now func() time.Time) { s.now = now }
 func (s *Syncer) Run(ctx context.Context) (storage.ModelSyncState, error) {
 	state := storage.ModelSyncState{RanAt: s.now().Unix()}
 
-	// One type-settings read for the whole run: every account of a type
-	// shares the prefix, and the per-run snapshot keeps one run consistent
-	// even if a WebUI write lands mid-run (the next run picks it up).
-	prefixes := map[string]string{}
+	// One tag lookup for the whole run: every account of a type shares the
+	// type's fixed tag. A type outside the catalog keeps the historical
+	// default, its own type string.
+	tags := map[string]string{}
 	for _, p := range s.reg.List() {
 		tp, ok := p.(provider.TypedProvider)
 		if !ok {
 			continue
 		}
 		typ := tp.Type()
-		if _, seen := prefixes[typ]; seen {
+		if _, seen := tags[typ]; seen {
 			continue
 		}
-		prefixes[typ] = s.typePrefix(ctx, typ)
+		tag, ok := provider.FixedTag(typ)
+		if !ok {
+			tag = typ
+		}
+		tags[typ] = tag
 	}
 
 	for _, p := range s.reg.List() {
@@ -106,17 +109,17 @@ func (s *Syncer) Run(ctx context.Context) (storage.ModelSyncState, error) {
 		if tp, ok := p.(provider.TypedProvider); ok {
 			typ = tp.Type()
 		}
-		prefix := prefixes[typ]
+		tag := tags[typ]
 		// A custom provider owns its endpoint and its tag: its model rows
 		// import under the tag, so two endpoints serving the same wire name
 		// keep distinct identities. Legacy rows without a tag keep the type
-		// prefix.
+		// tag.
 		if typ == customOpenAIType {
-			if tag, ok := s.customTag(ctx, p.ID()); ok {
-				prefix = tag
+			if ownTag, ok := s.customTag(ctx, p.ID()); ok {
+				tag = ownTag
 			}
 		}
-		ps := s.syncProvider(ctx, p.ID(), prefix, lister)
+		ps := s.syncProvider(ctx, p.ID(), tag, lister)
 		state.Providers = append(state.Providers, ps)
 	}
 
@@ -126,41 +129,12 @@ func (s *Syncer) Run(ctx context.Context) (storage.ModelSyncState, error) {
 	return state, nil
 }
 
-// typePrefix resolves the type's model prefix from the shared type settings
-// (key "model_prefix"); the default is the type string itself. Read errors
-// and malformed blobs degrade to the default — the sync must not fail on
-// store noise (the write boundary enforces the shape).
-func (s *Syncer) typePrefix(ctx context.Context, typ string) string {
-	if typ == "" {
-		return ""
-	}
-	settings, err := s.store.GetProviderTypeSettings(ctx)
-	if err != nil {
-		return typ
-	}
-	raw := settings[typ]
-	if len(raw) == 0 {
-		return typ
-	}
-	var cfg struct {
-		ModelPrefix string `json:"model_prefix"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return typ
-	}
-	prefix := strings.TrimSpace(cfg.ModelPrefix)
-	if !validModelPrefix(prefix) {
-		return typ
-	}
-	return prefix
-}
-
 // customTag reads a custom provider's model-identity tag from its own row
 // config (rows sharing a tag are one provider). The tag is unique across
-// custom providers, so two endpoints never import under the same model IDs.
-// A missing row (a statically registered provider), absent or malformed
-// config, or an invalid tag degrades to the type prefix — legacy rows keep
-// their model grouping.
+// custom providers and never matches a fixed type tag, so two endpoints never
+// import under the same model IDs. A missing row (a statically registered
+// provider), absent or malformed config, or an invalid tag degrades to the
+// type tag — legacy rows keep their model grouping.
 func (s *Syncer) customTag(ctx context.Context, providerID string) (string, bool) {
 	row, err := s.store.GetProvider(ctx, providerID)
 	if err != nil {
@@ -173,41 +147,41 @@ func (s *Syncer) customTag(ctx context.Context, providerID string) (string, bool
 		return "", false
 	}
 	tag := strings.TrimSpace(cfg.Tag)
-	if !validModelPrefix(tag) {
+	if !validTag(tag) {
 		return "", false
 	}
 	return tag, true
 }
 
-// validModelPrefix reports whether s has the model-prefix shape the admin
-// write boundary enforces. Defense in depth: a hand-edited or bypassed
-// config must not corrupt the model identity (a "/" in the prefix would
-// build row IDs with extra slashes) — an invalid value degrades to the
-// fallback, never a failed run.
-func validModelPrefix(s string) bool {
-	if s == "" || len(s) > maxPrefixLen || s != strings.ToLower(s) {
+// validTag reports whether s has the tag shape the admin write boundary
+// enforces. Defense in depth: a hand-edited or bypassed config must not
+// corrupt the model identity (a "/" in the tag would build row IDs with extra
+// slashes) — an invalid value degrades to the fallback, never a failed run.
+func validTag(s string) bool {
+	if s == "" || len(s) > maxTagLen || s != strings.ToLower(s) {
 		return false
 	}
 	for _, r := range s {
-		if !validPrefixRune(r) {
+		if !validTagRune(r) {
 			return false
 		}
 	}
 	return true
 }
 
-// validPrefixRune reports whether r is allowed in a model prefix (the same
+// validTagRune reports whether r is allowed in a model-identity tag (the same
 // rune set the admin write boundary enforces: lowercase letters, digits,
 // hyphens).
-func validPrefixRune(r rune) bool {
+func validTagRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-'
 }
 
 // syncProvider mirrors one provider's upstream list. Failures are encoded
 // into the returned state (skipped=1 + reason), never returned as errors —
-// one dead account must not block the others. prefix is the type's model
-// prefix; empty means unprefixed legacy behavior (row ID = wire name).
-func (s *Syncer) syncProvider(ctx context.Context, providerID, prefix string, lister provider.ModelLister) storage.ModelSyncProviderState {
+// one dead account must not block the others. tag is the provider's
+// model-identity tag; empty means unprefixed legacy behavior (row ID = wire
+// name).
+func (s *Syncer) syncProvider(ctx context.Context, providerID, tag string, lister provider.ModelLister) storage.ModelSyncProviderState {
 	ps := storage.ModelSyncProviderState{ProviderID: providerID}
 
 	pctx, cancel := context.WithTimeout(ctx, perProviderTimeout)
@@ -237,10 +211,10 @@ func (s *Syncer) syncProvider(ctx context.Context, providerID, prefix string, li
 
 	upstreamIDs := make([]string, 0, len(upstream))
 	for _, info := range upstream {
-		// Identity: prefixed ID for the store, bare wire name upstream.
+		// Identity: tagged ID for the store, bare wire name upstream.
 		rowID := info.Name
-		if prefix != "" {
-			rowID = prefix + "/" + info.Name
+		if tag != "" {
+			rowID = tag + "/" + info.Name
 		}
 		upstreamIDs = append(upstreamIDs, rowID)
 		row, ok := byID[rowID]
