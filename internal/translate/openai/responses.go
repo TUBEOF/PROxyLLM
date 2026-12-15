@@ -300,7 +300,7 @@ func (ResponsesCodec) EncodeResponse(resp ir.Response) ([]byte, error) {
 	for _, p := range resp.Content {
 		switch pt := p.(type) {
 		case ir.TextPart:
-			w.Output = append(w.Output, responsesMessageItem(pt.Text, w.Output))
+			w.Output = append(w.Output, responsesMessageItem(pt.Text, pt.Annotations, w.Output))
 		case ir.ToolCallPart:
 			calls++
 			args := string(pt.Input)
@@ -382,7 +382,7 @@ func responsesResponseEnvelope(status, id, model string, createdAt int64) *respo
 
 // responsesMessageItem builds a completed message item; the item id is
 // minted per envelope (the official items carry ids).
-func responsesMessageItem(text string, soFar []responsesWireItem) responsesWireItem {
+func responsesMessageItem(text string, annotations []ir.Annotation, soFar []responsesWireItem) responsesWireItem {
 	return responsesWireItem{
 		ID:     fmt.Sprintf("msg_%d", responsesItemsOfKind("message", soFar)),
 		Type:   "message",
@@ -391,7 +391,7 @@ func responsesMessageItem(text string, soFar []responsesWireItem) responsesWireI
 		// An output message's content is a typed part array
 		// ([{"type":"output_text","text":...}]), never a plain string
 		// (a plain string is an *input* shorthand).
-		Content: &responsesWireContent{Parts: []responsesWirePart{outputTextPart(text)}},
+		Content: &responsesWireContent{Parts: []responsesWirePart{outputTextPart(text, annotations)}},
 	}
 }
 
@@ -503,18 +503,46 @@ type responsesWirePart struct {
 	// Annotations/Logprobs are schema-required members of an output_text
 	// part (the official example carries empty arrays). Pointers so the
 	// shared part struct omits both on *input* parts (InputTextContent has
-	// neither) and emits present-but-empty on output_text parts. Upstream
-	// citations/logprobs are not tracked by the IR this build carries.
-	Annotations *[]json.RawMessage `json:"annotations,omitempty"`
-	Logprobs    *[]json.RawMessage `json:"logprobs,omitempty"`
+	// neither) and emits present-but-empty on output_text parts. Annotations
+	// carries the proxy's own citations; upstream logprobs are not tracked by
+	// the IR this build carries.
+	Annotations *[]responsesWireAnnotation `json:"annotations,omitempty"`
+	Logprobs    *[]json.RawMessage         `json:"logprobs,omitempty"`
+}
+
+// responsesWireAnnotation is one URLCitation entry of an output_text part's
+// annotations array (openai-openapi 2.3.0 UrlCitationBody): every member is
+// required.
+type responsesWireAnnotation struct {
+	Type       string `json:"type"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	StartIndex int    `json:"start_index"`
+	EndIndex   int    `json:"end_index"`
+}
+
+// wireAnnotations renders the IR citations as url_citation objects. The
+// schema requires the array, so an empty result stays an empty non-nil slice.
+func wireAnnotations(annotations []ir.Annotation) *[]responsesWireAnnotation {
+	out := make([]responsesWireAnnotation, 0, len(annotations))
+	for _, a := range annotations {
+		out = append(out, responsesWireAnnotation{
+			Type:       "url_citation",
+			URL:        a.URL,
+			Title:      a.Title,
+			StartIndex: a.Start,
+			EndIndex:   a.End,
+		})
+	}
+	return &out
 }
 
 // outputTextPart renders the output_text part of a completed message item,
-// with the schema-required, officially-empty annotations/logprobs arrays.
-func outputTextPart(text string) responsesWirePart {
-	ann := []json.RawMessage{}
+// with the schema-required annotations/logprobs arrays — the annotations the
+// routing layer resolved, empty when it resolved none.
+func outputTextPart(text string, annotations []ir.Annotation) responsesWirePart {
 	lp := []json.RawMessage{}
-	return responsesWirePart{Type: "output_text", Text: text, Annotations: &ann, Logprobs: &lp}
+	return responsesWirePart{Type: "output_text", Text: text, Annotations: wireAnnotations(annotations), Logprobs: &lp}
 }
 
 // responsesWireItem is one input or output item: message, function_call,

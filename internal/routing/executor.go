@@ -880,20 +880,20 @@ func (e *Executor) keepaliveWhile(ctx context.Context, fn func()) {
 // streamRound dispatches one emulation round through the provider's stream
 // path (the stream retry/failover discipline, dispatch failures included) and
 // assembles the complete response the loop needs for its next decision.
-func (e *Executor) streamRound(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, rounds *roundStream) (ir.Response, error) {
+func (e *Executor) streamRound(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, rounds *roundStream, sources *[]ir.Source) (ir.Response, error) {
 	ch, cancel, err := e.walkChainStream(ctx, chain, req, trace, true)
 	if err != nil {
 		return ir.Response{}, err
 	}
 	defer cancel()
-	return e.pumpRound(ctx, ch, req, trace, rounds)
+	return e.pumpRound(ctx, ch, req, trace, rounds, sources)
 }
 
 // pumpRound consumes one round's canonical events. Text and thinking blocks
 // go to the client as they arrive, the thinking rule applied per event;
 // tool calls stay back — only a finished round tells whether the proxy
 // answers a call or the client does.
-func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req ir.Request, trace *Trace, rounds *roundStream) (ir.Response, error) {
+func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req ir.Request, trace *Trace, rounds *roundStream, sources *[]ir.Source) (ir.Response, error) {
 	var resp ir.Response
 	type blockState struct {
 		part    ir.Part
@@ -1047,7 +1047,13 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 					content = append(content, b.part)
 				}
 				if idx, forwarded := wire[ev.Index]; forwarded {
-					if !rounds.forward(ir.StreamEvent{Type: ir.BlockStop, Index: idx}) {
+					stop := ir.StreamEvent{Type: ir.BlockStop, Index: idx}
+					if _, isText := b.part.(ir.TextPart); isText {
+						// The block's text is final here: resolve its
+						// citations against what the proxy answered so far.
+						stop.Annotations = ir.SourceAnnotations(b.text.String(), *sources)
+					}
+					if !rounds.forward(stop) {
 						return ir.Response{}, ctx.Err()
 					}
 				}

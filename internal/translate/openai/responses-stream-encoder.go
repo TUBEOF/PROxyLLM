@@ -58,8 +58,12 @@ import (
 //   - Delta(tool_input) → response.function_call_arguments.delta
 //     {item_id, output_index, delta}
 //   - BlockStop(text) → response.output_text.done {item_id, output_index,
-//     content_index:0, text}, then response.content_part.done with the
-//     assembled part, then response.output_item.done with the completed item
+//     content_index:0, text}, then one
+//     response.output_text.annotation.added per citation the BlockStop
+//     carries ({item_id, output_index, content_index:0, annotation_index,
+//     annotation:{type:"url_citation", url, title, start_index, end_index}}),
+//     then response.content_part.done with the assembled part, then
+//     response.output_item.done with the completed item
 //   - BlockStop(tool_use) → response.function_call_arguments.done with the
 //     assembled arguments string, then response.output_item.done
 //   - BlockStop(server_tool_use web_search) → response.output_item.done, then
@@ -128,13 +132,14 @@ type responsesStreamEncoder struct {
 
 // responsesEncItem is one tracked output item on the encoder side.
 type responsesEncItem struct {
-	wireID   string // minted wire item id (msg_n / fc_n / rs_n / ws_n)
-	kind     string // "message" | "function_call" | "reasoning" | "web_search_call"
-	callID   string // function_call only
-	name     string // function_call only
-	query    string // web_search_call only: the action's search query
-	text     string // accumulated text for message/reasoning items
-	outputIx int    // output_index on the wire
+	wireID      string          // minted wire item id (msg_n / fc_n / rs_n / ws_n)
+	kind        string          // "message" | "function_call" | "reasoning" | "web_search_call"
+	callID      string          // function_call only
+	name        string          // function_call only
+	query       string          // web_search_call only: the action's search query
+	text        string          // accumulated text for message/reasoning items
+	annotations []ir.Annotation // message items only: citations of the text
+	outputIx    int             // output_index on the wire
 }
 
 // NewResponsesStreamEncoder returns the OpenAI Responses-API SSE stream
@@ -382,12 +387,20 @@ func (e *responsesStreamEncoder) emitBlockStop(ev ir.StreamEvent) error {
 		// A closed slot or an unrepresentable part: nothing to emit.
 		return e.emitComment("")
 	}
+	item.annotations = ev.Annotations
 	if item.kind == "message" {
 		// The text is final once its block closes: close the text and its
-		// part before the item (developers.openai.com/api/reference/
-		// resources/responses/streaming-events, accessed 2026-12-15).
+		// part before the item, with the citations between
+		// (developers.openai.com/api/reference/resources/responses/
+		// streaming-events, accessed 2026-12-15).
 		if err := e.emitEvent("response.output_text.done", e.outputTextDone(item)); err != nil {
 			return err
+		}
+		for i, ann := range item.annotations {
+			if err := e.emitEvent("response.output_text.annotation.added",
+				e.annotationAdded(item, i, ann)); err != nil {
+				return err
+			}
 		}
 		if err := e.emitEvent("response.content_part.done", e.contentPartEvent("response.content_part.done", item, item.text)); err != nil {
 			return err
@@ -503,7 +516,7 @@ func (e *responsesStreamEncoder) buildCompletedOutput() []responsesWireItem {
 				Status: "completed",
 				Role:   "assistant",
 				Content: &responsesWireContent{
-					Parts: []responsesWirePart{outputTextPart(item.text)},
+					Parts: []responsesWirePart{outputTextPart(item.text, item.annotations)},
 				},
 			})
 		case "function_call":
@@ -747,7 +760,36 @@ func (e *responsesStreamEncoder) contentPartEvent(eventType string, item *respon
 		ItemID:       item.wireID,
 		OutputIndex:  item.outputIx,
 		ContentIndex: 0,
-		Part:         outputTextPart(text),
+		Part:         outputTextPart(text, item.annotations),
+	})
+	return string(raw)
+}
+
+// annotationAdded builds response.output_text.annotation.added for one
+// citation of a message item's output_text part (streaming-events reference
+// and openai-openapi 2.3.0 ResponseOutputTextAnnotationAddedEvent, accessed
+// 2026-12-15). annotation_index orders the citations within the part.
+func (e *responsesStreamEncoder) annotationAdded(item *responsesEncItem, index int, a ir.Annotation) string {
+	raw, _ := json.Marshal(struct {
+		Type            string                  `json:"type"`
+		ItemID          string                  `json:"item_id"`
+		OutputIndex     int                     `json:"output_index"`
+		ContentIndex    int                     `json:"content_index"`
+		AnnotationIndex int                     `json:"annotation_index"`
+		Annotation      responsesWireAnnotation `json:"annotation"`
+	}{
+		Type:            "response.output_text.annotation.added",
+		ItemID:          item.wireID,
+		OutputIndex:     item.outputIx,
+		ContentIndex:    0,
+		AnnotationIndex: index,
+		Annotation: responsesWireAnnotation{
+			Type:       "url_citation",
+			URL:        a.URL,
+			Title:      a.Title,
+			StartIndex: a.Start,
+			EndIndex:   a.End,
+		},
 	})
 	return string(raw)
 }
@@ -892,7 +934,7 @@ func (e *responsesStreamEncoder) outputItemDone(item *responsesEncItem) string {
 	case "message":
 		wireItem.Role = "assistant"
 		wireItem.Content = &responsesWireContent{
-			Parts: []responsesWirePart{outputTextPart(item.text)},
+			Parts: []responsesWirePart{outputTextPart(item.text, item.annotations)},
 		}
 	case "function_call":
 		wireItem.CallID = item.callID

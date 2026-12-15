@@ -62,6 +62,13 @@ type Part interface{ part() }
 type TextPart struct {
 	Text         string
 	CacheControl *CacheControl
+
+	// Annotations are the citations the proxy resolved in Text against the
+	// web sources it answered for the same request (its emulated web_search /
+	// web_fetch calls). Only the OpenAI Responses wire has a citation channel
+	// for them; the other protocols drop the field without touching their
+	// wire.
+	Annotations []Annotation
 }
 
 // ImagePart unifies Anthropic image blocks (base64 or URL source) and
