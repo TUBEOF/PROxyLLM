@@ -305,8 +305,9 @@ func providerGroupKey(p storage.Provider) string {
 
 // validateModelFallbacks enforces the list's invariants: a known source,
 // at most maxModelFallbackTargets known targets, no self-reference, and
-// every target on a different provider than the source (a same-provider
-// "fallback" is the same account failing again).
+// every target on a different provider than the source. "Provider" is the
+// console's grouping — one fixed type, or custom rows sharing a tag — since
+// two accounts of one provider are the same upstream failing again.
 func (a *AdminAPI) validateModelFallbacks(ctx context.Context, req modelFallbackDTO) error {
 	if req.Model == "" {
 		return errors.New("model is required")
@@ -318,6 +319,14 @@ func (a *AdminAPI) validateModelFallbacks(ctx context.Context, req modelFallback
 		}
 		return err
 	}
+	sourceProvider, err := a.store.GetProvider(ctx, source.ProviderID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return errors.New("model " + req.Model + " has no provider account")
+		}
+		return err
+	}
+	sourceGroup := providerGroupKey(*sourceProvider)
 	if len(req.Targets) > maxModelFallbackTargets {
 		return fmt.Errorf("at most %d fallback targets are allowed", maxModelFallbackTargets)
 	}
@@ -332,7 +341,14 @@ func (a *AdminAPI) validateModelFallbacks(ctx context.Context, req modelFallback
 			}
 			return err
 		}
-		if row.ProviderID == source.ProviderID {
+		provider, err := a.store.GetProvider(ctx, row.ProviderID)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return errors.New("target model " + target + " has no provider account")
+			}
+			return err
+		}
+		if providerGroupKey(*provider) == sourceGroup {
 			return errors.New("target model " + target + " belongs to the same provider as " + req.Model)
 		}
 	}

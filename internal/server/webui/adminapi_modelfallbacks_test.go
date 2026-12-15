@@ -160,6 +160,80 @@ func TestModelFallbackMatches_ExactNameOnly(t *testing.T) {
 	}
 }
 
+// readModelFallbacks reads one source's stored list.
+func readModelFallbacks(t *testing.T, e *adminEnv, s loginState, model string) []string {
+	t.Helper()
+	w := e.authedCall(t, http.MethodGet, "/api/admin/model-fallbacks?model="+model, "", s)
+	assertStatus(t, w, http.StatusOK, "load fallbacks for "+model)
+	var got struct {
+		Model   string   `json:"model"`
+		Targets []string `json:"targets"`
+	}
+	decodeJSON(t, w, &got)
+	return got.Targets
+}
+
+// Spec: directions are separate writes. PUT A→[B] stores only the source's
+// list — B reads empty — and a later PUT B→[A] adds the reverse direction
+// without touching A's list. A write replaces the source's ordered list, so
+// a read-append-put keeps the operator's order. The one-way relation is the
+// storage keying: every row hangs off source_model_id (model_fallbacks in
+// internal/storage), so the API never derives the reverse.
+func TestPutModelFallbacks_StoresDirection(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	seedModelFallbackProvider(t, e, "acc-a", "a-one")
+	seedModelFallbackProvider(t, e, "acc-b", "b-one", "b-two")
+
+	// A → B only: the reverse direction stays empty.
+	w := e.authedCall(t, http.MethodPut, "/api/admin/model-fallbacks",
+		`{"model":"a-one","targets":["b-one"]}`, s)
+	assertStatus(t, w, http.StatusOK, "save A→B")
+	if got := readModelFallbacks(t, e, s, "a-one"); !slices.Equal(got, []string{"b-one"}) {
+		t.Fatalf("a-one targets = %v, want [b-one]", got)
+	}
+	if got := readModelFallbacks(t, e, s, "b-one"); len(got) != 0 {
+		t.Fatalf("b-one targets = %v, want empty (A→B does not create B→A)", got)
+	}
+
+	// The reverse direction is its own write and leaves A's list untouched.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/model-fallbacks",
+		`{"model":"b-one","targets":["a-one"]}`, s)
+	assertStatus(t, w, http.StatusOK, "save B→A")
+	if got := readModelFallbacks(t, e, s, "b-one"); !slices.Equal(got, []string{"a-one"}) {
+		t.Errorf("b-one targets = %v, want [a-one]", got)
+	}
+	if got := readModelFallbacks(t, e, s, "a-one"); !slices.Equal(got, []string{"b-one"}) {
+		t.Errorf("a-one targets = %v after the reverse write, want [b-one]", got)
+	}
+
+	// The console's append (read, add the target, write) keeps the stored order.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/model-fallbacks",
+		`{"model":"a-one","targets":["b-one","b-two"]}`, s)
+	assertStatus(t, w, http.StatusOK, "append b-two")
+	if got := readModelFallbacks(t, e, s, "a-one"); !slices.Equal(got, []string{"b-one", "b-two"}) {
+		t.Errorf("a-one targets = %v, want [b-one b-two] in that order", got)
+	}
+}
+
+// Spec: "another provider" is the provider group the console renders — one
+// fixed type, or custom rows sharing a tag. Two accounts of one provider are
+// the same upstream, so a link between them is refused like a self-link.
+func TestPutModelFallbacks_RefusesSameProviderGroup(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	seedFallbackMatchProvider(t, e, "acc-tag-1", "shared", true)
+	seedFallbackMatchProvider(t, e, "acc-tag-2", "shared", true)
+	seedFallbackMatchModel(t, e, "tag-1/model", "acc-tag-1", "wire-one")
+	seedFallbackMatchModel(t, e, "tag-2/model", "acc-tag-2", "wire-two")
+
+	w := e.authedCall(t, http.MethodPut, "/api/admin/model-fallbacks",
+		`{"model":"tag-1/model","targets":["tag-2/model"]}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "two accounts of one provider")
+}
+
 // Spec: a suggestion exists only for models on an enabled provider account
 // that holds a credential. A disabled account, a provider with no enabled
 // account, a keyless account, and a web-tool account are all excluded.

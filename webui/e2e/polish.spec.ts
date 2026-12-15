@@ -129,6 +129,74 @@ test.describe('interaction polish', () => {
     }
   });
 
+  test('TestRouting_ModelFallbackLinksDifferentNames', async ({ page }) => {
+    // A pair with different wire names on two providers: the Matches list
+    // never suggests it, so the Links form is the only way to create it.
+    const csrf = async (): Promise<string> => {
+      const probe = await page.request.get('/api/admin/models');
+      const token = probe.headers()['x-csrf-token'];
+      expect(token).toBeTruthy();
+      return token;
+    };
+    const targets = async (model: string): Promise<string[]> => {
+      const response = await page.request.get(
+        `/api/admin/model-fallbacks?model=${encodeURIComponent(model)}`,
+      );
+      expect(response.ok()).toBe(true);
+      return ((await response.json()) as { targets: string[] }).targets;
+    };
+    const created = await page.request.put('/api/admin/models/mdl-manual-link', {
+      headers: { 'X-CSRF-Token': await csrf() },
+      data: { provider_id: 'prv-ollama-2', name: 'manual-link-model' },
+    });
+    expect(created.ok()).toBe(true);
+    try {
+      await page.goto('/routing');
+      const card = page.getByRole('group', { name: 'Model fallback' });
+      await expect(card.getByRole('heading', { name: 'Links' })).toBeVisible();
+      await card.getByLabel('Source model').selectOption('mdl-gpt5');
+      await card.getByLabel('Target model on another provider').selectOption('mdl-manual-link');
+
+      // One direction per add: A → B leaves B's list empty.
+      await expect(page.getByLabel('Link direction A to B')).toBeChecked();
+      await expect(page.getByLabel('Link direction B to A')).not.toBeChecked();
+      await card.getByRole('button', { name: 'Add link' }).click();
+      await expect.poll(() => targets('mdl-gpt5')).toEqual(['mdl-manual-link']);
+      await expect.poll(() => targets('mdl-manual-link')).toEqual([]);
+
+      // The reverse direction is its own action and does not touch A's list.
+      await page.locator('label.toggle').filter({ has: page.getByLabel('Link direction A to B') }).click();
+      await page.locator('label.toggle').filter({ has: page.getByLabel('Link direction B to A') }).click();
+      await card.getByRole('button', { name: 'Add link' }).click();
+      await expect.poll(() => targets('mdl-manual-link')).toEqual(['mdl-gpt5']);
+      await expect.poll(() => targets('mdl-gpt5')).toEqual(['mdl-manual-link']);
+
+      // The stored-link list renders the pair; removing it asks first and
+      // names the consequence.
+      await card
+        .getByRole('button', { name: 'Remove fallback link from mdl-gpt5 to mdl-manual-link' })
+        .click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText('Remove fallback link');
+      await expect(dialog).toContainText('loses this target in its fallback order');
+      await expect.poll(() => targets('mdl-gpt5')).toEqual(['mdl-manual-link']);
+      await dialog.getByRole('button', { name: 'Remove link' }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect.poll(() => targets('mdl-gpt5')).toEqual([]);
+      await expect.poll(() => targets('mdl-manual-link')).toEqual(['mdl-gpt5']);
+    } finally {
+      for (const model of ['mdl-gpt5', 'mdl-manual-link']) {
+        await page.request.put('/api/admin/model-fallbacks', {
+          headers: { 'X-CSRF-Token': await csrf() },
+          data: { model, targets: [] },
+        });
+      }
+      await page.request.delete('/api/admin/models/mdl-manual-link', {
+        headers: { 'X-CSRF-Token': await csrf() },
+      });
+    }
+  });
+
   test('the collapsed rail keeps every nav link named', async ({ page }) => {
     if ((page.viewportSize()?.width ?? 0) <= 768) {
       // On a phone the sidebar is an off-canvas drawer opened by the same
