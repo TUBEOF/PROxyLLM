@@ -64,11 +64,15 @@ session of that admin.
 ## Providers and accounts
 
 Providers are grouped by **type** — Anthropic (API key), Anthropic OAuth
-(Teams/Enterprise; ADR-022), Ollama Cloud, ChatGPT/Codex (OAuth), and the
-web-tool backends Firecrawl and Ollama Cloud Web Tools. An **account** is one
-credential of a type: several API keys or several Codex sign-ins are several
-accounts, and routing rules can name either a single account or the whole
-type.
+(Teams/Enterprise; ADR-022), Ollama Cloud, native Ollama, ChatGPT/Codex
+(OAuth), and the web-tool backends Firecrawl and Ollama Cloud Web Tools. An
+**account** is one credential of a type: several API keys or several Codex
+sign-ins are several accounts, and routing rules can name either a single
+account or the whole type.
+
+An account whose stored type is not in the catalogue is not constructed, so
+it serves no traffic. It is listed under **Removed provider types** below the
+cards, and deleting it there removes its model rows with it.
 
 **Add custom provider** creates an OpenAI-compatible provider of its own: the
 form takes a name, the endpoint (the API root including the version prefix;

@@ -258,8 +258,8 @@ func (a *AdminAPI) Handler() http.Handler {
 	mux.Handle("GET /api/admin/keys", a.sessions.RequireAdmin(http.HandlerFunc(a.listKeys)))
 	mux.Handle("DELETE /api/admin/keys/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.deleteKey)))
 	mux.Handle("POST /api/admin/keys/{id}/regenerate", a.sessions.RequireAdmin(http.HandlerFunc(a.regenerateKey)))
-	// Compatibility alias: the old revoke route now hard-deletes. The UI uses
-	// DELETE; scripts that still post to /revoke get the operator's rule.
+	// POST /revoke is an alias for the hard delete (the UI uses DELETE);
+	// scripts that still post to /revoke get the operator's rule.
 	mux.Handle("POST /api/admin/keys/{id}/revoke", a.sessions.RequireAdmin(http.HandlerFunc(a.deleteKey)))
 
 	mux.Handle("GET /api/admin/usage", a.sessions.RequireAdmin(http.HandlerFunc(a.getUsage)))
@@ -1619,7 +1619,7 @@ func (a *AdminAPI) listKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteKey hard-deletes one key row. The auth path reads the table per
-// request, so the secret stops verifying as soon as this returns. The old
+// request, so the secret stops verifying as soon as this returns. The
 // /revoke route aliases here — there is no soft-delete state to list.
 func (a *AdminAPI) deleteKey(w http.ResponseWriter, r *http.Request) {
 	if err := a.store.DeleteClientKey(r.Context(), r.PathValue("id")); err != nil {
@@ -2119,8 +2119,8 @@ type oauthPollDTO struct {
 	AccountID string `json:"account_id,omitempty"`
 }
 
-// modelDTO carries the per-model compat blob verbatim — the
-// "Models & Compatibility" editor's persistence backend. Origin is the
+// modelDTO carries the per-model compat blob verbatim — a stored blob is a
+// per-field override, and the console never sends the field. Origin is the
 // ADR-010 provenance badge ("manual" | "synced").
 type modelDTO struct {
 	ID           string          `json:"id"`

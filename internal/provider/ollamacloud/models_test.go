@@ -119,8 +119,8 @@ func TestListModels_EnrichesContextAndCapabilities(t *testing.T) {
 	if !got[0].Thinking || !got[0].Tools || !got[0].Vision {
 		t.Errorf("model 1 capabilities = thinking:%v tools:%v vision:%v, want all true", got[0].Thinking, got[0].Tools, got[0].Vision)
 	}
-	// clef:cloud declares "decision" and "vision"; the decision surface is
-	// removed (ADR-021), so only vision maps to a detected fact.
+	// clef:cloud declares "decision" and "vision"; only vision maps to a
+	// detected fact.
 	if got[1].Name != "clef:cloud" {
 		t.Fatalf("model 2 name = %q", got[1].Name)
 	}

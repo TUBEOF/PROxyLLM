@@ -1,9 +1,10 @@
 # ADR-018 — Vision pass-through and the analyze_image tool
 
-**Status:** Accepted (2026-10-18)
-**Supersedes:** none. **Extends:** [ADR-014](ADR-014-image-to-text-vision-fallback.md)
-(image-to-text captioning), [ADR-015](ADR-015-web-tool-emulation-resilience.md)
-(emulation degrade contract).
+- **Status**: Accepted
+- **Date**: 2026-10-18
+- **Extends**: [ADR-014](ADR-014-image-to-text-vision-fallback.md)
+  (image-to-text captioning), [ADR-015](ADR-015-web-tool-emulation-resilience.md)
+  (emulation degrade contract)
 
 ## Context
 
@@ -26,7 +27,7 @@ question, and handing the routed model second-hand prose. Two problems remain:
    `chain exhausted: Post ...: http2: timeout awaiting response headers`
    and the rescue never had its chance.
 
-The requirement behind the fix is behavioral: a pasted image, in a turn that
+The requirement is behavioral: a pasted image, in a turn that
 must analyze it (paste, or a tool-produced screenshot) must let the model
 send **the image plus its own prompt** to a vision model — any question it
 needs, repeated, within the request — while the proxy stays invisible to the
@@ -72,8 +73,8 @@ and the conversation continues.
 
 The executor appends an emulated tool definition to the request's tools —
 executor-side, after compat and chain resolution, so every surface (Anthropic,
-OpenAI, Ollama, decision models) gets the same conforming behavior and no
-wire codec needs to know it:
+OpenAI, Ollama) gets the same conforming behavior and no wire codec needs to
+know it:
 
 - name `analyze_image`, input `{image_ref: string, prompt: string}`
   (both required), `max_uses: 8`;
@@ -139,11 +140,11 @@ way.
 
 ## Trace
 
-`route_trace` v9 adds the `analyze_image` event (answering provider + model,
-usage, latency, ask/answer summary). The substitution itself rides the
+The `route_trace` carries the `analyze_image` event (answering provider +
+model, usage, latency, ask/answer summary). The substitution itself rides the
 existing `capability_fallback` event; the individual captions ride
 `image_caption`. A denied mixed-corner call traces an
-`analyze_image` event with the decline reason. A log child row of kind
+`analyze_image` event with the refusal reason. A log child row of kind
 `analyze_image` (with drawer payload) derives from it — the redaction
 discipline is the caption one, because the answer is model output derived
 from an image.

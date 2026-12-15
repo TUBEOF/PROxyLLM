@@ -4,7 +4,8 @@
 The gate itself runs in CI; these controls prove it rejects the mistakes it
 exists for: a missing test, a pending cell without a reason, a second claim on
 an already-claimed test, an extra claiming a runner, a tool-origin
-attribution, and a program name outside the supported client list.
+attribution, a program name outside the supported client list, and a profile
+that drops a template section or states a fact without a source.
 """
 
 from __future__ import annotations
@@ -296,6 +297,65 @@ class WordingGateTests(unittest.TestCase):
         output = proc.stdout + proc.stderr
         self.assertEqual(proc.returncode, 0, output)
         self.assertNotIn("NOTES.md", output)
+
+
+class ProfileGateTests(unittest.TestCase):
+    """The profile gate rejects a page that drops a template section or makes
+    a statement without a source, and accepts a page that carries both."""
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "check-profiles.sh"
+
+    def profile_tree(self, tmp: Path, profile: str) -> Path:
+        template = tmp / "docs" / "_templates" / "program-profile.md"
+        template.parent.mkdir(parents=True)
+        template.write_text(
+            "# Program profile template\n\n"
+            "## 1. Verified version\n\n## 2. Sources\n", encoding="utf-8")
+        directory = tmp / "docs" / "programs"
+        directory.mkdir(parents=True)
+        (directory / "sample.md").write_text(profile, encoding="utf-8")
+        return tmp
+
+    def gate(self, root: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.script), "--root", str(root)],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_statement_without_source_is_rejected(self) -> None:
+        profile = (
+            "# Sample\n\n## 1. Verified version\n\n"
+            "The widget reports version 1.0.\n\n"
+            "## 2. Sources\n\n"
+            "| Tag | Address | Version | Checked |\n|---|---|---|---|\n"
+            "| S1 | https://example.test/spec | 1.0 | 2026-12-15 |\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self.gate(self.profile_tree(Path(tmp), profile))
+        output = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("sample.md", output)
+        self.assertIn("1. Verified version", output)
+
+    def test_missing_section_is_rejected(self) -> None:
+        profile = (
+            "# Sample\n\n## 1. Verified version\n\n"
+            "The widget reports version 1.0 [S1].\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self.gate(self.profile_tree(Path(tmp), profile))
+        output = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("2. Sources", output)
+
+    def test_complete_profile_passes(self) -> None:
+        profile = (
+            "# Sample\n\n## 1. Verified version\n\n"
+            "The widget reports version 1.0 [S1].\n\n"
+            "## 2. Sources\n\n"
+            "| Tag | Address | Version | Checked |\n|---|---|---|---|\n"
+            "| S1 | https://example.test/spec | 1.0 | 2026-12-15 |\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self.gate(self.profile_tree(Path(tmp), profile))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

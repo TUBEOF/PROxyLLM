@@ -1,4 +1,4 @@
-# ADR-002: WebUI — React 18 + Vite + TypeScript, embedded via go:embed
+# ADR-002: WebUI — React 19 + Vite + TypeScript, embedded via go:embed
 
 - **Status**: Accepted
 - **Date**: 2026-09-10
@@ -12,7 +12,7 @@ green accent). It must embed into the single Go binary.
 
 ## Options considered
 
-| Criterion | React + Vite + TS | Preact | Svelte | Go templates + htmx |
+| Criterion | React 19 + Vite + TS | Preact | Svelte | Go templates + htmx |
 |---|---|---|---|---|
 | Kit integration | 5 | 4 | 2 | 4 |
 | Bundle budget | 4 | 5 | 5 | 5 |
@@ -23,7 +23,7 @@ green accent). It must embed into the single Go binary.
 
 ## Decision
 
-**React 18 + Vite + TypeScript**, built to static assets, embedded via
+**React 19 + Vite + TypeScript**, built to static assets, embedded via
 `go:embed`. Design contract: `design/colors_and_type.css` verbatim as token
 layer (its runtime copy under `webui/src/styles/`), `webui/src/styles/kit.css`
 as component layer (class names unchanged), fonts self-hosted (SIL OFL). No UI
@@ -54,13 +54,13 @@ except for a committed placeholder `dist/index.html`, so a fresh clone
 compiles without a Node toolchain (go:embed fails the build on a pattern
 matching no file) and CI runs `npm ci && npm run build` before `go build`.
 
-**Router library: react-router-dom 6.30.1, library mode (not framework
+**Router library: react-router-dom 7.18.7, library mode (not framework
 mode).** React Router 7's "framework mode" bundles its own build pipeline
-(SSR/loader conventions, `react-router.config.ts`); RR7 library mode is the
-6.x API carried forward. For a Vite SPA embedded via embed.FS the library
-mode of the stable v6 line is the smallest, best-understood surface — RR7
-framework mode would fight the embed model exactly like Next.js would
-(ADR decision above). History routing, not hash routing: the Go-side SPA
+(SSR/loader conventions, `react-router.config.ts`); library mode keeps the
+declarative component API. For a Vite SPA embedded via embed.FS the library
+mode is the smallest, best-understood surface — framework mode would fight
+the embed model exactly like Next.js would (ADR decision above). History
+routing, not hash routing: the Go-side SPA
 fallback serves `index.html` for browser
 navigations that match no file, so deep links survive hard refreshes and
 the CSP needs no `unsafe-inline`.

@@ -164,11 +164,11 @@ func (c CaptionConfig) visionToolEnabled() bool {
 
 // substituteForKnownBlind is the pre-dispatch half of the vision workflow
 // (ADR-018's decision matrix): images on a chain whose entries are ALL known
-// blind never reach the dispatch — the rejection the old flow waited for is
-// certain (and a hung upstream may never even send it, which is exactly the
-// failure this feature fixes). It describes every image (cache first, then
-// the configured vision models), replaces each with its placeholder, and —
-// when enabled — injects the analyze_image tool def onto the request.
+// blind never reach the dispatch — the rejection is certain in advance (and a
+// hung upstream may never even send it, the failure this pass avoids). It
+// describes every image (cache first, then the configured vision models),
+// replaces each with its placeholder, and — when enabled — injects the
+// analyze_image tool def onto the request.
 //
 // The returned usage is the caption spend (cached images cost nothing); the
 // caller folds it into the response's usage. The returned state is what the

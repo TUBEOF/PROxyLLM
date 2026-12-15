@@ -92,8 +92,8 @@ func (a *AdminAPI) putCapabilityFallbacks(w http.ResponseWriter, r *http.Request
 // (automatic capabilities): a vision fallback entry is a MODEL
 // ID (routing identity), not a provider account or type — the fallback
 // names which MODEL serves images when the chain's model rejected them.
-// Web-tool accounts cannot own model rows, so the old kind refusal is
-// implied; a defensive type check keeps a hand-seeded odd row out.
+// Web-tool accounts cannot own model rows, which refuses the kind by
+// construction; a defensive type check keeps a hand-seeded odd row out.
 func (a *AdminAPI) validateVisionFallback(ctx context.Context, list []string) error {
 	if len(list) == 0 {
 		return nil

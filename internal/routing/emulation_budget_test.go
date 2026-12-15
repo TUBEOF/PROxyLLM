@@ -41,8 +41,8 @@ func (s *stalledEmulator) Fetch(ctx context.Context, _ string, _ ir.ServerToolCo
 	return nil, ctx.Err()
 }
 
-// One invocation, one budget — whatever the account count. Before this, each
-// account added its own client timeout to a single tool call's cost.
+// One invocation, one budget — whatever the account count: a single tool call
+// never accumulates one client timeout per account.
 func TestExecute_StalledEmulatedCallIsBoundedByItsBudget(t *testing.T) {
 	p := &emulProvider{}
 	emu := &stalledEmulator{}
