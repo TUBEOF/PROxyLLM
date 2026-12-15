@@ -74,6 +74,11 @@ type providerTypeDesc struct {
 	// defaultCaps) so the settings form can pre-check the boxes. nil for
 	// non-LLM kinds.
 	DefaultCapabilities map[string]bool `json:"default_capabilities"`
+	// Hidden keeps an internal type out of the catalog the console renders.
+	// custom-openai is hidden: a custom provider is created through its own
+	// form per endpoint, not by picking the shared type. The entry stays so
+	// construction, validation and legacy accounts keep one vocabulary.
+	Hidden bool `json:"-"`
 }
 
 // Provider kinds (ADR-010).
@@ -89,11 +94,15 @@ const (
 // CodexOAuth exactly (parseProviderConfig rejects everything else).
 var providerTypes = []providerTypeDesc{
 	{
+		// Hidden from the catalog: the Providers page creates one custom
+		// provider per endpoint through its own form. Kept as the type's
+		// validation and default-capability vocabulary.
 		Type:        ProviderTypeCustomOpenAI,
 		Label:       "Custom OpenAI-compatible",
 		Description: "Any OpenAI-compatible chat-completions endpoint: base URL plus API key.",
 		Kind:        KindLLM,
 		Auth:        "api_key",
+		Hidden:      true,
 		SettingsFields: []fieldDesc{
 			{Key: "base_url", Label: "Base URL", Kind: fieldKindURL, Required: true,
 				Hint: "The API root including the version prefix, e.g. https://api.example.com/v1"},

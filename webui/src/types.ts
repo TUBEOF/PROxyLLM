@@ -67,6 +67,26 @@ export interface ProviderTypeDetailResponse {
   accounts: Account[];
 }
 
+// Custom provider (one OpenAI-compatible endpoint per provider): the
+// settings live in the provider row's own config, its keys are provider rows
+// sharing the tag. GET/PUT /api/admin/custom-providers/{id}.
+export interface CustomProviderSettings {
+  endpoint: string;
+  tag: string;
+  logo: string;
+  capabilities: Record<string, boolean>;
+}
+
+export interface CustomProviderDetailResponse {
+  provider: Provider;
+  settings: CustomProviderSettings;
+  accounts: Account[];
+}
+
+export interface CustomProviderCreatedResponse {
+  provider: Provider;
+}
+
 export interface Model {
   id: string;
   provider_id: string;
