@@ -9,7 +9,7 @@ import type {
 } from '../types';
 import { EmptyState, ErrorNote, PageHead, useAdminData, useMutation } from '../hooks';
 import { ConfirmDialog, Drawer } from '../components/Overlays';
-import TagNamesEditor from '../components/TagNamesEditor';
+import TagNamesEditor, { tagNamesChangeWarning } from '../components/TagNamesEditor';
 import { IconPlus } from '../icons';
 
 // One custom provider: its endpoint, logo, tag and capability pins live in
@@ -74,9 +74,11 @@ export default function CustomProviderPage() {
   const saveSettings = useMutation();
 
   // Additional names have their own route, so a settings save never rewrites
-  // the list.
+  // the list. A save that removes a name asks first: the old prefix stops
+  // routing the moment it lands.
   const [tagNames, setTagNames] = useState<string[]>([]);
   const [tagNamesError, setTagNamesError] = useState<string | null>(null);
+  const [pendingTagNames, setPendingTagNames] = useState<{ names: string[]; warning: string } | null>(null);
   const saveTagNames = useMutation();
 
   // Seed the form once the detail lands; a reload after a settings save must
@@ -129,11 +131,8 @@ export default function CustomProviderPage() {
 
   // Additional names: their own route, so the settings save and the name list
   // cannot overwrite each other.
-  const submitTagNames = useCallback(
-    async (e: FormEvent) => {
-      e.preventDefault();
-      // Empty rows are not-yet-typed drafts; the server refuses empty names.
-      const names = tagNames.map((name) => name.trim()).filter((name) => name !== '');
+  const saveTagNamesNow = useCallback(
+    async (names: string[]) => {
       setTagNamesError(null);
       const ok = await saveTagNames.run(() =>
         apiCall('PUT', `/api/admin/custom-providers/${encodeURIComponent(id)}/tag-names`, {
@@ -145,7 +144,22 @@ export default function CustomProviderPage() {
         detail.reload();
       }
     },
-    [tagNames, id, saveTagNames, detail],
+    [id, saveTagNames, detail],
+  );
+
+  const submitTagNames = useCallback(
+    (e: FormEvent) => {
+      e.preventDefault();
+      // Empty rows are not-yet-typed drafts; the server refuses empty names.
+      const names = tagNames.map((name) => name.trim()).filter((name) => name !== '');
+      const warning = tagNamesChangeWarning(detail.data?.settings.tag_names ?? [], names, form.tag);
+      if (warning !== null) {
+        setPendingTagNames({ names, warning });
+        return;
+      }
+      void saveTagNamesNow(names);
+    },
+    [tagNames, detail.data, form.tag, saveTagNamesNow],
   );
 
   // Additional keys: one provider row per key, all sharing this provider's
@@ -536,6 +550,20 @@ export default function CustomProviderPage() {
             </div>
           </form>
         </Drawer>
+      )}
+
+      {pendingTagNames !== null && (
+        <ConfirmDialog
+          title="Change additional names"
+          body={pendingTagNames.warning}
+          confirmLabel="Save names"
+          onCancel={() => setPendingTagNames(null)}
+          onConfirm={() => {
+            const names = pendingTagNames.names;
+            setPendingTagNames(null);
+            void saveTagNamesNow(names);
+          }}
+        />
       )}
 
       {confirmDelete !== null && (

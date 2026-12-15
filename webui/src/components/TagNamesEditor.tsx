@@ -7,6 +7,30 @@ import { IconClose, IconPlus } from '../icons';
 
 const MAX_TAG_NAMES = 8;
 
+// tagNamesChangeWarning describes what saving a draft would break, or null
+// when the draft only adds names. A name that disappears from the list stops
+// routing: the models it addressed stay reachable under the main tag.
+export function tagNamesChangeWarning(
+  before: string[],
+  after: string[],
+  tag: string,
+): string | null {
+  const removed = before.filter((name) => !after.includes(name));
+  if (removed.length === 0) return null;
+  const added = after.filter((name) => !before.includes(name));
+  const quoted = removed.map((name) => `"${name}"`).join(', ');
+  const consequence =
+    removed.length === 1
+      ? `The name ${quoted} stops routing: clients still calling it get a model-not-found error until they use ${tag}/<model>.`
+      : `The ${removed.length} names ${quoted} stop routing: clients still calling them get a model-not-found error until they use ${tag}/<model>.`;
+  if (added.length === 0) return consequence;
+  const additions =
+    added.length === 1
+      ? `The new name "${added[0] ?? ''}" routes like ${tag}.`
+      : `The ${added.length} new names route like ${tag}.`;
+  return `${consequence} ${additions}`;
+}
+
 interface TagNamesEditorProps {
   value: string[];
   onChange: (next: string[]) => void;

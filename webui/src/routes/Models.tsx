@@ -951,7 +951,7 @@ export default function Models() {
       {confirmDelete !== null && (
         <ConfirmDialog
           title="Delete model"
-          body={`Delete ${confirmDelete.id}? Rules and aliases that name it stop resolving until a replacement exists.`}
+          body={`Delete ${confirmDelete.id}? Routing rules and aliases that name it stop resolving until a replacement exists, and model fallback links that point at it stop resolving.`}
           onCancel={() => setConfirmDelete(null)}
           onConfirm={() => {
             const model = confirmDelete;
