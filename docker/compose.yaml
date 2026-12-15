@@ -33,8 +33,8 @@ services:
     volumes:
       # PostgreSQL 18 declares its volume at /var/lib/postgresql and keeps
       # the cluster under <major>/docker there; mount the parent so the rows
-      # persist across container re-creates. Back this directory up together
-      # with ./data.
+      # persist across container re-creates. Dump the database with
+      # scripts/backup.sh; this directory is the cluster's raw storage.
       - ./pgdata:/var/lib/postgresql
     # The size the official image's compose example requests; the 64 MB
     # Docker default can be too small for parallel queries.
@@ -51,7 +51,7 @@ services:
     pull_policy: always
     volumes:
       # Redis keeps its dataset and RDB snapshot in /data, the image's
-      # declared volume. Back this directory up with the other two.
+      # declared volume. It is a cache; its snapshot is not part of a backup.
       - ./redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

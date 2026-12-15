@@ -4,8 +4,9 @@ Three deployment shapes are supported: the compose stack (recommended), the
 published container image, and static binary archives. All three run the
 same single binary with the console embedded. The proxy's durable state is a
 PostgreSQL database plus a small data directory holding the envelope master
-key (and uploaded provider logos); the compose stack persists both, and
-Redis's snapshot, in bind-mounted host directories.
+key (and uploaded provider logos); the compose stack persists both in
+bind-mounted host directories, and Redis runs beside them as a cache whose
+snapshot is not part of a backup.
 
 ## Docker Compose (recommended)
 
@@ -51,12 +52,13 @@ The stack writes three bind-mounted directories beside the compose file:
 |---|---|
 | `data/` | the envelope master key (`master.key`) and uploaded logos — the proxy's only writable path |
 | `pgdata/` | the PostgreSQL cluster, mounted at `/var/lib/postgresql` (PostgreSQL 18's declared volume) |
-| `redisdata/` | Redis's dataset and RDB snapshot, mounted at `/data` |
+| `redisdata/` | Redis's dataset and RDB snapshot, mounted at `/data`; a cache, not part of a backup |
 
 The master key stays a file in `data/`; no variable in `.env` carries it.
-Back up all three directories — the database can be dumped with `pg_dump`
-instead of copying `pgdata/` — because the database without the key cannot
-read its own encrypted rows ([Day 2](operating.md#day-2)).
+Back up the database and that file together — dump the database with
+[`scripts/backup.sh`](../scripts/backup.sh) instead of copying `pgdata/` —
+because the database without the key cannot read its own encrypted rows
+([Day 2](operating.md#day-2)). The Redis cache is not backed up.
 
 The `test` profile in the same file stays independent of the stack: it is a
 disposable PostgreSQL and Redis on host ports 55432 and 56379 with tmpfs
@@ -295,6 +297,46 @@ allocator may keep the peak RSS after keys are removed
 ([memory optimization](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/memory-optimization/)),
 so provision for the peak and watch the container.
 
+## Backup and restore
+
+The durable state is the PostgreSQL database and the data directory's
+envelope master key (`data/master.key`, plus any uploaded logos under
+`data/logos/`). A restore needs both: the database without the key cannot
+read its own encrypted rows, and the key alone opens nothing. Redis holds
+cached data only and is not backed up.
+
+[`scripts/backup.sh`](../scripts/backup.sh) dumps the database with
+`pg_dump --format=custom`. It reads `DATABASE_URL`; its optional argument is
+the output file, or an existing directory to write a timestamped
+`proxyllm-<UTC timestamp>.dump` into. With no argument it writes
+`./backups/proxyllm-<UTC timestamp>.dump`. The script creates the target
+directory, refuses an empty snapshot, and prints its path:
+
+```bash
+DATABASE_URL=postgres://proxyllm:…@127.0.0.1:5432/proxyllm \
+  bash scripts/backup.sh /var/backups/proxyllm
+# /var/backups/proxyllm/proxyllm-20261215T120000Z.dump
+```
+
+Copy `data/master.key` beside the dump. The key is immutable in this
+release, so the order does not matter, but a dump without it is unreadable.
+Restore into an empty database and start the proxy against it with the same
+key file:
+
+```bash
+createdb --maintenance-db="$DATABASE_URL" proxyllm_restore
+pg_restore --no-owner --no-privileges \
+  --dbname=postgres://…/proxyllm_restore snapshot.dump
+DATABASE_URL=postgres://…/proxyllm_restore ./proxyllm
+```
+
+`pg_dump`, `pg_restore` and `psql` must be the server's major version
+(PostgreSQL 18) — an older `pg_dump` refuses a newer server. `make
+test-backup` runs the whole round trip against `DATABASE_URL`: a temporary
+database with a known row, the dump, a fresh empty database, the restore and
+a read-back. The CI `installer` job installs the PostgreSQL 18 client and
+runs it.
+
 ## Operations
 
 - **Logs** are structured JSON to stdout, at the level and in the format
@@ -303,10 +345,10 @@ so provision for the peak and watch the container.
   the database for the retention window you configure
   ([Logs](operating.md#logs)).
 - **Backup** is the PostgreSQL database *and* the data directory with the
-  master key — the `pgdata/` and `data/` bind mounts of the compose stack,
-  plus `redisdata/` for Redis's snapshot. The database without the key
-  cannot read its own encrypted rows, and the key without the database is
-  not a restore.
+  master key; dump the database with `scripts/backup.sh` and copy
+  `data/master.key` beside it ([Backup and restore](#backup-and-restore)).
+  The database without the key cannot read its own encrypted rows. Redis is
+  a cache and is not backed up.
 - **Upgrades** are a tag change: set `PROXYLLM_TAG` (or unpack the new
   archive), restart, and migrations run on open. The stack's
   `pull_policy: always` fetches the new tag on the next start. The master
