@@ -65,19 +65,28 @@ accounts, and routing rules can name either a single account or the whole
 type.
 
 **Add custom provider** creates an OpenAI-compatible provider of its own: the
-form takes a name, the endpoint (the API root including the version prefix), an
-optional key, a tag derived from the name, and the four capability pins
-(streaming, tools, images, thinking). The endpoint belongs to that provider — a
-second custom provider can point somewhere else. Its tag names the models it
-imports (`<tag>/<model>`), so two providers can serve the same model name
-without colliding. Its card opens a page with the same settings, its **keys**
-(each additional key is one account of the provider, stored encrypted) and the
-**models** those keys serve. The provider's page also uploads the card image:
-PNG, JPEG or WebP up to 200 KB, stored in the server's data directory and
-served back to the console. Without an image — and without the older text
-logo — the card shows the default provider mark. The shared `custom-openai`
-type is not in the type catalogue; accounts that carry it stay in the
-configuration and keep routing.
+form takes a name, the endpoint (the API root including the version prefix;
+chat requests go to `<endpoint>/chat/completions`), an optional key, a tag
+derived from the name and editable before saving, and the four capability
+switches (streaming, tools, images, thinking). The endpoint belongs to that
+provider — a second custom provider can point somewhere else. Its tag names
+the models it imports (`<tag>/<model>`), so two providers can serve the same
+model name without colliding; it is fixed once the provider exists. The key
+is optional: an auth-free local endpoint is a legal provider. The form takes
+no image; once the provider exists, its page uploads the card image — PNG,
+JPEG or WebP up to 200 KB, stored in the server's data directory and served
+back to the console. Without an image — and without the stored text logo — the
+card shows the default provider mark.
+
+Its card opens a page with the same settings (the tag read-only), the
+**Additional names** described below, its **keys** (each additional key is one
+account of the provider, stored encrypted) and the **models** those keys
+serve. The model list is read from `<endpoint>/models`; models the endpoint
+does not report are added by hand on the Models page. When that read fails,
+the sync skips the provider with the reason in the sync's last-run block, and
+the models added by hand stay in place. The shared `custom-openai` type is not
+in the type catalogue; accounts that carry it stay in the configuration and
+keep routing.
 
 Shared settings that belong to the type (an issuer, a base URL, aliases, and —
 for ChatGPT/Codex — the codex CLI version that model discovery announces) live
@@ -87,8 +96,8 @@ The model identity a type contributes is its fixed tag
 their IDs.
 
 Both the type page and a custom provider's page carry **Additional names**:
-up to eight alternative model-ID prefixes. A client that calls
-`ax/glm-5.3` gets the same rules, capabilities and accounts as
+up to eight alternative model-ID prefixes, editable at any time. A client
+that calls `ax/glm-5.3` gets the same rules, capabilities and accounts as
 `ollama-cloud/glm-5.3`, and the response keeps the name the client sent. The
 names are independent of model aliases and do not appear in the model list.
 A name may not collide with any provider's prefix or with another provider's
@@ -138,7 +147,7 @@ last run at a glance — when it ran, how many accounts it reached (synced vs
 skipped) and what changed — with an em dash while no run has happened. Its
 last-run block names, per account, how many models were added, updated and
 removed — or why the account was skipped (a dead upstream, a bad credential,
-an empty codex catalog).
+an endpoint without a `/models` list, an empty codex catalog).
 
 Detected facts never overwrite an operator decision: a value you saved, and
 anything you pinned, survives every run. What a capability flag *does* is
