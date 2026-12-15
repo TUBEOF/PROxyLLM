@@ -1,44 +1,73 @@
 # Deployment
 
-Three deployment shapes are supported: the compose file (recommended), the
+Three deployment shapes are supported: the compose stack (recommended), the
 published container image, and static binary archives. All three run the
-same single binary with the console embedded. State lives in two places: a
-PostgreSQL database and a small data directory holding the envelope master
-key (and uploaded provider logos).
+same single binary with the console embedded. The proxy's durable state is a
+PostgreSQL database plus a small data directory holding the envelope master
+key (and uploaded provider logos); the compose stack persists both, and
+Redis's snapshot, in bind-mounted host directories.
 
 ## Docker Compose (recommended)
 
 [`docker/compose.yaml`](../docker/compose.yaml) runs the published
-multi-arch image plus a PostgreSQL database as one service pair. It is the
-copy-paste starting point and needs no source checkout:
+multi-arch proxy image together with PostgreSQL 18 and Redis 8. All three
+services pull their image on every start (`pull_policy: always`), so a
+restart also picks up a re-pushed tag, and all three keep their writable
+state in bind mounts beside the compose file.
+
+A new installation is two steps:
 
 ```bash
-docker compose up -d
+cp docker/.env.example docker/.env   # edit the credentials and the image tag
+docker compose -f docker/compose.yaml up -d
 ```
 
-From a source checkout, `make docker` builds `proxyllm:dev` and starts the
-same file through the `IMAGE` override — there is no second compose file.
+Compose reads `.env` from the compose file's directory (`docker/`), not
+from the shell's working directory, and
+[`docker/.env.example`](../docker/.env.example) documents every variable it
+consumes: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
+`DATABASE_URL`, `REDIS_URL` and `PROXYLLM_TAG`. The `postgres` service
+creates its superuser and database from the `POSTGRES_*` values on the
+first start; `DATABASE_URL` must name the same user, password and database,
+or the proxy cannot connect. The shipped values are placeholders — set a
+real password before exposing the stack anywhere.
 
-The image tag is pinned in the file rather than tracking `latest`, so a
-deployment is reproducible and upgrades are a deliberate edit (the release
-step re-points the pin, see [release](development.md#release)).
+The proxy waits for PostgreSQL and Redis to report healthy (`pg_isready`,
+`redis-cli ping`), and all three services restart `unless-stopped`. First
+login is the console's bootstrap form on `http://localhost:8080`, which is
+open only while no admin exists
+([getting started](getting-started.md#first-run)).
 
-`./data` is bind-mounted at `/data` and is the proxy container's only
-writable path. It holds the envelope master key and uploaded logos. The
-PostgreSQL data lives in the named `pgdata` volume. Both together are the
-full state, so back up both — not one of them
-([Day 2](operating.md#day-2)).
+`PROXYLLM_TAG` selects the image tag: the default is a pinned release for
+reproducible deployments (the release step re-points it, see
+[release](development.md#release)), and `latest` follows the newest
+release. `IMAGE` overrides the whole reference instead; that is what
+`make docker` uses to run a local build (`--pull missing` keeps Compose
+from fetching the local tag).
 
-The compose file's database credentials and `DATABASE_URL` are a
-local-development default; change the password (and keep the URL in sync)
-before exposing the stack anywhere. The connection string is set in the
-environment, never in `config.json`, because it carries the password.
+The stack writes three bind-mounted directories beside the compose file:
+
+| Directory | Holds |
+|---|---|
+| `data/` | the envelope master key (`master.key`) and uploaded logos — the proxy's only writable path |
+| `pgdata/` | the PostgreSQL cluster, mounted at `/var/lib/postgresql` (PostgreSQL 18's declared volume) |
+| `redisdata/` | Redis's dataset and RDB snapshot, mounted at `/data` |
+
+The master key stays a file in `data/`; no variable in `.env` carries it.
+Back up all three directories — the database can be dumped with `pg_dump`
+instead of copying `pgdata/` — because the database without the key cannot
+read its own encrypted rows ([Day 2](operating.md#day-2)).
+
+The `test` profile in the same file stays independent of the stack: it is a
+disposable PostgreSQL and Redis on host ports 55432 and 56379 with tmpfs
+data and its own credentials, needs no `.env`, and backs
+`make test-e2e-container` ([development](development.md#tests)).
 
 ## Container hardening
 
 The image is distroless static: no shell, no package manager, nothing to
 exec into. It declares `USER nonroot:nonroot` and pre-creates `/data` owned
-by that UID, so a named volume works unmodified.
+by that UID, so a volume mounted there works unmodified.
 
 The compose profile adds, with the reason each one is there:
 
@@ -239,6 +268,33 @@ page becoming a repeated read rather than an interactive one, or a log well
 past this size — the fix is a composite `(filter column, ts)` index, and
 the measurement above is what should justify it.
 
+### The compose stack
+
+Starting values for the three services, not measurements:
+
+| Service | Memory | Disk |
+|---|---|---|
+| Proxy | 384 MB `mem_limit`; the benchmark budget is 128 MB at 100 concurrent streams (above) | `data/`: the master key plus uploaded logos, each at most 200 KB |
+| PostgreSQL 18 | 1 GB | `pgdata/`: about 10 GB |
+| Redis 8 | 256 MB | `redisdata/`: the RDB snapshot |
+
+A small installation therefore starts at about 2 GB of RAM and 10 GB of free
+disk. Only the proxy row is measured; the PostgreSQL and Redis rows are
+operating guidelines, not calibrated numbers. The database is the part that
+grows — request logs, payloads and usage live there — so size `pgdata/` for
+the retention window ([Logs](operating.md#logs)).
+
+The vendor documentation shapes the numbers. PostgreSQL's resource
+documentation recommends starting `shared_buffers` at 25% of memory on a
+dedicated server with 1 GB or more, and the image keeps its 128 MB default
+([resource configuration](https://www.postgresql.org/docs/18/runtime-config-resource.html));
+the [image's](https://hub.docker.com/_/postgres) compose example also asks
+for `shm_size: 128mb`, which the stack sets. Redis holds its dataset in
+memory; with `maxmemory` unset it grows until the host runs out, and its
+allocator may keep the peak RSS after keys are removed
+([memory optimization](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/memory-optimization/)),
+so provision for the peak and watch the container.
+
 ## Operations
 
 - **Logs** are structured JSON to stdout, at the level and in the format
@@ -247,8 +303,12 @@ the measurement above is what should justify it.
   the database for the retention window you configure
   ([Logs](operating.md#logs)).
 - **Backup** is the PostgreSQL database *and* the data directory with the
-  master key. The database without the key cannot read its own encrypted
-  rows, and the key without the database is not a restore.
-- **Upgrades** are a tag change: pull the new image (or unpack the new
-  archive), restart, and migrations run on open. The master key must still
-  be the same file — without it the encrypted rows cannot be opened.
+  master key — the `pgdata/` and `data/` bind mounts of the compose stack,
+  plus `redisdata/` for Redis's snapshot. The database without the key
+  cannot read its own encrypted rows, and the key without the database is
+  not a restore.
+- **Upgrades** are a tag change: set `PROXYLLM_TAG` (or unpack the new
+  archive), restart, and migrations run on open. The stack's
+  `pull_policy: always` fetches the new tag on the next start. The master
+  key must still be the same file — without it the encrypted rows cannot be
+  opened.
