@@ -8,13 +8,13 @@ console actually renders.
 
 | State | Rule | Reads as |
 |---|---|---|
-| Hover — button | `.btn-primary:hover` swaps to `--gradient-primary-hover` (white overlay) + `--shadow-btn-hover`; `.btn-secondary:hover` lifts the border to `--neutral-600`; `.btn-ghost:hover` adds the accent glow on an 8% accent wash; `.btn-danger:hover` deepens to an 18% `--status-down` mix; `.btn-icon:hover`/`.btn-round:hover` raise the border, `.btn-round` takes the accent | the surface lightens, the accent glows |
+| Hover — button | `.btn-primary:hover` swaps to `--gradient-primary-hover` (white overlay) + `--shadow-btn-hover`; `.btn-secondary:hover` lifts the border to `--neutral-600`; `.btn-ghost:hover` adds the accent glow on `--accent-dim`; `.btn-danger:hover` deepens its `--action-danger` mix; `.btn-icon:hover`/`.btn-round:hover` raise the border, `.btn-round` takes the accent | the surface lightens, the accent glows |
 | Hover — card | `.widget:hover` moves the border to `--neutral-600`; `.provider-type-card:hover` takes `--primary-500-alpha` and `--shadow-card-hover` | the card lifts, the accent outlines it |
 | Hover — row | `.log-row:hover` and `.table tbody tr:hover` take `--row-hover` (and the row's actions appear: `.table tr:hover .row-actions` goes to opacity 1) | the row under the pointer is obvious |
 | Hover — nav | `.sidebar-link:hover`, `.collapse-toggle:hover`, `.iconbtn:hover`, `.widget-head .menu:hover` take a translucent `--neutral-900` wash; `.user-menu-item:hover` takes `--accent-dim` | a quiet surface, not a colour change |
 | Hover — sub-operation | `.log-row-child:hover` takes `oklch(20% 0.015 250 / 55%)` — deliberately stronger than the request row, because the row is a button | the step under the pointer separates from its parent |
 | Active/selected | `.sidebar-link.active` takes the accent left indicator and a `--neutral-900` wash; `.tab.active` an accent underline; `.seg button.active` and `.rpill:has(input:checked)` an accent wash | where you are, and what is on |
-| Focus | the token layer's `:focus-visible`: 2px `--accent` outline with a 2px offset. Controls that hide their input move the ring to the visible sibling (`.check input:focus-visible + .cbox`, `.toggle input:focus-visible + .tswitch`); the sub-operation row and its drawer entry ring inside the row (`outline-offset: -2px`) | always visible, never a hover substitute |
+| Focus | the token layer's `:focus-visible`: 2px `--accent` outline with a 2px offset. Controls that hide their input move the ring to the visible sibling (`.check input:focus-visible + .cbox`, `.toggle input:focus-visible + .tswitch`); the sub-operation row and its drawer entry ring inside the row with the same accent (`outline-offset: -2px`) | always visible, never a hover substitute |
 | Disabled | `.check input:disabled + .cbox` fades to 40% and `not-allowed`; `.check.disabled` and `.link-chip:disabled` go to `--muted`/`--neutral-500`; `.child-op-open:disabled` loses the pointer cursor | a control that cannot be used |
 | Busy | a pending button keeps its label and is `disabled` while the request is in flight; forms mark the pending action | nothing moves the layout |
 

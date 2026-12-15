@@ -12,14 +12,18 @@
 
 :root {
   /* ==========================================================
-     ACCENT — the one chromatic colour
-     Role: CTA, links, focus, status-up, the logo dot, glows.
+     ACCENT — the action colour
+     Role: actions and focus only. A primary button, a link, a
+     selected control, an active nav item and the focus ring use
+     it; status, data, structure and decoration never do.
      Two steps only: the accent itself and the lighter gradient
-     stop of the primary button. Nothing else is chromatic.
+     stop of the primary button.
      ========================================================== */
   --primary-400: oklch(80% 0.22 145);  /* #45e159 — lighter end of the primary-button gradient */
   --primary-500: oklch(78% 0.20 144);  /* #56d75b — the accent */
   --primary-500-alpha: oklch(78% 0.20 144 / 35%); /* translucent accent — card-hover border */
+  --accent: var(--primary-500);      /* action, focus, links */
+  --accent-dim: oklch(78% 0.20 144 / 12%); /* soft fill for a control hover or a selected control */
 
   /* ==========================================================
      NEUTRAL SCALE — the dark theme's entire greyscale
@@ -46,29 +50,38 @@
   --fg:      oklch(90% 0.008 250);  /* primary text, high-emphasis UI */
   --muted:   var(--neutral-300);    /* secondary text, nav, help text */
   --border:  var(--neutral-700);    /* hairlines, card borders, dividers */
-  --accent:  var(--primary-500);   /* CTA, links, focus, status-up, logo dot, glows */
-  --accent-dim: oklch(78% 0.20 144 / 12%); /* soft accent fill: icon circles, chip backgrounds */
 
   /* ==========================================================
      STATUS SEMANTICS
-     up = the accent; the other four are the console's own status
-     tones — a warning is never the accent, an error is never a
-     second brand colour.
+     State only: a badge, a dot, a health reading, a quota tone.
+     A status tone never colours an action, a link, a chart or
+     decoration, and the action accent never stands in for state.
      ========================================================== */
-  --status-up:    var(--primary-500);   /* 200/OK */
-  --status-down:  oklch(60% 0.20 25);   /* #de3b3d — 4xx/5xx, failure, destructive */
+  --status-up:    oklch(72% 0.16 152);  /* #42c070 — 200/OK, healthy, online */
   --status-warn:  oklch(78% 0.15 75);   /* #efa831 — degraded, retry, failover */
+  --status-down:  oklch(60% 0.20 25);   /* #de3b3d — 4xx/5xx, failure */
   --status-paused: oklch(62% 0.015 250); /* #80878f — paused, inactive */
   --status-info:  oklch(72% 0.09 230);  /* #65afd2 — informational, sub-operations */
 
   /* ==========================================================
-     DATA SURFACES — charts, deltas, table rows
+     ACTION SEMANTICS
+     A destructive action carries its own role token even where
+     the value matches a status tone: the action is not a status,
+     and a palette change must be able to move one without the
+     other.
      ========================================================== */
-  --chart-line:   var(--primary-500);   /* primary series / trend */
-  --chart-area:   oklch(78% 0.20 144 / 18%); /* fill under the line */
-  --chart-2:      var(--neutral-400);   /* comparison series — neutral, never a second accent */
-  --metric-pos:   var(--primary-500);   /* positive delta */
-  --metric-neg:   oklch(60% 0.20 25);  /* negative delta */
+  --action-danger: oklch(60% 0.20 25); /* #de3b3d — destructive action only */
+
+  /* ==========================================================
+     DATA SURFACES — charts, deltas, table rows
+     Charts are data, not action and not status: the single series
+     is neutral, the comparison series a step darker.
+     ========================================================== */
+  --chart-line:   var(--neutral-300);   /* primary series / trend */
+  --chart-area:   oklch(81% 0.012 250 / 18%); /* fill under the line */
+  --chart-2:      var(--neutral-500);   /* comparison series */
+  --metric-pos:   var(--status-up);     /* positive delta — a reading of state */
+  --metric-neg:   var(--status-down);   /* negative delta */
   --row-hover:    oklch(14% 0.013 250 / 60%); /* table row hover */
   --widget-head:  var(--neutral-400);   /* widget header text */
 
@@ -78,10 +91,9 @@
      because a rule needed a value darker (or quieter) than any
      role above, not because a second palette was wanted.
      ========================================================== */
-  /* Request-log tree rail: the parent→sub-operation lines. Opaque
-     enough to read as structure against the row surface; hue 143 is
-     inside the accent window, so the rail is the accent, quieter. */
-  --rail: oklch(70% 0.17 143 / 72%);
+  /* Request-log tree rail: the parent→sub-operation lines. It is
+     structure, so it is neutral; the accent is reserved for actions. */
+  --rail: oklch(56% 0.020 250 / 72%);
   /* Token-counter column, input figure: at rest the number sits in the
      table's own text colour, so it stays the quiet one of the triple. */
   --text: var(--neutral-300);
@@ -92,20 +104,24 @@
      TYPOGRAPHY
      Display ≠ body: Plus Jakarta Sans for headings and page
      titles, Inter for everything else, JetBrains Mono for
-     metrics, ids and timestamps. See DESIGN.md for what is
-     self-hosted in which directory.
+     metrics, ids and timestamps. The scale ends at 13px: no
+     text in the console renders smaller, including pills, chips,
+     table meta, log rows and sidebar labels.
      ========================================================== */
   --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-body:    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono:    "JetBrains Mono", "SF Mono", ui-monospace, "Cascadia Code", monospace;
 
-  --font-size-body:    16px;   /* base body size */
-  --line-height-body:  1.5;
-
-  /* Type scale (ratio ~1.25) — the steps the console renders */
-  --fs-xs:   0.75rem;   /* 12px — captions, pills, table meta */
+  /* Type scale — 13px is the floor, not a caption exception */
+  --fs-xs:   0.8125rem; /* 13px — chips, pills, captions, table meta, log rows, section labels */
   --fs-sm:   0.875rem;  /* 14px — table cells, nav, buttons, drawer text */
   --fs-base: 1rem;      /* 16px — body, provider cards */
+  --fs-md:   1.125rem;  /* 18px — modal and drawer titles */
+  --fs-lg:   1.375rem;  /* 22px — login title */
+  --fs-xl:   1.625rem;  /* 26px — page title */
+  --fs-2xl:  2rem;      /* 32px — KPI value, health score */
+  --font-size-body:   var(--fs-base);
+  --line-height-body: 1.5;
 
   --fw-regular: 400;   /* body, forms */
   --fw-medium:  500;   /* labels, table primary cells */
@@ -113,8 +129,24 @@
   --fw-bold:    700;   /* wordmark, KPI values */
 
   /* ==========================================================
+     SPACE — the one scale for gaps, padding and margins
+     The component layer uses these steps only; a raw spacing
+     length below this block is a system violation.
+     ========================================================== */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 20px;
+  --space-7: 24px;
+  --space-8: 32px;
+  --space-9: 40px;
+
+  /* ==========================================================
      RADIUS
      ========================================================== */
+  --radius-xs:  0.25rem;   /* 4px  — heat cells, tiny marks */
   --radius-sm:  0.375rem;  /* 6px  — inputs, chips, small controls */
   --radius-md:  0.5rem;    /* 8px  — menus, icon buttons */
   --radius-lg:  0.75rem;   /* 12px — cards, modals, drawers */
@@ -139,6 +171,8 @@
      LAYOUT
      ========================================================== */
   --nav-height: 72px;   /* topbar and the brand row above the sidebar nav */
+  --table-max-height: 70vh; /* a long table scrolls inside its own container */
+  --touch-target: 44px; /* minimum interactive target on a phone */
 
   /* ==========================================================
      MOTION
