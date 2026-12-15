@@ -44,6 +44,12 @@ func (s *Store) GetOnboardingState(ctx context.Context) (OnboardingState, bool, 
 	return st, true, nil
 }
 
+// DeleteOnboardingState drops the persisted progress: the next read is the
+// first-run state again.
+func (s *Store) DeleteOnboardingState(ctx context.Context) error {
+	return s.DeleteConfigValue(ctx, onboardingStateKey)
+}
+
 // PutOnboardingState persists the wizard state, stamping updated_at.
 func (s *Store) PutOnboardingState(ctx context.Context, st OnboardingState) error {
 	if st.Version == 0 {

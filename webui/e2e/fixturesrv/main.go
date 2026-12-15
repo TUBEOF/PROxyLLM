@@ -114,7 +114,7 @@ func run(addr, dbURL string, seedData bool) error {
 
 	httpSrv := &http.Server{
 		Addr:              addr,
-		Handler:           srv,
+		Handler:           fixtureControls(srv, store),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	// Shut down cleanly so the deferred schema drop runs even when the
@@ -133,6 +133,23 @@ func run(addr, dbURL string, seedData bool) error {
 		return err
 	}
 	return nil
+}
+
+// fixtureControls puts the test-only control routes in front of the real
+// handler. The suite shares one fixture server and the onboarding entry is
+// global, so a spec that needs the first-run state clears it here and
+// restores the seeded state afterwards through the admin API.
+func fixtureControls(next http.Handler, store *storage.Store) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /__fixture__/onboarding/clear", func(w http.ResponseWriter, r *http.Request) {
+		if err := store.DeleteOnboardingState(r.Context()); err != nil {
+			http.Error(w, "clear onboarding state", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.Handle("/", next)
+	return mux
 }
 
 // seed fills the store: the admin account always (login must work), and —
