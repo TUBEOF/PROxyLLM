@@ -103,7 +103,9 @@ jobs:
       - name: Gate self-tests (negative controls)
         run: python3 -I .github/test-matrix/test_gates.py
       - name: Version check self-tests
-        run: python3 -I .github/test-matrix/test_check_cli_versions.py
+        run: |
+          python3 -I .github/test-matrix/test_check_cli_versions.py
+          python3 -I .github/test-matrix/test_check_tool_versions.py
       - name: CLI matrix manifest gate
         run: python3 -I .github/test-matrix/check_cli_manifest.py
 
