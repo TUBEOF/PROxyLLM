@@ -322,6 +322,20 @@ jobs:
   docker:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: proxyllm
+          POSTGRES_PASSWORD: proxyllm
+          POSTGRES_DB: proxyllm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U proxyllm -d proxyllm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -335,7 +349,13 @@ jobs:
           tags: proxyllm:ci
       - name: Smoke test container
         run: |
-          docker run -d --rm --name proxyllm-ci -p 18080:8080 proxyllm:ci
+          # The proxy needs its database to start. The service container's
+          # port is published on the host, which the run container reaches
+          # through Docker's host-gateway alias.
+          docker run -d --rm --name proxyllm-ci -p 18080:8080 \
+            --add-host=host.docker.internal:host-gateway \
+            -e DATABASE_URL='postgres://proxyllm:proxyllm@host.docker.internal:5432/proxyllm?sslmode=disable' \
+            proxyllm:ci
           for attempt in $(seq 1 30); do
             if curl -fsS http://localhost:18080/healthz >/dev/null 2>&1; then
               echo "health check passed (attempt ${attempt})"

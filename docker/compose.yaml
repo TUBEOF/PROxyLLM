@@ -10,6 +10,10 @@
 #   IMAGE=proxyllm:dev make docker
 # (the Makefile target builds and starts the same file via the IMAGE
 # override below; no second compose file exists).
+#
+# The `test` profile is a disposable PostgreSQL and Redis for local test
+# runs (`make test-e2e-container`):
+#   docker compose -p proxyllm-test --profile test up -d postgres-test redis-test
 
 name: proxyllm
 
@@ -23,8 +27,10 @@ services:
       POSTGRES_PASSWORD: proxyllm
       POSTGRES_DB: proxyllm
     volumes:
-      # The database rows. Back this volume up together with ./data.
-      - pgdata:/var/lib/postgresql/data
+      # PostgreSQL 18 keeps its cluster under /var/lib/postgresql/<major>/docker
+      # and declares the volume there; mount the parent so the rows persist.
+      # Back this volume up together with ./data.
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U proxyllm -d proxyllm"]
       interval: 10s
@@ -74,6 +80,39 @@ services:
       retries: 3
       start_period: 5s
     restart: unless-stopped
+
+  # `--profile test`: the database and cache the local test runs need. The
+  # host ports stay off the development defaults (5432/6379), so an instance
+  # already running there keeps working; tmpfs means every start is empty.
+  postgres-test:
+    profiles: ["test"]
+    image: postgres:18
+    environment:
+      POSTGRES_USER: proxyllm
+      POSTGRES_PASSWORD: proxyllm
+      POSTGRES_DB: proxyllm
+    ports:
+      - "55432:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proxyllm -d proxyllm"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-test:
+    profiles: ["test"]
+    image: redis:8
+    ports:
+      - "56379:6379"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   pgdata:
