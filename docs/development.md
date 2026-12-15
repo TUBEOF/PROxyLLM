@@ -98,7 +98,9 @@ Code container (it installs the CLI at start). The data directory is ephemeral
 by design, so re-bootstrap after a recreate (ADR-025 G6).
 
 Two more gates run in the lint job: `scripts/check-docs.sh` (every relative
-Markdown link resolves; unreachable docs pages warn) and
+Markdown link resolves; unreachable docs pages warn; the wording and profile
+gates run afterwards, and the profile gate requires each template section and
+a dated source on every statement) and
 `scripts/check-openapi-contract.sh origin/main` (a removed path, operation or
 schema fails unless listed with a reason in `docs/api/openapi-removals.txt`;
 schema changes are reported). Both run locally with the same commands.

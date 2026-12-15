@@ -62,5 +62,9 @@ print(f"docs link check: {len(md_files)} files, {len(bad)} broken links, {len(un
 sys.exit(0 if not bad else 1)
 PY
 
-# The wording gate runs last and its exit code is this script's.
-exec bash "$(dirname "$0")/check-wording.sh"
+# The wording and profile gates run last; any failure is this script's exit
+# code, and a failing gate does not hide the other's findings.
+status=0
+bash "$(dirname "$0")/check-wording.sh" || status=$?
+bash "$(dirname "$0")/check-profiles.sh" || status=$?
+exit "$status"
