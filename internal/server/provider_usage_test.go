@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/provider/codex"
 	"github.com/tubeof/proxyllm/internal/storage"
 )
 
 func TestPersistRateLimits_WritesTheUsageBlob(t *testing.T) {
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -49,7 +50,7 @@ func TestPersistRateLimits_WritesTheUsageBlob(t *testing.T) {
 }
 
 func TestPersistRateLimits_WritesWindowsFamiliesAndCredits(t *testing.T) {
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

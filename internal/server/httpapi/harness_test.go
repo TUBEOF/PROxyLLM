@@ -18,6 +18,7 @@ import (
 
 	"github.com/tubeof/proxyllm/internal/auth"
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/routing"
 	"github.com/tubeof/proxyllm/internal/storage"
@@ -90,7 +91,7 @@ func newEnvAuthDisabled(t *testing.T) *env {
 // (mock-main registered as the sole provider) and auth-middleware options.
 func newEnvWithAuthOpts(t *testing.T, authOpts []auth.Option, rules ...routing.Rule) *env {
 	t.Helper()
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

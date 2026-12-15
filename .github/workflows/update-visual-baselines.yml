@@ -36,6 +36,22 @@ jobs:
   update:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: proxyllm
+          POSTGRES_PASSWORD: proxyllm
+          POSTGRES_DB: proxyllm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U proxyllm -d proxyllm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable
     steps:
       # Defence in depth, before anything is checked out. workflow_dispatch is
       # already restricted to write-capable users, so this is not a privilege

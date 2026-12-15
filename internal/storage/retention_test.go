@@ -4,12 +4,10 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"github.com/tubeof/proxyllm/internal/config"
 )
 
 func TestPruneRequestLogs_DeletesOldRowsAndChildren(t *testing.T) {
-	st, err := Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -48,13 +46,13 @@ func TestPruneRequestLogs_DeletesOldRowsAndChildren(t *testing.T) {
 		}
 		return v
 	}
-	if got := count(`SELECT COUNT(*) FROM request_logs WHERE id = ?`, oldID); got != 0 {
+	if got := count(`SELECT COUNT(*) FROM request_logs WHERE id = $1`, oldID); got != 0 {
 		t.Errorf("old request row survived: %d", got)
 	}
-	if got := count(`SELECT COUNT(*) FROM request_logs WHERE id = ?`, freshID); got != 1 {
+	if got := count(`SELECT COUNT(*) FROM request_logs WHERE id = $1`, freshID); got != 1 {
 		t.Errorf("fresh request row deleted: %d", got)
 	}
-	if got := count(`SELECT COUNT(*) FROM request_child_logs WHERE parent_id = ?`, oldID); got != 0 {
+	if got := count(`SELECT COUNT(*) FROM request_child_logs WHERE parent_id = $1`, oldID); got != 0 {
 		t.Errorf("old child row survived: %d", got)
 	}
 }

@@ -50,7 +50,7 @@ func TestRoutingRule_RoundTrip(t *testing.T) {
 	}
 	got := rules[0]
 	if got.ID != in.ID || got.MatchModel != in.MatchModel ||
-		string(got.MatchCapabilities) != string(in.MatchCapabilities) ||
+		!jsonEquivalent(t, got.MatchCapabilities, in.MatchCapabilities) ||
 		got.Priority != in.Priority || got.Enabled != in.Enabled {
 		t.Errorf("round-trip mismatch: got %+v want %+v", got, in)
 	}

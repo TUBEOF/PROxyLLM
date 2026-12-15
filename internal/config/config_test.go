@@ -24,8 +24,11 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.Server.Addr != ":8080" {
 		t.Errorf("default addr: got %q want :8080", cfg.Server.Addr)
 	}
-	if cfg.Storage.Path != "data/proxyllm.db" {
-		t.Errorf("default storage path: got %q", cfg.Storage.Path)
+	if cfg.Storage.DataDir != "data" {
+		t.Errorf("default data dir: got %q", cfg.Storage.DataDir)
+	}
+	if cfg.Storage.MasterKeyPath != "data/master.key" {
+		t.Errorf("default master key path: got %q", cfg.Storage.MasterKeyPath)
 	}
 	if cfg.Log.Level != "info" || cfg.Log.Format != "json" {
 		t.Errorf("default log: got %s/%s", cfg.Log.Level, cfg.Log.Format)
@@ -36,10 +39,10 @@ func TestLoad_Defaults(t *testing.T) {
 }
 
 func TestLoad_EnvOverridesDefaults(t *testing.T) {
-	withEnv(t, map[string]string{
-		"PROXYLLM_SERVER_ADDR":  ":9090",
-		"PROXYLLM_STORAGE_PATH": "/tmp/x.db",
-		"PROXYLLM_LOG_LEVEL":    "debug",
+	withEnv(t, map[string]string{ //nolint:gosec // fixture URL, not a credential
+		"PROXYLLM_SERVER_ADDR": ":9090",
+		"DATABASE_URL":         "postgres://user:pass@db.example:5432/proxyllm",
+		"PROXYLLM_LOG_LEVEL":   "debug",
 	})
 	cfg, err := Load()
 	if err != nil {
@@ -48,8 +51,8 @@ func TestLoad_EnvOverridesDefaults(t *testing.T) {
 	if cfg.Server.Addr != ":9090" {
 		t.Errorf("addr: got %q want :9090", cfg.Server.Addr)
 	}
-	if cfg.Storage.Path != "/tmp/x.db" {
-		t.Errorf("storage path: got %q", cfg.Storage.Path)
+	if cfg.Storage.URL != "postgres://user:pass@db.example:5432/proxyllm" { //nolint:gosec // fixture URL, not a credential
+		t.Errorf("database url: got %q", cfg.Storage.URL)
 	}
 	if cfg.Log.Level != "debug" {
 		t.Errorf("log level: got %q want debug", cfg.Log.Level)

@@ -2,15 +2,15 @@
 
 Three deployment shapes are supported: the compose file (recommended), the
 published container image, and static binary archives. All three run the
-same single binary with the console embedded, and all three keep their
-entire state in one directory — the SQLite database plus the envelope master
-key.
+same single binary with the console embedded. State lives in two places: a
+PostgreSQL database and a small data directory holding the envelope master
+key (and uploaded provider logos).
 
 ## Docker Compose (recommended)
 
 [`docker/compose.yaml`](../docker/compose.yaml) runs the published
-multi-arch image as one hardened service. It is the copy-paste starting
-point and needs no source checkout:
+multi-arch image plus a PostgreSQL database as one service pair. It is the
+copy-paste starting point and needs no source checkout:
 
 ```bash
 docker compose up -d
@@ -23,10 +23,16 @@ The image tag is pinned in the file rather than tracking `latest`, so a
 deployment is reproducible and upgrades are a deliberate edit (the release
 step re-points the pin, see [release](development.md#release)).
 
-`./data` is bind-mounted at `/data` and is the only writable path. It holds
-the SQLite database and the master key file; together they are the full
-state, so back up the directory — not one file of it
+`./data` is bind-mounted at `/data` and is the proxy container's only
+writable path. It holds the envelope master key and uploaded logos. The
+PostgreSQL data lives in the named `pgdata` volume. Both together are the
+full state, so back up both — not one of them
 ([Day 2](operating.md#day-2)).
+
+The compose file's database credentials and `DATABASE_URL` are a
+local-development default; change the password (and keep the URL in sync)
+before exposing the stack anywhere. The connection string is set in the
+environment, never in `config.json`, because it carries the password.
 
 ## Container hardening
 
@@ -237,12 +243,12 @@ the measurement above is what should justify it.
 
 - **Logs** are structured JSON to stdout, at the level and in the format
   [configuration](configuration.md#environment-variables) sets.
-- **Retention.** Request logs and usage live in SQLite; size the volume for
-  the retention window you configure
+- **Retention.** Request logs, payloads and usage live in PostgreSQL; size
+  the database for the retention window you configure
   ([Logs](operating.md#logs)).
-- **Backup** is the data directory *and* the master key. The database
-  without the key cannot read its own encrypted rows, and the key without
-  the database is not a restore.
+- **Backup** is the PostgreSQL database *and* the data directory with the
+  master key. The database without the key cannot read its own encrypted
+  rows, and the key without the database is not a restore.
 - **Upgrades** are a tag change: pull the new image (or unpack the new
   archive), restart, and migrations run on open. The master key must still
   be the same file — without it the encrypted rows cannot be opened.

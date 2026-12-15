@@ -45,7 +45,7 @@ type fileWire struct {
 		TrustedProxies []string `json:"trusted_proxies"`
 	} `json:"server"`
 	Storage struct {
-		Path          string `json:"path"`
+		DataDir       string `json:"data_dir"`
 		MasterKeyPath string `json:"master_key_path"`
 	} `json:"storage"`
 	Log struct {
@@ -91,8 +91,8 @@ func applyFile(cfg *Config) (*Config, error) {
 	if len(w.Server.TrustedProxies) > 0 {
 		cfg.Server.TrustedProxies = w.Server.TrustedProxies
 	}
-	if w.Storage.Path != "" {
-		cfg.Storage.Path = w.Storage.Path
+	if w.Storage.DataDir != "" {
+		cfg.Storage.DataDir = w.Storage.DataDir
 	}
 	if w.Storage.MasterKeyPath != "" {
 		cfg.Storage.MasterKeyPath = w.Storage.MasterKeyPath

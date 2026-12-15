@@ -60,6 +60,14 @@ make check-tests              # guards the suite against erosion
 go test ./internal/routing -run TestResolveChain -v   # one package, one test
 ```
 
+Storage tests run against PostgreSQL: each test creates its own schema in
+the database `DATABASE_URL` names and drops it afterwards, so parallel
+packages never share tables. Without the variable the tests fall back to
+the local development instance
+(`postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable`)
+and fail — never skip — when no database answers. `make run` needs the
+same variable.
+
 Without a local JRE, `make test-e2e-container` starts MockServer through
 testcontainers (`MOCKSERVER_CONTAINER=1`, needs Docker) and runs the matrix;
 without Docker the suite keeps its documented skip (ADR-027d).
