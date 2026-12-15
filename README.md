@@ -99,15 +99,20 @@ model_reasoning_effort = "medium"
 name = "PROxyLLM"
 base_url = "http://localhost:8080/v1"
 wire_api = "responses"
-env_key = "PROXYLLM_API_KEY"
+requires_openai_auth = true
 model_catalog_url = "http://localhost:8080/v1/model_catalog"
 
 [features]
 api_key_model_discovery = true
 ```
 
-```bash
-export PROXYLLM_API_KEY="pk_..."
+`~/.codex/auth.json`:
+
+```json
+{
+  "OPENAI_API_KEY": "pk_...",
+  "auth_mode": "apikey"
+}
 ```
 
 Full guide: [Codex](docs/cli-codex.md).
@@ -154,7 +159,7 @@ curl -fsSL https://raw.githubusercontent.com/TUBEOF/PROxyLLM/main/scripts/instal
 
 It detects the installed CLIs, probes `/v1/models`, writes each config with a
 backup, and supports `--dry-run` and `--uninstall`. The key is never printed;
-Codex and OpenCode read it from `PROXYLLM_API_KEY`. Details:
+Codex stores it in `~/.codex/auth.json`, OpenCode in its config. Details:
 [CLI setup](docs/cli-setup.md).
 
 ## Routing: one model name, many sources

@@ -88,11 +88,23 @@ web_search = true
 model = "gpt-5"
 EOF
 
+# A credential store with a key of the user's own: the installer may replace
+# OPENAI_API_KEY and auth_mode and must leave the rest of the file alone.
+cat >"$HOME_DIR/.codex/auth.json" <<'EOF'
+{
+  "user_field": {
+    "nested": "keep me"
+  }
+}
+EOF
+chmod 644 "$HOME_DIR/.codex/auth.json"
+
 # --- install ---
 run_installer --yes >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log"; cat "$WORK/proxy.log" | tail -5; fail "installer failed"; }
 
 CLAUDE="$HOME_DIR/.claude/settings.json"
 CODEX="$HOME_DIR/.codex/config.toml"
+CODEX_AUTH="$HOME_DIR/.codex/auth.json"
 OPENCODE="$HOME_DIR/.config/opencode/opencode.json"
 for f in "$CLAUDE" "$CODEX" "$OPENCODE"; do
   [ -f "$f" ] || fail "missing $f"
@@ -106,8 +118,19 @@ grep -q '^model = "anthropic/glm-5.3"' "$CODEX" || fail "Codex model not written
 grep -q '^\[model_providers.proxyllm\]' "$CODEX" || fail "Codex provider table missing"
 grep -q "model_catalog_url = \"$BASE/v1/model_catalog\"" "$CODEX" || fail "Codex catalog URL missing"
 grep -q '^api_key_model_discovery = true' "$CODEX" || fail "Codex discovery switch missing"
-grep -q 'env_key = "PROXYLLM_API_KEY"' "$CODEX" || fail "Codex env_key missing"
+grep -q '^requires_openai_auth = true' "$CODEX" || fail "Codex provider does not require OpenAI auth"
+if grep -q 'env_key' "$CODEX"; then fail "Codex config still uses env_key"; fi
 if grep -q "$KEY" "$CODEX"; then fail "Codex config contains the client key"; fi
+[ -f "$CODEX_AUTH" ] || fail "missing $CODEX_AUTH"
+auth_mode=$(stat -c %a "$CODEX_AUTH") || fail "cannot stat $CODEX_AUTH"
+[ "$auth_mode" = 600 ] || fail "Codex auth.json is mode $auth_mode, want 600"
+python3 - "$CODEX_AUTH" "$KEY" <<'PY' || fail "Codex auth.json does not carry the key in the apikey shape"
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data.get("OPENAI_API_KEY") == sys.argv[2], "OPENAI_API_KEY missing or wrong"
+assert data.get("auth_mode") == "apikey", "auth_mode is not apikey"
+assert data.get("user_field") == {"nested": "keep me"}, "an unrelated auth.json key was lost"
+PY
 [ "$(grep -c '^\[features\]' "$CODEX")" = 1 ] || fail "Codex [features] table duplicated"
 awk '/^approval_policy = "never"/{a=NR} /^\[model_providers\.proxyllm\]/{p=NR} END{exit !(a && p && a<p)}' "$CODEX" \
   || fail "Codex: a user top-level key ended up inside the provider table"
@@ -127,16 +150,16 @@ perms=$(stat -c %a "$OPENCODE" 2>/dev/null || stat -f %p "$OPENCODE")
 pass "installer wrote the three configs"
 
 # --- idempotency ---
-before=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
+before=$(sha256sum "$CLAUDE" "$CODEX" "$CODEX_AUTH" "$OPENCODE")
 run_installer --yes >"$WORK/install2.log" 2>&1 || { cat "$WORK/install2.log"; fail "second run failed"; }
-after=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
+after=$(sha256sum "$CLAUDE" "$CODEX" "$CODEX_AUTH" "$OPENCODE")
 [ "$before" = "$after" ] || fail "a second run changed the files"
 pass "second run is idempotent"
 
 # --- dry run writes nothing ---
-before=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
+before=$(sha256sum "$CLAUDE" "$CODEX" "$CODEX_AUTH" "$OPENCODE")
 run_installer --yes --dry-run >"$WORK/dry.log" 2>&1 || { cat "$WORK/dry.log"; fail "dry run failed"; }
-after=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
+after=$(sha256sum "$CLAUDE" "$CODEX" "$CODEX_AUTH" "$OPENCODE")
 [ "$before" = "$after" ] || fail "--dry-run wrote files"
 grep -q '^--- ' "$WORK/dry.log" || { echo '--- dry.log:'; cat "$WORK/dry.log"; fail "--dry-run printed no diff"; }
 pass "--dry-run writes nothing"
@@ -174,6 +197,14 @@ if grep -q 'model_providers.proxyllm' "$CODEX"; then fail "uninstall left the Co
 if grep -q '"proxyllm"' "$OPENCODE"; then fail "uninstall left the OpenCode provider"; fi
 grep -q '^approval_policy = "never"' "$CODEX" || fail "uninstall removed a user top-level key"
 grep -q '^model = "gpt-5"' "$CODEX" || fail "uninstall removed a profile's model key"
+[ -f "$CODEX_AUTH" ] || fail "uninstall removed auth.json"
+python3 - "$CODEX_AUTH" <<'PY' || fail "uninstall left the Codex auth.json fields"
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "OPENAI_API_KEY" not in data, "OPENAI_API_KEY survived uninstall"
+assert "auth_mode" not in data, "auth_mode survived uninstall"
+assert data.get("user_field") == {"nested": "keep me"}, "uninstall removed an unrelated auth.json key"
+PY
 pass "uninstall removed the managed blocks"
 
 # --- keyboard menus driven from a file (the key fd reads a file, not a tty) ---
