@@ -390,6 +390,27 @@ func modelVisionLookup(store *storage.Store) func(ctx context.Context, providerI
 	}
 }
 
+// accountUsageWindow returns the reset time of one usage window from the
+// account usage snapshot (ADR-012): the end of a quota-exhaustion cooldown
+// when the upstream named the exhausted window.
+func accountUsageWindow(store *storage.Store) func(providerID, window string) (time.Time, bool) {
+	return func(providerID, window string) (time.Time, bool) {
+		if window == "" {
+			return time.Time{}, false
+		}
+		blob, ok, err := store.GetAccountUsage(context.Background(), providerID)
+		if err != nil || !ok {
+			return time.Time{}, false
+		}
+		for _, w := range blob.Windows {
+			if w.Key == window && w.ResetAt > 0 {
+				return time.Unix(w.ResetAt, 0), true
+			}
+		}
+		return time.Time{}, false
+	}
+}
+
 // modelCapabilityFlag reads one boolean flag out of a model row's capabilities
 // blob.
 //

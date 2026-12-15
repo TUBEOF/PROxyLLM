@@ -197,6 +197,19 @@ type RequestPreviewer interface {
 	PreviewRequest(req ir.Request) ([]byte, error)
 }
 
+// QuotaExhaustedReporter is the optional surface a provider exposes when its
+// upstream distinguishes an exhausted usage window from ordinary rate
+// limiting by the response body's own wording — both arrive as the same
+// status, so the status tier cannot separate them. Routing consults it only
+// for a rejection the shared table classifies as a rate limit.
+type QuotaExhaustedReporter interface {
+	// QuotaExhausted reports the usage window a rejection says is
+	// exhausted, named by the account usage snapshot's own keys ("session",
+	// "weekly"). ok=false means ordinary rate limiting. A window of "" with
+	// ok=true marks an exhausted quota whose body names no window.
+	QuotaExhausted(err *UpstreamError) (window string, ok bool)
+}
+
 // NewRegistry returns the default registry with no providers registered.
 func NewRegistry() Registry {
 	return &registry{providers: make(map[string]Provider)}

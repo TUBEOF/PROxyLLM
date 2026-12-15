@@ -16,9 +16,9 @@ import (
 )
 
 // TestRequestLog_PersistsFailoverChildRow: a two-entry chain whose first
-// attempt fails with 500 and whose second serves 200 records exactly one
-// failover transition — and that transition must exist as a child row under
-// the served request's id.
+// entry fails with 500 until its retry budget is spent and whose second entry
+// serves 200 records exactly one failover transition — and that transition
+// must exist as a child row under the served request's id.
 func TestRequestLog_PersistsFailoverChildRow(t *testing.T) {
 	e := newEnvWithRules(t, routing.Rule{
 		MatchModel: "gpt-5",
@@ -26,6 +26,8 @@ func TestRequestLog_PersistsFailoverChildRow(t *testing.T) {
 		Priority:   100,
 		Enabled:    true,
 	})
+	e.mock.Enqueue(mockFail(t, 500, `{"error":{"message":"boom","type":"server_error","code":null}}`))
+	e.mock.Enqueue(mockFail(t, 500, `{"error":{"message":"boom","type":"server_error","code":null}}`))
 	e.mock.Enqueue(mockFail(t, 500, `{"error":{"message":"boom","type":"server_error","code":null}}`))
 	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
 
