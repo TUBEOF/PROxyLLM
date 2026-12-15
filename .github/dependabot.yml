@@ -60,6 +60,9 @@ updates:
           - minor
           - patch
 
+  # docker/Dockerfile and docker/Dockerfile.release both live in /docker, and
+  # Dependabot matches every Dockerfile-named file in the directory, so this
+  # single per-directory entry watches both base images.
   - package-ecosystem: docker
     directory: /docker
     schedule:
