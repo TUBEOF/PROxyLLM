@@ -29,6 +29,9 @@ func TestOnboarding_StatusAndProgress(t *testing.T) {
 	if !fresh.NeedsSetup {
 		t.Fatal("a fresh instance must need setup")
 	}
+	if fresh.HasState {
+		t.Fatal("a fresh instance must not carry persisted onboarding state")
+	}
 	if fresh.Counts.Providers != 0 || fresh.Counts.Models != 0 || fresh.Counts.ClientKeys != 0 {
 		t.Fatalf("fresh counts = %+v, want zero", fresh.Counts)
 	}
@@ -62,6 +65,9 @@ func TestOnboarding_StatusAndProgress(t *testing.T) {
 	progress := get()
 	if len(progress.State.Completed) != 6 || progress.State.Version != storage.OnboardingStateVersion {
 		t.Fatalf("state = %+v, want the six completed steps", progress.State)
+	}
+	if !progress.HasState {
+		t.Fatal("a written state must be reported as present")
 	}
 
 	w = e.authedCall(t, http.MethodPut, "/api/admin/onboarding",

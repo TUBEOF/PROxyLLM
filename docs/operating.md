@@ -44,8 +44,11 @@ account and probe its credential, choose optional fallbacks, set alias
 presets, and create a client key shown once. Every step can be skipped; the
 wizard writes its progress to the `onboarding_state` KV entry and resumes with
 the completed markers intact. "Skip for now" dismisses it without claiming
-completion. Existing admins reach the same page from the Overview "Finish
-setup" card or the Providers action. There is no global redirect gate.
+completion. A sign-in on an installation where that entry is still absent
+opens the wizard as well; once any state exists — including a dismissal —
+sign-in lands on the console. Existing admins reach the same page from the
+Overview "Finish setup" card or the Providers action. There is no global
+redirect gate.
 
 The Overview card is driven by live counts (an LLM provider, a model and a
 client key); deleting one of those later re-opens it even after the wizard
