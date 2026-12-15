@@ -184,94 +184,101 @@ func compatTraced(trace *routing.Trace, setting, value string) bool {
 	return false
 }
 
-// TestCompat_InjectWebTools: inject_web_tools appends the emulated web-tool
-// defs a client never declared — the plain-CLI scenario (codex started
-// without --search asks a weather question): without the setting the request
-// declares no web tool and the emulation loop never engages. Injection rides
-// the emulation policy (off removes defs, it cannot add them), fills only the
-// ABSENT families, leaves existing defs untouched, and is traced.
-func TestCompat_InjectWebTools(t *testing.T) {
-	c := routing.Compat{ServerToolEmulation: routing.EmulationEmulateFirecrawl, InjectWebTools: true}
+// TestCompat_WebToolsFollowFixedCriteria: the emulation policy adds a web-tool
+// family a request declares none of only when three conditions hold together —
+// the model emulates (emulate-firecrawl), an enabled web-tool account serves
+// the family, and the request carries no tool of that family. The addition
+// lands on the FINAL tool set, so a family already present (native, converted,
+// or claimed from a client tool) is never carried twice, and the client's own
+// tools ride untouched.
+func TestCompat_WebToolsFollowFixedCriteria(t *testing.T) {
+	bothFamilies := map[string]bool{"web_search": true, "web_fetch": true}
 
-	// A tool-free request gets both families, emulated, with schemas.
-	out, trace, err := routing.ApplyCompat(c, ir.Request{Model: "m"})
-	if err != nil {
-		t.Fatalf("ApplyCompat: %v", err)
+	cases := []struct {
+		name      string
+		compat    routing.Compat
+		tools     []ir.Tool
+		want      map[string]int // tool name → final count
+		wantTrace bool
+	}{
+		{
+			name:      "both families served, request declares none",
+			compat:    routing.Compat{ServerToolEmulation: routing.EmulationEmulateFirecrawl, WebToolFamilies: bothFamilies},
+			want:      map[string]int{"web_search": 1, "web_fetch": 1},
+			wantTrace: true,
+		},
+		{
+			name:      "only web_search served",
+			compat:    routing.Compat{ServerToolEmulation: routing.EmulationEmulateFirecrawl, WebToolFamilies: map[string]bool{"web_search": true}},
+			want:      map[string]int{"web_search": 1, "web_fetch": 0},
+			wantTrace: true,
+		},
+		{
+			name:   "no account serves a family",
+			compat: routing.Compat{ServerToolEmulation: routing.EmulationEmulateFirecrawl},
+			want:   map[string]int{"web_search": 0, "web_fetch": 0},
+		},
+		{
+			name:   "emulation off",
+			compat: routing.Compat{ServerToolEmulation: routing.EmulationOff, WebToolFamilies: bothFamilies},
+			want:   map[string]int{"web_search": 0, "web_fetch": 0},
+		},
+		{
+			name:   "emulation native",
+			compat: routing.Compat{ServerToolEmulation: routing.EmulationNative, WebToolFamilies: bothFamilies},
+			want:   map[string]int{"web_search": 0, "web_fetch": 0},
+		},
+		{
+			name:      "family already declared as server tool",
+			compat:    routing.Compat{ServerToolEmulation: routing.EmulationEmulateFirecrawl, WebToolFamilies: bothFamilies},
+			tools:     []ir.Tool{{Name: "web_search", Type: "web_search_20250305"}},
+			want:      map[string]int{"web_search": 1, "web_fetch": 1},
+			wantTrace: true,
+		},
+		{
+			name: "family already claimed from a client tool",
+			compat: routing.Compat{
+				ServerToolEmulation: routing.EmulationEmulateFirecrawl,
+				WebToolFamilies:     bothFamilies,
+				ClientWebTools:      map[string]string{"WebSearch": "web_search"},
+			},
+			tools:     []ir.Tool{{Name: "WebSearch", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+			want:      map[string]int{"web_search": 1, "web_fetch": 1, "WebSearch": 0},
+			wantTrace: true,
+		},
+		{
+			name:      "unrelated client tool rides untouched",
+			compat:    routing.Compat{ServerToolEmulation: routing.EmulationEmulateFirecrawl, WebToolFamilies: bothFamilies},
+			tools:     []ir.Tool{{Name: "get_weather"}},
+			want:      map[string]int{"get_weather": 1, "web_search": 1, "web_fetch": 1},
+			wantTrace: true,
+		},
 	}
-	seen := map[string]int{}
-	for _, tool := range out.Tools {
-		if !tool.Emulated {
-			t.Errorf("injected tool must be emulated, got %+v", tool)
-		}
-		if len(tool.InputSchema) == 0 {
-			t.Errorf("injected %q carries no input schema", tool.Name)
-		}
-		seen[tool.Name]++
-	}
-	if seen["web_search"] != 1 || seen["web_fetch"] != 1 {
-		t.Errorf("tools = %v, want web_search and web_fetch injected exactly once each", seen)
-	}
-	if !compatTraced(trace, "inject_web_tools", "") {
-		t.Errorf("trace = %+v, want a compat_policy event naming inject_web_tools", trace.Events())
-	}
-
-	// Setting unset: a tool-free request stays tool-free.
-	out2, trace2, err := routing.ApplyCompat(
-		routing.Compat{ServerToolEmulation: routing.EmulationEmulateFirecrawl}, ir.Request{Model: "m"})
-	if err != nil {
-		t.Fatalf("ApplyCompat: %v", err)
-	}
-	if len(out2.Tools) != 0 {
-		t.Errorf("unset inject_web_tools must not inject: %+v", out2.Tools)
-	}
-	if compatTraced(trace2, "inject_web_tools", "") {
-		t.Error("unset inject_web_tools must not trace an injection")
-	}
-
-	// Emulation off: the policy removes defs; it must never add them.
-	out3, _, err := routing.ApplyCompat(
-		routing.Compat{ServerToolEmulation: routing.EmulationOff, InjectWebTools: true}, ir.Request{Model: "m"})
-	if err != nil {
-		t.Fatalf("ApplyCompat: %v", err)
-	}
-	if len(out3.Tools) != 0 {
-		t.Errorf("emulation off must not inject: %+v", out3.Tools)
-	}
-
-	// A request with its own tool keeps it; the absent families are filled
-	// behind it.
-	out4, _, err := routing.ApplyCompat(c, ir.Request{Model: "m", Tools: []ir.Tool{{
-		Name:        "get_weather",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}}}`),
-	}}})
-	if err != nil {
-		t.Fatalf("ApplyCompat: %v", err)
-	}
-	if len(out4.Tools) != 3 || out4.Tools[0].Name != "get_weather" || out4.Tools[0].Emulated {
-		t.Fatalf("the client's own tool must ride untouched ahead of the injected families: %+v", out4.Tools)
-	}
-	filled := map[string]int{}
-	for _, tool := range out4.Tools[1:] {
-		filled[tool.Name]++
-	}
-	if filled["web_search"] != 1 || filled["web_fetch"] != 1 {
-		t.Errorf("absent families = %v, want web_search and web_fetch once each", filled)
-	}
-
-	// A family the request already declares natively is converted, not
-	// doubled; only the missing one is injected.
-	out5, _, err := routing.ApplyCompat(c, ir.Request{Model: "m", Tools: []ir.Tool{{
-		Name: "web_search", Type: "web_search_20250305",
-	}}})
-	if err != nil {
-		t.Fatalf("ApplyCompat: %v", err)
-	}
-	names := map[string]int{}
-	for _, tool := range out5.Tools {
-		names[tool.Name]++
-	}
-	if names["web_search"] != 1 || names["web_fetch"] != 1 {
-		t.Errorf("tools = %v, want the declared family converted and only web_fetch injected", names)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, trace, err := routing.ApplyCompat(tc.compat, ir.Request{Model: "m", Tools: tc.tools})
+			if err != nil {
+				t.Fatalf("ApplyCompat: %v", err)
+			}
+			seen := map[string]int{}
+			for _, tool := range out.Tools {
+				seen[tool.Name]++
+				if seen[tool.Name] > 1 {
+					t.Errorf("tool %q appears %d times, want once: %+v", tool.Name, seen[tool.Name], out.Tools)
+				}
+				if tool.Emulated && len(tool.InputSchema) == 0 {
+					t.Errorf("emulated tool %q carries no input schema", tool.Name)
+				}
+			}
+			for name, want := range tc.want {
+				if seen[name] != want {
+					t.Errorf("tool %q count = %d, want %d (final tools: %+v)", name, seen[name], want, out.Tools)
+				}
+			}
+			if got := compatTraced(trace, "server_tool_emulation", ""); got != tc.wantTrace {
+				t.Errorf("server_tool_emulation trace = %v, want %v (events: %+v)", got, tc.wantTrace, trace.Events())
+			}
+		})
 	}
 }
 

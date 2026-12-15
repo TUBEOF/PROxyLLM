@@ -136,6 +136,28 @@ func (p *EmulatorPool) FetchOrder() []Emulator {
 	return emulators(p.fetch)
 }
 
+// WebToolFamilies reports which tool families emu can serve: nil serves none,
+// a single emulator (the ENV-wired backend) answers both families, and an
+// EmulatorPool reports each family whose list is non-empty. The emulation
+// policy adds only a served family to a request that declares none.
+func WebToolFamilies(emu Emulator) map[string]bool {
+	if emu == nil {
+		return nil
+	}
+	p, ok := emu.(*EmulatorPool)
+	if !ok {
+		return map[string]bool{"web_search": true, "web_fetch": true}
+	}
+	out := map[string]bool{}
+	if len(p.SearchOrder()) > 0 {
+		out["web_search"] = true
+	}
+	if len(p.FetchOrder()) > 0 {
+		out["web_fetch"] = true
+	}
+	return out
+}
+
 func (p *EmulatorPool) searchSnapshot() []EmulatorEntry {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
