@@ -95,6 +95,88 @@ type sseDataResponse struct {
 	Delta string `json:"delta,omitempty"`
 }
 
+// captureSink records the payloads the non-SSE (WebSocket) transport writes.
+type captureSink struct{ data []string }
+
+func (s *captureSink) Event(_, data string) error { s.data = append(s.data, data); return nil }
+func (s *captureSink) Comment(string) error       { return nil }
+
+// A Start without an id — an upstream that names no response, like the
+// native Ollama wire — still produces an addressable response: the encoder
+// mints one with the Responses prefix, the same id rides every snapshot and
+// ResponseID, and a set id is relayed verbatim. A transport-minted id
+// (WebSocket, idFixed) is never replaced.
+func TestResponsesStreamEncoder_StartWithoutIDMintsOne(t *testing.T) {
+	evs := []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{Model: "gpt-5"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "Hi"}},
+		{Type: ir.BlockStop, Index: 0},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+	}
+	var buf bytes.Buffer
+	enc := oa.NewResponsesStreamEncoder(&buf)
+	for _, ev := range evs {
+		if err := enc.Write(context.Background(), ev); err != nil {
+			t.Fatalf("Write(%s): %v", ev.Type, err)
+		}
+	}
+	events := parseSSEEvents(t, buf.Bytes())
+	var created, completed string
+	for _, ev := range events {
+		var d sseDataResponse
+		if err := json.Unmarshal([]byte(ev.Data), &d); err != nil {
+			t.Fatalf("event %s data not JSON: %v (%s)", ev.Name, err, ev.Data)
+		}
+		switch ev.Name {
+		case "response.created":
+			created = d.Response.ID
+		case "response.completed":
+			completed = d.Response.ID
+		}
+	}
+	if !strings.HasPrefix(created, "resp_") || created == "resp_" {
+		t.Errorf("response.created id = %q, want a minted resp_ id", created)
+	}
+	if completed != created {
+		t.Errorf("response.completed id = %q, want the created id %q", completed, created)
+	}
+	if got := enc.ResponseID(); got != created {
+		t.Errorf("ResponseID() = %q, want the wire id %q", got, created)
+	}
+
+	// A set upstream id stays untouched.
+	var buf2 bytes.Buffer
+	enc2 := oa.NewResponsesStreamEncoder(&buf2)
+	if err := enc2.Write(context.Background(), ir.StreamEvent{
+		Type: ir.Start, Response: &ir.Response{ID: "resp_upstream", Model: "gpt-5"},
+	}); err != nil {
+		t.Fatalf("Write(Start): %v", err)
+	}
+	if got := enc2.ResponseID(); got != "resp_upstream" {
+		t.Errorf("ResponseID() = %q, want the upstream id verbatim", got)
+	}
+
+	// The WebSocket transport's fixed id is never replaced by the snapshot.
+	sink := &captureSink{}
+	enc3 := oa.NewResponsesStreamEncoderWithID(sink, "resp_fixed")
+	if err := enc3.Write(context.Background(), ir.StreamEvent{
+		Type: ir.Start, Response: &ir.Response{ID: "resp_upstream", Model: "gpt-5"},
+	}); err != nil {
+		t.Fatalf("Write(Start): %v", err)
+	}
+	if got := enc3.ResponseID(); got != "resp_fixed" {
+		t.Errorf("ResponseID() = %q, want the transport id resp_fixed", got)
+	}
+	var d sseDataResponse
+	if err := json.Unmarshal([]byte(sink.data[0]), &d); err != nil {
+		t.Fatalf("response.created data not JSON: %v (%s)", err, sink.data[0])
+	}
+	if d.Response.ID != "resp_fixed" {
+		t.Errorf("response.created id = %q, want the transport id resp_fixed", d.Response.ID)
+	}
+}
+
 // TestResponsesStreamEncode_FullSequenceRoundTrip: decode the golden fixture,
 // re-encode the canonical events, and assert the output round-trips back
 // through the decoder to the same canonical sequence. Also assert the exact

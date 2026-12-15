@@ -112,6 +112,44 @@ func TestStreamEncode_WireShape(t *testing.T) {
 	}
 }
 
+// A Start snapshot without an id — an upstream that names no message, like
+// the native Ollama wire — still leaves the client an addressable message:
+// the encoder mints one with the Anthropic prefix. A set id is relayed
+// verbatim.
+func TestStreamEncoder_StartWithoutIDMintsOne(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		resp *ir.Response
+	}{
+		{name: "nil snapshot"},
+		{name: "empty id", resp: &ir.Response{Model: "claude-sonnet-5"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := encodeAll(t, []ir.StreamEvent{
+				{Type: ir.Start, Response: tc.resp},
+				{Type: ir.Done},
+			})
+			got := testutil.DrainStreamDecoder(t, anth.NewStreamDecoder(bytes.NewReader(wire)))
+			if len(got) == 0 || got[0].Type != ir.Start || got[0].Response == nil {
+				t.Fatalf("events = %+v, want a Start snapshot", got)
+			}
+			id := got[0].Response.ID
+			if !strings.HasPrefix(id, "msg_") || id == "msg_" {
+				t.Errorf("message_start id = %q, want a minted msg_ id", id)
+			}
+		})
+	}
+
+	wire := encodeAll(t, []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "msg_upstream", Model: "claude-sonnet-5"}},
+		{Type: ir.Done},
+	})
+	got := testutil.DrainStreamDecoder(t, anth.NewStreamDecoder(bytes.NewReader(wire)))
+	if len(got) == 0 || got[0].Response == nil || got[0].Response.ID != "msg_upstream" {
+		t.Errorf("events = %+v, want the upstream id relayed verbatim", got)
+	}
+}
+
 // ir.Error maps onto the terminal error SSE event.
 func TestStreamEncode_ErrorEvent(t *testing.T) {
 	evs := []ir.StreamEvent{
