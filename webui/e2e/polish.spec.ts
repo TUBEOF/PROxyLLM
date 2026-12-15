@@ -13,6 +13,12 @@ test.describe('interaction polish', () => {
 
   test('a dialog traps focus, closes on Escape and restores the trigger', async ({ page }) => {
     await page.goto('/models');
+    // The page groups models into collapsible sections with only the first
+    // open; open every group so the cards are visible wherever the fixture's
+    // models sit.
+    await page.locator('details.fieldset').evaluateAll((els) =>
+      els.forEach((el) => { (el as HTMLDetailsElement).open = true; }),
+    );
     const trigger = page.getByRole('button', { name: 'Edit' }).first();
     await trigger.click();
     const dialog = page.getByRole('dialog');
@@ -29,6 +35,9 @@ test.describe('interaction polish', () => {
 
   test('a destructive action asks first and Cancel keeps the object', async ({ page }) => {
     await page.goto('/models');
+    await page.locator('details.fieldset').evaluateAll((els) =>
+      els.forEach((el) => { (el as HTMLDetailsElement).open = true; }),
+    );
     const cards = page.locator('.widget').filter({ has: page.getByRole('button', { name: 'Delete' }) });
     await expect(cards.first()).toBeVisible();
     const before = await cards.count();
