@@ -11,7 +11,7 @@ import { EmptyState, ErrorNote, PageHead, useAdminData, useMutation } from '../h
 import { Drawer, ConfirmDialog } from '../components/Overlays';
 import OAuthSignIn from '../components/OAuthSignIn';
 import RiskNoticeModal from '../components/RiskNoticeModal';
-import TagNamesEditor from '../components/TagNamesEditor';
+import TagNamesEditor, { tagNamesChangeWarning } from '../components/TagNamesEditor';
 import { IconCheck, IconClose, IconPlus } from '../icons';
 
 // The how-to for an ollama.com session cookie lives in the repository's
@@ -97,9 +97,11 @@ export default function ProviderTypePage() {
   const [aliasRows, setAliasRows] = useState<{ alias: string; target: string }[]>([]);
 
   // Additional names (array field in the settings blob): managed by their own
-  // route, seeded alongside the string fields.
+  // route, seeded alongside the string fields. A save that removes a name
+  // asks first: the old prefix stops routing the moment it lands.
   const [tagNames, setTagNames] = useState<string[]>([]);
   const [tagNamesError, setTagNamesError] = useState<string | null>(null);
+  const [pendingTagNames, setPendingTagNames] = useState<{ names: string[]; warning: string } | null>(null);
   const saveTagNames = useMutation();
 
   // The catalog — which names the fields — and the detail — which carries their
@@ -165,11 +167,8 @@ export default function ProviderTypePage() {
 
   // Additional names: their own route, so the settings save and the name
   // list cannot overwrite each other.
-  const submitTagNames = useCallback(
-    async (e: FormEvent) => {
-      e.preventDefault();
-      // Empty rows are not-yet-typed drafts; the server refuses empty names.
-      const names = tagNames.map((name) => name.trim()).filter((name) => name !== '');
+  const saveTagNamesNow = useCallback(
+    async (names: string[]) => {
       setTagNamesError(null);
       const ok = await saveTagNames.run(() =>
         apiCall('PUT', `/api/admin/provider-types/${encodeURIComponent(type)}/tag-names`, { tag_names: names }),
@@ -179,7 +178,23 @@ export default function ProviderTypePage() {
         detail.reload();
       }
     },
-    [tagNames, type, saveTagNames, detail],
+    [type, saveTagNames, detail],
+  );
+
+  const submitTagNames = useCallback(
+    (e: FormEvent) => {
+      e.preventDefault();
+      if (meta === null) return;
+      // Empty rows are not-yet-typed drafts; the server refuses empty names.
+      const names = tagNames.map((name) => name.trim()).filter((name) => name !== '');
+      const warning = tagNamesChangeWarning(tagNamesFrom(detail.data?.settings), names, meta.tag);
+      if (warning !== null) {
+        setPendingTagNames({ names, warning });
+        return;
+      }
+      void saveTagNamesNow(names);
+    },
+    [tagNames, detail.data, meta, saveTagNamesNow],
   );
 
   // Add-account flow state.
@@ -839,6 +854,19 @@ export default function ProviderTypePage() {
             </div>
           )}
         </Drawer>
+      )}
+      {pendingTagNames !== null && (
+        <ConfirmDialog
+          title="Change additional names"
+          body={pendingTagNames.warning}
+          confirmLabel="Save names"
+          onCancel={() => setPendingTagNames(null)}
+          onConfirm={() => {
+            const names = pendingTagNames.names;
+            setPendingTagNames(null);
+            void saveTagNamesNow(names);
+          }}
+        />
       )}
       {confirmDelete !== null && (
         <ConfirmDialog

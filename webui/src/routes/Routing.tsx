@@ -724,7 +724,9 @@ export default function Routing() {
       {confirmDelete !== null && (
         <ConfirmDialog
           title="Delete routing rule"
-          body={`Delete the rule "${confirmDelete.match_model}"? Requests that matched it fall back to the implicit route or the model-not-found 404.`}
+          body={`Delete the rule "${confirmDelete.match_model}"? Its chain of ${confirmDelete.chain.length} ${
+            confirmDelete.chain.length === 1 ? 'entry' : 'entries'
+          } stops applying, and requests that matched it fall back to the implicit route or the model-not-found 404.`}
           onCancel={() => setConfirmDelete(null)}
           onConfirm={() => {
             const rule = confirmDelete;

@@ -4,7 +4,7 @@ import { apiCall } from '../api';
 import type { Provider, ProvidersResponse, ProviderTypesResponse } from '../types';
 import { CONFIG_LIVE_MS, EmptyState, ErrorNote, PageHead, useLiveData } from '../hooks';
 import { LiveBadge } from '../components/LiveBadge';
-import { Drawer } from '../components/Overlays';
+import { Drawer, ConfirmDialog } from '../components/Overlays';
 import CustomProviderForm from '../components/CustomProviderForm';
 
 // Providers (ADR-009): every supported provider type is a card — its
@@ -54,6 +54,7 @@ export default function Providers() {
     CONFIG_LIVE_MS,
   );
   const [addingCustom, setAddingCustom] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<Provider | null>(null);
 
   const counts = useMemo(() => {
     const byType = new Map<string, { total: number }>();
@@ -102,6 +103,15 @@ export default function Providers() {
       ),
     [providersData, catalog],
   );
+
+  // Deleting a provider row takes its models and credentials with it; the
+  // accounts of the same type are the only count this page already holds.
+  const siblingAccounts =
+    confirmDelete === null
+      ? 0
+      : (providersData?.providers ?? []).filter(
+          (p) => p.type === confirmDelete.type && p.id !== confirmDelete.id,
+        ).length;
 
   const head = (
     <PageHead
@@ -231,9 +241,7 @@ export default function Providers() {
                           <button
                             type="button"
                             className="btn btn-danger btn-sm"
-                            onClick={() => {
-                              void apiCall('DELETE', `/api/admin/providers/${encodeURIComponent(p.id)}`).catch(() => undefined);
-                            }}
+                            onClick={() => setConfirmDelete(p)}
                             aria-label={`Delete removed-type account ${p.name}`}
                           >
                             Delete
@@ -248,6 +256,25 @@ export default function Providers() {
           </div>
         )}
       </div>
+
+      {confirmDelete !== null && (
+        <ConfirmDialog
+          title="Delete provider"
+          body={`Delete ${confirmDelete.name} (${confirmDelete.id})? Its model rows and its stored credentials are deleted with it.${
+            siblingAccounts === 0
+              ? ` It is the only account of type ${confirmDelete.type}.`
+              : ` ${siblingAccounts} other ${siblingAccounts === 1 ? 'account' : 'accounts'} of type ${confirmDelete.type} ${siblingAccounts === 1 ? 'stays' : 'stay'} untouched.`
+          } Routing rules that name it stop resolving, and model fallback links that point at its models stop resolving.`}
+          onCancel={() => setConfirmDelete(null)}
+          onConfirm={() => {
+            const provider = confirmDelete;
+            setConfirmDelete(null);
+            void apiCall('DELETE', `/api/admin/providers/${encodeURIComponent(provider.id)}`)
+              .then(() => reloadProvidersList())
+              .catch(() => undefined);
+          }}
+        />
+      )}
 
       {addingCustom && (
         <Drawer
