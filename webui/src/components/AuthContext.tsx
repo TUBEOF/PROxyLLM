@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { bootstrap, clearCsrfToken, login, logout as apiLogout } from '../api';
+import { apiCall, bootstrap, clearCsrfToken, login, logout as apiLogout } from '../api';
+import type { OnboardingResponse } from '../types';
 
 // Session state for the SPA: bootstrap on a fresh instance (first admin,
 // once — the server refuses with 409 afterwards), login afterwards, logout
@@ -12,7 +13,9 @@ import { bootstrap, clearCsrfToken, login, logout as apiLogout } from '../api';
 
 interface AuthState {
   authenticated: boolean;
-  signIn: (username: string, password: string) => Promise<void>;
+  // signIn resolves true when the installation has no persisted wizard
+  // progress yet: the login page opens /setup instead of the console.
+  signIn: (username: string, password: string) => Promise<boolean>;
   createFirstAdmin: (username: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   onSessionLost: () => void;
@@ -28,7 +31,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback(async (username: string, password: string) => {
     await login(username, password);
+    let firstRun = false;
+    try {
+      const onboarding = await apiCall<OnboardingResponse>('GET', '/api/admin/onboarding');
+      firstRun = !onboarding.has_state;
+    } catch {
+      // The session is live either way; a failed status read keeps the
+      // normal landing page, and the wizard stays reachable from the console.
+    }
     setAuthenticated(true);
+    return firstRun;
   }, []);
 
   const createFirstAdmin = useCallback(async (username: string, password: string) => {

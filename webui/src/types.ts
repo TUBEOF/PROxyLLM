@@ -162,6 +162,7 @@ export interface OnboardingCounts {
 }
 export interface OnboardingResponse {
   needs_setup: boolean;
+  has_state: boolean;
   state: OnboardingState;
   counts: OnboardingCounts;
 }

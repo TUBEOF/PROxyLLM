@@ -18,15 +18,19 @@ whether a provider actually worked until a client failed.
   `{version, completed[], dismissed, completed_at, updated_at}`. No migration.
   A dedicated `GET/PUT /api/admin/onboarding` validates the closed step
   vocabulary (`provider`, `model`, `web_tools`, `fallbacks`, `routing`, `key`,
-  `done`) and returns the live counts.
+  `done`) and returns the live counts. The status also reports `has_state`,
+  so the login page can tell "never set up" from a wizard that was skipped,
+  completed or interrupted.
 - **The counts are the truth.** `needs_setup` is recomputed from the provider,
   model and client-key lists on every read; a dismissed flag hides the prompt
   where the instance is configured. Deleting a provider later re-opens the
   Overview card even if the wizard once completed.
 - **Entry points:** the first admin is redirected to `/setup` immediately after
-  bootstrap; existing admins get an Overview card and a Providers action. There
-  is no global redirect gate — an operator can always navigate away and use the
-  console directly.
+  bootstrap, and a sign-in on an installation whose `onboarding_state` entry is
+  absent opens the wizard once. Any persisted state — including a dismissal —
+  keeps the normal landing page. Existing admins also get an Overview card and
+  a Providers action. There is no global redirect gate — an operator can
+  always navigate away and use the console directly.
 - **Steps and connection tests:**
   1. Provider: type settings, an API-key or OAuth account, model sync, then a
      real model test.
