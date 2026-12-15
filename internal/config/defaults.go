@@ -23,10 +23,17 @@ type ServerConfig struct {
 	TrustedProxies []string
 }
 
-// StorageConfig holds SQLite settings.
+// StorageConfig holds the database and local state settings.
 type StorageConfig struct {
-	// Path is the SQLite database file path.
-	Path string
+	// URL is the PostgreSQL connection string (DATABASE_URL). It is
+	// environment-only: the config file must never carry it, because a
+	// connection string can embed a password.
+	URL string
+
+	// DataDir is the server's writable state directory: the envelope master
+	// key file and uploaded provider logos live here. It has nothing to do
+	// with the database, which is reached over the network.
+	DataDir string
 
 	// MasterKeyPath points to the envelope-encryption master key file
 	// (0600). If empty and no ENV key is set, a key is generated on first
@@ -70,7 +77,7 @@ func Default() *Config {
 			Addr: ":8080",
 		},
 		Storage: StorageConfig{
-			Path:          "data/proxyllm.db",
+			DataDir:       "data",
 			MasterKeyPath: "data/master.key",
 		},
 		Log: LogConfig{

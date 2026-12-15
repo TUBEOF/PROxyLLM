@@ -36,7 +36,7 @@ func TestLoad_MissingFileIsNormal(t *testing.T) {
 }
 
 func TestLoad_FileOverridesDefaults(t *testing.T) {
-	writeCfg(t, `{"server":{"addr":":9999"},"storage":{"path":"/tmp/file.db"},"log":{"level":"warn","format":"text"},"firecrawl":{"base_url":"http://127.0.0.1:9"}}`)
+	writeCfg(t, `{"server":{"addr":":9999"},"storage":{"data_dir":"/srv/state"},"log":{"level":"warn","format":"text"},"firecrawl":{"base_url":"http://127.0.0.1:9"}}`)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -44,8 +44,8 @@ func TestLoad_FileOverridesDefaults(t *testing.T) {
 	if cfg.Server.Addr != ":9999" {
 		t.Errorf("addr = %q, want :9999 from file", cfg.Server.Addr)
 	}
-	if cfg.Storage.Path != "/tmp/file.db" {
-		t.Errorf("storage.path = %q, want from file", cfg.Storage.Path)
+	if cfg.Storage.DataDir != "/srv/state" {
+		t.Errorf("storage.data_dir = %q, want from file", cfg.Storage.DataDir)
 	}
 	if cfg.Log.Level != "warn" || cfg.Log.Format != "text" {
 		t.Errorf("log = %s/%s, want warn/text from file", cfg.Log.Level, cfg.Log.Format)
@@ -106,6 +106,16 @@ func TestLoad_FileUnknownKeyErrors(t *testing.T) {
 	writeCfg(t, `{"server":{"addr":":9090"},"srever":{"addr":":1"}}`)
 	if _, err := Load(); err == nil {
 		t.Error("unknown key must error, not silently default")
+	}
+}
+
+// The database connection string belongs to the environment: it can embed a
+// password, so the file layer refuses it outright instead of persisting a
+// credential beside the other settings.
+func TestLoad_FileDatabaseURLIsRefused(t *testing.T) {
+	writeCfg(t, `{"storage":{"url":"postgres://user:secret@db/proxyllm"}}`)
+	if _, err := Load(); err == nil {
+		t.Error("a connection string in the config file must be refused")
 	}
 }
 

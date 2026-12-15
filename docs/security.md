@@ -68,6 +68,11 @@ untrusted network without that layer is outside the design.
   generated with mode 0600 on first start. It is held outside the
   configuration struct, so no configuration dump can carry it. See
   [Master key](configuration.md#master-key).
+- The **database connection string** resolves from `DATABASE_URL` only. It
+  can embed the database password, so the config file refuses a
+  `storage.url` key; `sslmode` carries the transport encryption. The
+  database's own access control is part of the at-rest posture: provider
+  credentials are AES-256-GCM envelopes inside it, not plaintext columns.
 - The same master key is the **session and CSRF HMAC secret**. Sessions and
   at-rest secrets therefore break and rotate together: one key to lose, one
   key to protect.

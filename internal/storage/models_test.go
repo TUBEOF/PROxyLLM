@@ -13,7 +13,7 @@ import (
 
 func seedProvider(t *testing.T, s *Store, id string) {
 	t.Helper()
-	if _, err := s.db.Exec(`INSERT INTO providers (id, type, name) VALUES (?, 'codex', ?)`, id, id); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO providers (id, type, name) VALUES ($1, 'codex', $2)`, id, id); err != nil {
 		t.Fatalf("seed provider %s: %v", id, err)
 	}
 }
@@ -39,8 +39,8 @@ func TestModel_RoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.ID != in.ID || got.ProviderID != in.ProviderID || got.Name != in.Name ||
-		string(got.Capabilities) != string(in.Capabilities) ||
-		string(got.Compat) != string(in.Compat) || got.Priority != in.Priority {
+		!jsonEquivalent(t, got.Capabilities, in.Capabilities) ||
+		!jsonEquivalent(t, got.Compat, in.Compat) || got.Priority != in.Priority {
 		t.Errorf("round-trip mismatch: got %+v want %+v", got, in)
 	}
 }
