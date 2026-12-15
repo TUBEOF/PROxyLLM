@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>PROxyLLM — Logs mockup</title>
+<link rel="stylesheet" href="mockup.css">
+</head>
+<body>
+<div class="appshell">
+  <aside id="app-sidebar" class="sidebar">
+    <a class="sidebar-brand" href="overview.html" aria-label="PROxyLLM home">
+      <span class="dot"></span>
+      <span class="name">PROxyLLM</span>
+    </a>
+    <nav class="sidebar-nav" aria-label="Main navigation">
+      <div>
+        <div class="sidebar-section"><span>Monitor</span></div>
+        <a class="sidebar-link" href="overview.html" title="Overview" aria-label="Overview">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="m13.4 12.6 4.6-4.6"/><path d="M12 4a9 9 0 0 1 9 9"/><path d="M3 13a9 9 0 0 1 9-9" opacity="0.4"/><path d="M3 13c0 2 .7 3.9 1.8 5.4" opacity="0.4"/><path d="M12 21c3.9 0 7.3-2.5 8.6-6" opacity="0.4"/></svg></span>
+          <span>Overview</span>
+        </a>
+        <a class="sidebar-link" href="#" title="Quota" aria-label="Quota">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2" opacity="0.4"/></svg></span>
+          <span>Quota</span>
+        </a>
+        <a class="sidebar-link active" href="logs.html" aria-current="page" title="Logs" aria-label="Logs">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h10"/></svg></span>
+          <span>Logs</span>
+        </a>
+      </div>
+      <div>
+        <div class="sidebar-section"><span>Configuration</span></div>
+        <a class="sidebar-link" href="providers.html" title="Providers" aria-label="Providers">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6"/><path d="M15 3v6"/><path d="M7 9h10v3a5 5 0 0 1-10 0V9Z"/><path d="M12 17v4"/></svg></span>
+          <span>Providers</span>
+        </a>
+        <a class="sidebar-link" href="models.html" title="Models" aria-label="Models">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5"/><path d="M12 12v9"/></svg></span>
+          <span>Models</span>
+        </a>
+        <a class="sidebar-link" href="#" title="Routing" aria-label="Routing">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 6h5a4 4 0 0 1 4 4v0a4 4 0 0 0 0 2" opacity="0.4"/><path d="M7.5 6H14a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4h-4.5"/></svg></span>
+          <span>Routing</span>
+        </a>
+      </div>
+      <div>
+        <div class="sidebar-section"><span>Access</span></div>
+        <a class="sidebar-link" href="#" title="API keys" aria-label="API keys">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4.5"/><path d="m11.5 11.5 8-8"/><path d="m16 5 3 3"/><path d="m19.5 8.5 1.5-1.5" opacity="0.4"/></svg></span>
+          <span>API keys</span>
+        </a>
+        <a class="sidebar-link" href="#" title="Connect a CLI" aria-label="Connect a CLI">
+          <span class="ic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6"/><path d="M15 3v6"/><path d="M7 9h10v3a5 5 0 0 1-10 0V9Z"/><path d="M12 17v4"/></svg></span>
+          <span>Connect a CLI</span>
+        </a>
+      </div>
+    </nav>
+  </aside>
+
+  <div class="content">
+    <header class="topbar">
+      <button type="button" class="collapse-toggle" aria-label="Toggle navigation" aria-expanded="true" aria-controls="app-sidebar">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg>
+      </button>
+      <div class="topbar-actions">
+        <button type="button" class="avatar" aria-label="Account menu">AD</button>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="workspace-head">
+        <div>
+          <h1>Logs</h1>
+          <p class="sub">Every request with its routing trace — fallback transitions and compatibility degradations are always visible here.</p>
+        </div>
+        <div class="workspace-actions">
+          <label class="toggle" title="Store each request's conversation and answer beside its log row.">
+            <input type="checkbox" checked>
+            <span class="tswitch"></span>
+            capture bodies
+          </label>
+          <span class="badge up" title="Live stream of new requests"><span class="status-dot up"></span>LIVE</span>
+          <button type="button" class="btn btn-ghost btn-sm">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4h-4"/></svg>
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      <div class="canvas">
+        <div class="w-full">
+          <div class="table-wrap">
+            <div class="table-tools">
+              <label class="table-search">
+                <span class="search-ic"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></span>
+                <input type="search" placeholder="Search model, provider, key" aria-label="Search requests">
+              </label>
+              <div class="table-filters">
+                <span class="select">
+                  <select aria-label="Status">
+                    <option>All statuses</option>
+                    <option>2xx</option>
+                    <option>4xx</option>
+                    <option>5xx</option>
+                  </select>
+                </span>
+                <span class="select">
+                  <select aria-label="Protocol">
+                    <option>All protocols</option>
+                    <option>Anthropic</option>
+                    <option>OpenAI</option>
+                  </select>
+                </span>
+                <span class="select">
+                  <select aria-label="Provider">
+                    <option>All providers</option>
+                    <option>ChatGPT / Codex</option>
+                    <option>Ollama Cloud</option>
+                    <option>Custom OpenAI-compatible</option>
+                    <option>Firecrawl</option>
+                  </select>
+                </span>
+              </div>
+              <span class="table-count">5 requests — page 1 of 1</span>
+            </div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Requests">
+              <table class="table logs-table">
+                <thead>
+                  <tr>
+                    <th class="td-gutter" aria-label="chain"><span class="gutter-spacer" aria-hidden="true"></span></th>
+                    <th>Status</th>
+                    <th>Model</th>
+                    <th>Provider</th>
+                    <th>Protocol</th>
+                    <th>Account</th>
+                    <th>API Key</th>
+                    <th>Tokens</th>
+                    <th class="num">TPS</th>
+                    <th class="num">Duration</th>
+                    <th>Time ↓</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="log-row">
+                    <td class="td-gutter"></td>
+                    <td><span class="badge up"><span class="b-dot"></span>200</span></td>
+                    <td class="primary col-model">glm-5.3-flash</td>
+                    <td><span class="pill">Ollama Cloud</span></td>
+                    <td><span class="pill">CLAUDE</span></td>
+                    <td class="col-account" title="Ollama key 1">Ollama key 1</td>
+                    <td class="mono col-key" title="Claude Code (pk_1a2b)">Claude Code (pk_1a2b)</td>
+                    <td class="mono col-tokens"><span class="muted">TI:</span> <span class="num-ti">88,320</span> <span class="muted">TO:</span> <span class="num-to">58</span> <span class="muted">CR:</span> <span class="num-cr">0 (0%)</span></td>
+                    <td class="mono num">61.7</td>
+                    <td class="mono num">940 ms</td>
+                    <td class="mono col-time">10:02:00</td>
+                  </tr>
+                  <tr class="log-row" data-has-children>
+                    <td class="td-gutter"></td>
+                    <td><span class="badge up"><span class="b-dot"></span>200</span></td>
+                    <td class="primary col-model" title="claude-sonnet-4-6 → claude-sonnet-5">claude-sonnet-4-6<span class="muted"> → claude-sonnet-5</span></td>
+                    <td><span class="pill">Custom OpenAI-compatible</span></td>
+                    <td><span class="pill">CLAUDE</span></td>
+                    <td class="col-account" title="Custom OpenAI-compatible">Custom OpenAI-compatible</td>
+                    <td class="mono col-key" title="Claude Code (pk_1a2b)">Claude Code (pk_1a2b)</td>
+                    <td class="mono col-tokens"><span class="muted">TI:</span> <span class="num-ti">1,204</span> <span class="muted">TO:</span> <span class="num-to">318</span> <span class="muted">CR:</span> <span class="num-cr">512 (42%)</span></td>
+                    <td class="mono num">377.7</td>
+                    <td class="mono num">842 ms</td>
+                    <td class="mono col-time">10:00:00</td>
+                  </tr>
+                  <tr class="log-row log-row-child" data-child-last>
+                    <td class="td-gutter"><span class="child-elbow" aria-hidden="true"></span></td>
+                    <td><span class="chip child-emulated-tool">Web tool: web_search</span></td>
+                    <td class="primary col-model"><span class="muted">—</span></td>
+                    <td><span class="pill">Firecrawl</span></td>
+                    <td><span class="pill">CLAUDE</span></td>
+                    <td class="col-account" title="Firecrawl key 1">Firecrawl key 1</td>
+                    <td class="mono col-key" title="Claude Code (pk_1a2b)">Claude Code (pk_1a2b)</td>
+                    <td class="mono col-tokens"><span class="muted">TI:</span> <span class="num-ti">—</span> <span class="muted">TO:</span> <span class="num-to">—</span> <span class="muted">CR:</span> <span class="num-cr">—</span></td>
+                    <td class="mono num">—</td>
+                    <td class="mono num">640 ms</td>
+                    <td class="mono col-time">10:00:00</td>
+                  </tr>
+                  <tr class="log-row" data-has-children>
+                    <td class="td-gutter"></td>
+                    <td><span class="badge up"><span class="b-dot"></span>200</span></td>
+                    <td class="primary col-model">llama3.3-70b</td>
+                    <td><span class="pill">Ollama Cloud</span></td>
+                    <td><span class="pill">CLAUDE</span></td>
+                    <td class="col-account" title="Ollama key 1">Ollama key 1</td>
+                    <td class="mono col-key" title="Claude Code (pk_1a2b)">Claude Code (pk_1a2b)</td>
+                    <td class="mono col-tokens"><span class="muted">TI:</span> <span class="num-ti">1,204</span> <span class="muted">TO:</span> <span class="num-to">502</span> <span class="muted">CR:</span> <span class="num-cr">—</span></td>
+                    <td class="mono num">260.1</td>
+                    <td class="mono num">1,930 ms</td>
+                    <td class="mono col-time">09:55:00</td>
+                  </tr>
+                  <tr class="log-row log-row-child" data-child-last>
+                    <td class="td-gutter"><span class="child-elbow" aria-hidden="true"></span></td>
+                    <td><span class="chip child-failover">Fallback Custom OpenAI-compatible → Ollama key 1</span></td>
+                    <td class="primary col-model">llama3.3-70b</td>
+                    <td><span class="pill">Ollama Cloud</span></td>
+                    <td><span class="pill">CLAUDE</span></td>
+                    <td class="col-account" title="Ollama key 1">Ollama key 1</td>
+                    <td class="mono col-key" title="Claude Code (pk_1a2b)">Claude Code (pk_1a2b)</td>
+                    <td class="mono col-tokens"><span class="muted">TI:</span> <span class="num-ti">—</span> <span class="muted">TO:</span> <span class="num-to">—</span> <span class="muted">CR:</span> <span class="num-cr">—</span></td>
+                    <td class="mono num">—</td>
+                    <td class="mono num">—</td>
+                    <td class="mono col-time">09:55:00</td>
+                  </tr>
+                  <tr class="log-row">
+                    <td class="td-gutter"></td>
+                    <td><span class="badge up"><span class="b-dot"></span>200</span><span class="chip chip-healed">healed</span></td>
+                    <td class="primary col-model">glm-5.3-flash</td>
+                    <td><span class="pill">Ollama Cloud</span></td>
+                    <td><span class="pill">CLAUDE</span></td>
+                    <td class="col-account" title="Ollama key 1">Ollama key 1</td>
+                    <td class="mono col-key" title="CI runner (pk_9f8e)">CI runner (pk_9f8e)</td>
+                    <td class="mono col-tokens"><span class="muted">TI:</span> <span class="num-ti">88,211</span> <span class="muted">TO:</span> <span class="num-to">72</span> <span class="muted">CR:</span> <span class="num-cr">88,128 (100%)</span></td>
+                    <td class="mono num">61.0</td>
+                    <td class="mono num">1,180 ms</td>
+                    <td class="mono col-time">09:45:05</td>
+                  </tr>
+                  <tr class="log-row">
+                    <td class="td-gutter"></td>
+                    <td><span class="badge warn"><span class="b-dot"></span>429</span></td>
+                    <td class="primary col-model">gpt-5</td>
+                    <td><span class="pill">ChatGPT / Codex</span></td>
+                    <td><span class="pill">OPENAI</span></td>
+                    <td class="col-account" title="Work account">Work account</td>
+                    <td class="mono col-key" title="CI runner (pk_9f8e)">CI runner (pk_9f8e)</td>
+                    <td class="mono col-tokens"><span class="muted">TI:</span> <span class="num-ti">—</span> <span class="muted">TO:</span> <span class="num-to">—</span> <span class="muted">CR:</span> <span class="num-cr">—</span></td>
+                    <td class="mono num">—</td>
+                    <td class="mono num">210 ms</td>
+                    <td class="mono col-time">09:45:00</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+<script src="mockup.js"></script>
+</body>
+</html>
