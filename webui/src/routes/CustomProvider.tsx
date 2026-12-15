@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { apiCall } from '../api';
 import type {
@@ -10,6 +10,7 @@ import type {
 import { EmptyState, ErrorNote, PageHead, useAdminData, useMutation } from '../hooks';
 import { ConfirmDialog, Drawer } from '../components/Overlays';
 import TagNamesEditor, { tagNamesChangeWarning } from '../components/TagNamesEditor';
+import ProviderLogo from '../components/ProviderLogo';
 import { IconPlus } from '../icons';
 
 // One custom provider: its endpoint, logo, tag and capability pins live in
@@ -35,7 +36,17 @@ interface SettingsForm {
   name: string;
   endpoint: string;
   tag: string;
-  logo: string;
+}
+
+// readBase64 returns a picked file as bare base64 (the data-URL prefix is
+// transport, not part of the upload body).
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(reader.error ?? new Error('could not read the file'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export default function CustomProviderPage() {
@@ -63,7 +74,7 @@ export default function CustomProviderPage() {
     [modelsData.data, accountIds],
   );
 
-  const [form, setForm] = useState<SettingsForm>({ name: '', endpoint: '', tag: '', logo: '' });
+  const [form, setForm] = useState<SettingsForm>({ name: '', endpoint: '', tag: '' });
   const [capabilities, setCapabilities] = useState<Record<Capability, boolean>>({
     streaming: true,
     tools: true,
@@ -91,7 +102,6 @@ export default function CustomProviderPage() {
       name: detail.data.provider.name,
       endpoint: settings.endpoint,
       tag: settings.tag,
-      logo: settings.logo,
     });
     setCapabilities({
       streaming: settings.capabilities.streaming === true,
@@ -120,7 +130,9 @@ export default function CustomProviderPage() {
           name: form.name.trim(),
           endpoint: form.endpoint.trim(),
           tag: form.tag.trim(),
-          logo: form.logo.trim(),
+          // The text logo is a legacy fallback with no editor here; carry it
+          // across the save so an existing mark is not dropped.
+          logo: detail.data?.settings.logo ?? '',
           capabilities,
         }),
       );
@@ -128,6 +140,35 @@ export default function CustomProviderPage() {
     },
     [form, capabilities, id, saveSettings, detail],
   );
+
+  // The card image: uploaded on pick (its own route, so the settings save
+  // stays a plain JSON write) and served back by the authenticated logo
+  // route. A refusal (format, size) lands in the mutation's error note.
+  const uploadLogo = useMutation();
+  const removeLogo = useMutation();
+
+  const uploadLogoFile = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      // Let the operator pick the same file again after a refusal.
+      e.target.value = '';
+      if (file === undefined) return;
+      const ok = await uploadLogo.run(async () =>
+        apiCall('POST', `/api/admin/custom-providers/${encodeURIComponent(id)}/logo`, {
+          data: await readBase64(file),
+        }),
+      );
+      if (ok !== null) detail.reload();
+    },
+    [id, uploadLogo, detail],
+  );
+
+  const removeLogoImage = useCallback(async () => {
+    const ok = await removeLogo.run(() =>
+      apiCall('DELETE', `/api/admin/custom-providers/${encodeURIComponent(id)}/logo`),
+    );
+    if (ok !== null) detail.reload();
+  }, [id, removeLogo, detail]);
 
   // Additional names: their own route, so the settings save and the name list
   // cannot overwrite each other.
@@ -251,6 +292,7 @@ export default function CustomProviderPage() {
   }
 
   const provider = detail.data.provider;
+  const settings = detail.data.settings;
   return (
     <>
       <PageHead title={provider.name} sub="Custom OpenAI-compatible provider" />
@@ -293,14 +335,37 @@ export default function CustomProviderPage() {
               <div className="form-row">
                 <div className="field">
                   <label htmlFor="cp-logo">Logo</label>
-                  <input
-                    id="cp-logo"
-                    className="input"
-                    type="text"
-                    value={form.logo}
-                    onChange={(e) => setForm((f) => ({ ...f, logo: e.target.value }))}
-                  />
-                  <span className="hint">The mark on the provider card; empty uses the name&apos;s initials.</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <ProviderLogo id={provider.id} image={settings.logo_image} logo={settings.logo} />
+                    <input
+                      id="cp-logo"
+                      className="input"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => void uploadLogoFile(e)}
+                      disabled={uploadLogo.pending || removeLogo.pending}
+                      style={{ flex: 1, minWidth: 0 }}
+                    />
+                    {settings.logo_image !== '' && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void removeLogoImage()}
+                        disabled={uploadLogo.pending || removeLogo.pending}
+                        style={{ flexShrink: 0 }}
+                      >
+                        Remove image
+                      </button>
+                    )}
+                  </div>
+                  <span className="hint">
+                    PNG, JPEG or WebP, up to 200 KB. Without an image the default provider mark shows.
+                  </span>
+                  {(uploadLogo.error ?? removeLogo.error) !== null && (
+                    <p role="alert" className="form-note">
+                      {uploadLogo.error ?? removeLogo.error}
+                    </p>
+                  )}
                 </div>
                 <div className="field">
                   <label htmlFor="cp-tag">Tag</label>

@@ -99,7 +99,10 @@ type HealthView struct {
 // except the OAuth device-flow registry: active flows are transient session
 // state (issuer-side, single-use authorization codes), never persisted.
 type AdminAPI struct {
-	store           *storage.Store
+	store *storage.Store
+	// logoDir is the store's data directory, where uploaded provider logos
+	// live (logoDir/logos). Derived from the store, not configured separately.
+	logoDir         string
 	reloadRouting   func()
 	reloadProviders func()
 	reloadSettings  func()
@@ -135,8 +138,13 @@ func NewAdminAPI(p AdminParams) *AdminAPI {
 	if now == nil {
 		now = func() int64 { return time.Now().Unix() }
 	}
+	logoDir := ""
+	if p.Store != nil {
+		logoDir = p.Store.DataDir()
+	}
 	return &AdminAPI{
 		store:           p.Store,
+		logoDir:         logoDir,
 		reloadRouting:   p.ReloadRouting,
 		reloadProviders: p.ReloadProviders,
 		reloadSettings:  p.ReloadSettings,
@@ -183,6 +191,12 @@ func (a *AdminAPI) Handler() http.Handler {
 	mux.Handle("PUT /api/admin/custom-providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.putCustomProvider)))
 	mux.Handle("PUT /api/admin/custom-providers/{id}/tag-names", a.sessions.RequireAdmin(http.HandlerFunc(a.putCustomProviderTagNames)))
 	mux.Handle("POST /api/admin/custom-providers/{id}/accounts", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProviderAccount)))
+	// The provider's card image: uploaded as JSON+base64 (the CSRF layer
+	// admits application/json only on mutations), stored in the data
+	// directory and served back through the same session gate.
+	mux.Handle("POST /api/admin/custom-providers/{id}/logo", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProviderLogo)))
+	mux.Handle("GET /api/admin/custom-providers/{id}/logo", a.sessions.RequireAdmin(http.HandlerFunc(a.getCustomProviderLogo)))
+	mux.Handle("DELETE /api/admin/custom-providers/{id}/logo", a.sessions.RequireAdmin(http.HandlerFunc(a.deleteCustomProviderLogo)))
 	// OAuth device flow: start surfaces the operator pair
 	// (user_code + verification URL); poll performs ONE issuer round trip
 	// per call, throttled to the issuer interval. There is deliberately NO
@@ -575,8 +589,9 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 	// blob that does not name it keeps the row's stored tag.
 	if err == nil && existing.Type == ProviderTypeCustomOpenAI {
 		var stored struct {
-			Tag      string   `json:"tag"`
-			TagNames []string `json:"tag_names"`
+			Tag       string   `json:"tag"`
+			TagNames  []string `json:"tag_names"`
+			LogoImage string   `json:"logo_image"`
 		}
 		var submitted struct {
 			Tag string `json:"tag"`
@@ -597,12 +612,18 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		// Additional names have their own route: a blob that omits them keeps
-		// the stored list, an explicitly empty list clears it.
+		// Additional names and the uploaded logo have their own routes: a
+		// blob that omits them keeps the stored values, an explicitly empty
+		// list or reference clears them.
 		var keys map[string]json.RawMessage
 		if json.Unmarshal(own, &keys) == nil {
 			if _, ok := keys["tag_names"]; !ok && len(stored.TagNames) > 0 {
 				if merged, merr := withTagNames(own, stored.TagNames); merr == nil {
+					own = merged
+				}
+			}
+			if _, ok := keys["logo_image"]; !ok && stored.LogoImage != "" {
+				if merged, merr := withLogoImage(own, stored.LogoImage); merr == nil {
 					own = merged
 				}
 			}
@@ -659,15 +680,20 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) deleteProvider(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteProvider(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	// A custom provider's uploaded image lives on disk: when the last row of
+	// the group goes, its file goes with it.
+	logoName := a.lastCustomProviderLogoName(r.Context(), id)
+	if err := a.store.DeleteProvider(r.Context(), id); err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	a.removeProviderLogo(logoName)
 	// A deleted provider's active flow dies with it — the SPA cannot poll a
 	// ghost.
 	a.oauthMu.Lock()
-	delete(a.oauthFlows, r.PathValue("id"))
-	delete(a.pasteFlows, r.PathValue("id"))
+	delete(a.oauthFlows, id)
+	delete(a.pasteFlows, id)
 	a.oauthMu.Unlock()
 	// DeleteProvider cascades models + tokens, so the live registry must
 	// drop the provider too (deletes take effect without
