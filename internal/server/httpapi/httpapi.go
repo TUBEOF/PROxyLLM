@@ -47,6 +47,12 @@ type Params struct {
 	// SetClientWebTools.
 	ClientWebTools map[string]string
 
+	// WebToolFamilies names the web-tool families an enabled web-tool account
+	// serves (the server derives it from the emulator pool). The emulation
+	// policy only adds a family listed here to a request that declares none.
+	// The server refreshes it on provider reloads via SetWebToolFamilies.
+	WebToolFamilies map[string]bool
+
 	// Stream is the admin log stream hub (in-flight registry + finished-row
 	// broadcast). nil keeps it disabled — every existing test constructs
 	// api without it and stays green.
@@ -63,6 +69,11 @@ type api struct {
 	// clientWebTools is the live client-tool → family mapping (immutable
 	// snapshot, swapped by SetClientWebTools on settings writes).
 	clientWebTools atomic.Value // map[string]string
+
+	// webToolFamilies is the live set of families an enabled web-tool account
+	// serves (immutable snapshot, swapped by SetWebToolFamilies on provider
+	// reloads).
+	webToolFamilies atomic.Value // map[string]bool
 
 	// history holds the Responses turns a client may chain with
 	// previous_response_id. The POST surface is stateless like every other
@@ -82,6 +93,17 @@ type API struct {
 // it). Atomic — the next request picks up the operator's write.
 func (p *API) SetClientWebTools(m map[string]string) {
 	p.a.clientWebTools.Store(normalizeClientWebTools(m))
+}
+
+// SetWebToolFamilies swaps the families an enabled web-tool account serves
+// (the provider reload calls it). Atomic — the next request picks up the
+// change.
+func (p *API) SetWebToolFamilies(m map[string]bool) {
+	cp := make(map[string]bool, len(m))
+	for family, served := range m {
+		cp[family] = served
+	}
+	p.a.webToolFamilies.Store(cp)
 }
 
 // DefaultClientWebTools is the shipped mapping: Claude Code sends its web
@@ -128,7 +150,9 @@ func New(p Params) *API {
 	// Native Ollama client surface (mounted outside /v1 by the server).
 	mux.HandleFunc("POST /api/chat", a.handleOllamaChat)
 	mux.HandleFunc("GET /api/tags", a.handleOllamaTags)
-	return &API{Handler: mux, a: a}
+	out := &API{Handler: mux, a: a}
+	out.SetWebToolFamilies(p.WebToolFamilies)
+	return out
 }
 
 // --- shared pipeline ---
@@ -142,12 +166,20 @@ type wireCompat struct {
 	MaxTokensClamp      int    `json:"max_tokens_clamp"`
 	ContextWindow       int    `json:"context_window"`
 	CacheControl        string `json:"cache_control"`
-	InjectWebTools      bool   `json:"inject_web_tools"`
 }
 
 // liveClientWebTools returns the live client-tool → family mapping.
 func (a *api) liveClientWebTools() map[string]string {
 	if v, ok := a.clientWebTools.Load().(map[string]string); ok {
+		return v
+	}
+	return nil
+}
+
+// liveWebToolFamilies returns the live set of families an enabled web-tool
+// account serves.
+func (a *api) liveWebToolFamilies() map[string]bool {
+	if v, ok := a.webToolFamilies.Load().(map[string]bool); ok {
 		return v
 	}
 	return nil
@@ -197,7 +229,10 @@ func (a *api) compatFor(ctx context.Context, model string) routing.Compat {
 	c.MaxTokensClamp = w.MaxTokensClamp
 	c.ContextWindow = w.ContextWindow
 	c.CacheControl = defaultCacheControl(w.CacheControl)
-	c.InjectWebTools = w.InjectWebTools
+	// The families an enabled web-tool account serves: the emulation policy
+	// adds one to a request that declares none, so a plain CLI still reaches
+	// the emulation loop.
+	c.WebToolFamilies = a.liveWebToolFamilies()
 	// The operator's client-tool → family mapping applies on every surface:
 	// a client tool whose name is mapped is claimed and answered by the
 	// emulation loop exactly like a server-tool definition. The default
