@@ -561,16 +561,16 @@ func fixturePayload(op storage.ChildLog) (routing.ChildPayload, bool) {
 		case "web_search":
 			return routing.ChildPayload{
 				Kind: routing.OpEmulatedTool, Tool: "web_search",
-				Input: `{"query":"sqlite wal busy_timeout"}`,
-				Output: `{"query":"sqlite wal busy_timeout","results":[` +
-					`{"url":"https://sqlite.org/wal.html","title":"Write-Ahead Logging","description":"WAL mode lets readers proceed while a writer is active."},` +
-					`{"url":"https://sqlite.org/lang_transaction.html","title":"Transactions","description":"BEGIN IMMEDIATE takes the write lock up front."}]}`,
+				Input: `{"query":"postgres jsonb index"}`,
+				Output: `{"query":"postgres jsonb index","results":[` +
+					`{"url":"https://www.postgresql.org/docs/current/datatype-json.html","title":"JSON Types","description":"jsonb stores parsed JSON and supports GIN indexes."},` +
+					`{"url":"https://www.postgresql.org/docs/current/transaction-iso.html","title":"Transaction Isolation","description":"PostgreSQL implements MVCC isolation levels."}]}`,
 			}, true
 		case "web_fetch":
 			return routing.ChildPayload{
 				Kind: routing.OpEmulatedTool, Tool: "web_fetch",
-				Input:  `{"url":"https://sqlite.org/wal.html"}`,
-				Output: `{"url":"https://sqlite.org/wal.html","content":"Write-Ahead Logging: in WAL mode, readers do not block the writer and the writer does not block readers."}`,
+				Input:  `{"url":"https://www.postgresql.org/docs/current/datatype-json.html"}`,
+				Output: `{"url":"https://www.postgresql.org/docs/current/datatype-json.html","content":"The jsonb type stores JSON in a decomposed binary format and supports GIN indexes."}`,
 			}, true
 		}
 	case routing.OpImageCaption:

@@ -48,7 +48,7 @@ func TestChildLog_InsertAndReadBack(t *testing.T) {
 	}
 	for i := range ops {
 		if got[i].ID <= 0 {
-			t.Errorf("child[%d].ID = %d, want a positive autoincrement id", i, got[i].ID)
+			t.Errorf("child[%d].ID = %d, want a positive generated id", i, got[i].ID)
 		}
 		if got[i].ParentID != parent {
 			t.Errorf("child[%d].ParentID = %d, want %d", i, got[i].ParentID, parent)
@@ -93,7 +93,7 @@ func TestChildLog_InsertReturnsIDs(t *testing.T) {
 	}
 	for i := range ids {
 		if ids[i] <= 0 {
-			t.Errorf("ids[%d] = %d, want a positive autoincrement id", i, ids[i])
+			t.Errorf("ids[%d] = %d, want a positive generated id", i, ids[i])
 		}
 		if ids[i] != got[i].ID {
 			t.Errorf("ids[%d] = %d, want the persisted row %d (insertion order)", i, ids[i], got[i].ID)

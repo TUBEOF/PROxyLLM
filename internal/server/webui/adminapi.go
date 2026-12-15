@@ -1727,7 +1727,7 @@ func (a *AdminAPI) getLogs(w http.ResponseWriter, r *http.Request) {
 		Since:      int64(since),
 		Until:      int64(until),
 	}
-	// Live-feed cursor: after=<rowid> returns rows newer than
+	// Live-feed cursor: after=<id> returns rows newer than
 	// that id (newest-first, limit-capped) — the incremental poll the Logs
 	// page uses; total is meaningless then and omitted. Additive field:
 	// offset paging and the cursor can coexist.
