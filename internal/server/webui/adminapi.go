@@ -238,6 +238,7 @@ func (a *AdminAPI) Handler() http.Handler {
 	// Per-model fallbacks: one ordered target list per source model, read
 	// and replaced as a whole.
 	mux.Handle("GET /api/admin/model-fallbacks", a.sessions.RequireAdmin(http.HandlerFunc(a.getModelFallbacks)))
+	mux.Handle("GET /api/admin/model-fallbacks/matches", a.sessions.RequireAdmin(http.HandlerFunc(a.getModelFallbackMatches)))
 	mux.Handle("PUT /api/admin/model-fallbacks", a.sessions.RequireAdmin(http.HandlerFunc(a.putModelFallbacks)))
 
 	mux.Handle("GET /api/admin/routing", a.sessions.RequireAdmin(http.HandlerFunc(a.listRouting)))

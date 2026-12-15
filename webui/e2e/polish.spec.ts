@@ -70,6 +70,65 @@ test.describe('interaction polish', () => {
     await expect(page.getByRole('dialog')).toBeVisible();
   });
 
+  test('TestRouting_ModelFallbackMatchesAreDirectional', async ({ page }) => {
+    // A second model with the seeded gpt-5 wire name on another active,
+    // credentialed provider: the pair the Matches list must offer.
+    const csrf = async (): Promise<string> => {
+      const probe = await page.request.get('/api/admin/models');
+      const token = probe.headers()['x-csrf-token'];
+      expect(token).toBeTruthy();
+      return token;
+    };
+    const targets = async (model: string): Promise<string[]> => {
+      const response = await page.request.get(
+        `/api/admin/model-fallbacks?model=${encodeURIComponent(model)}`,
+      );
+      expect(response.ok()).toBe(true);
+      return ((await response.json()) as { targets: string[] }).targets;
+    };
+    const created = await page.request.put('/api/admin/models/mdl-gpt5-ollama', {
+      headers: { 'X-CSRF-Token': await csrf() },
+      data: { provider_id: 'prv-ollama-2', name: 'gpt-5' },
+    });
+    expect(created.ok()).toBe(true);
+    try {
+      await page.goto('/routing');
+      const card = page.getByRole('group', { name: 'Model fallback' });
+      await expect(card).toBeVisible();
+      await expect(card.getByRole('heading', { name: 'Matches' })).toBeVisible();
+
+      const forward = card.getByLabel('Fallback from mdl-gpt5 to mdl-gpt5-ollama');
+      const reverse = card.getByLabel('Fallback from mdl-gpt5-ollama to mdl-gpt5');
+      // The kit toggle hides its input; the operator clicks the label.
+      const control = (label: string) => page.locator('label.toggle').filter({ has: page.getByLabel(label) });
+      await expect(forward).not.toBeChecked();
+      await expect(reverse).not.toBeChecked();
+
+      // One switch sets one direction only.
+      await control('Fallback from mdl-gpt5 to mdl-gpt5-ollama').click();
+      await expect(forward).toBeChecked();
+      await expect(reverse).not.toBeChecked();
+      await expect.poll(() => targets('mdl-gpt5')).toEqual(['mdl-gpt5-ollama']);
+      await expect.poll(() => targets('mdl-gpt5-ollama')).toEqual([]);
+
+      // The reverse direction stays off until its own switch is set.
+      await control('Fallback from mdl-gpt5-ollama to mdl-gpt5').click();
+      await expect(reverse).toBeChecked();
+      await expect.poll(() => targets('mdl-gpt5-ollama')).toEqual(['mdl-gpt5']);
+      await expect.poll(() => targets('mdl-gpt5')).toEqual(['mdl-gpt5-ollama']);
+    } finally {
+      for (const model of ['mdl-gpt5', 'mdl-gpt5-ollama']) {
+        await page.request.put('/api/admin/model-fallbacks', {
+          headers: { 'X-CSRF-Token': await csrf() },
+          data: { model, targets: [] },
+        });
+      }
+      await page.request.delete('/api/admin/models/mdl-gpt5-ollama', {
+        headers: { 'X-CSRF-Token': await csrf() },
+      });
+    }
+  });
+
   test('the collapsed rail keeps every nav link named', async ({ page }) => {
     if ((page.viewportSize()?.width ?? 0) <= 768) {
       // On a phone the sidebar is an off-canvas drawer opened by the same

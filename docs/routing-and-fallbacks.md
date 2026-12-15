@@ -170,10 +170,20 @@ insertion order.
 ## Per-model fallback lists
 
 A model can name an ordered list of other models as its own fallbacks
-(Models page, or the `model-fallbacks` admin API). The entries are model IDs
+(Routing page, or the `model-fallbacks` admin API). The entries are model IDs
 on other providers; each resolves to its row's provider account and the wire
 name that provider expects. The relation is one-way (A → B does not create
 B → A) and one hop: a target's own list is never followed.
+
+The console's **Matches** list is derived from the model rows, never stored:
+it names, for each model, the models carrying exactly the same wire name on
+another provider whose account is enabled and holds a credential. Accounts of
+one provider — one fixed type, or custom rows sharing a tag — are the same
+upstream and never suggest each other. Every pair has one switch per
+direction; a switch reads the source's stored list, appends or removes its
+own target and writes the list back in its existing order. A saved link whose
+target model row disappears stays stored and renders as unavailable instead
+of being dropped.
 
 The executor consults the list only once the rule chain is exhausted, in the
 stored order. The source is the model ID the request was routed as: an alias,
