@@ -53,6 +53,8 @@ import (
 //   - BlockStop(text) → response.output_text.done {item_id, output_index,
 //     content_index:0, text}, then response.content_part.done with the
 //     assembled part, then response.output_item.done with the completed item
+//   - BlockStop(tool_use) → response.function_call_arguments.done with the
+//     assembled arguments string, then response.output_item.done
 //   - BlockStop(other) → response.output_item.done with the completed item
 //   - MessageDelta → response.completed with the FULL final snapshot:
 //     status:"completed", usage mapped from IR
@@ -359,6 +361,13 @@ func (e *responsesStreamEncoder) emitBlockStop(ev ir.StreamEvent) error {
 			return err
 		}
 		if err := e.emitEvent("response.content_part.done", e.contentPartEvent("response.content_part.done", item, item.text)); err != nil {
+			return err
+		}
+	}
+	if item.kind == "function_call" {
+		// The arguments are final once the call closes: finalize them before
+		// the item (streaming-events reference, accessed 2026-12-15).
+		if err := e.emitEvent("response.function_call_arguments.done", e.functionCallArgumentsDone(item)); err != nil {
 			return err
 		}
 	}
@@ -695,6 +704,23 @@ func (e *responsesStreamEncoder) outputTextDone(item *responsesEncItem) string {
 		ContentIndex: 0,
 		Text:         item.text,
 		Logprobs:     []json.RawMessage{},
+	})
+	return string(raw)
+}
+
+// functionCallArgumentsDone builds response.function_call_arguments.done with
+// the complete assembled arguments string.
+func (e *responsesStreamEncoder) functionCallArgumentsDone(item *responsesEncItem) string {
+	raw, _ := json.Marshal(struct {
+		Type        string `json:"type"`
+		ItemID      string `json:"item_id"`
+		OutputIndex int    `json:"output_index"`
+		Arguments   string `json:"arguments"`
+	}{
+		Type:        "response.function_call_arguments.done",
+		ItemID:      item.wireID,
+		OutputIndex: item.outputIx,
+		Arguments:   item.text,
 	})
 	return string(raw)
 }
