@@ -284,7 +284,18 @@ func (e *Executor) answerEmulated(ctx context.Context, call ir.ToolCallPart, st 
 		if strings.TrimSpace(in.Query) == "" {
 			return fail(errCodeInvalidToolInput, "missing query")
 		}
-		items, by, tried, err := searchVia(callCtx, emu, in.Query, st, trace)
+		// The emulator answers over its own HTTP connection: no provider
+		// stream is open while it works, so the stream (when there is one)
+		// keeps the client alive meanwhile.
+		var (
+			items []ir.WebSearchResultItem
+			by    string
+			tried string
+			err   error
+		)
+		e.keepaliveWhile(callCtx, func() {
+			items, by, tried, err = searchVia(callCtx, emu, in.Query, st, trace)
+		})
 		if err != nil {
 			return fail(errCodeEmulatorUnavailable, "emulator search failed"+triedNote(tried)+": "+callErrReason(callCtx, err, e.cfg.EmulationCallBudget))
 		}
@@ -306,7 +317,15 @@ func (e *Executor) answerEmulated(ctx context.Context, call ir.ToolCallPart, st 
 		if !allowed {
 			return fail(code, "url rejected by domain filters")
 		}
-		fc, by, tried, err := fetchVia(callCtx, emu, in.URL, st, trace)
+		var (
+			fc    *ir.WebFetchContent
+			by    string
+			tried string
+			err   error
+		)
+		e.keepaliveWhile(callCtx, func() {
+			fc, by, tried, err = fetchVia(callCtx, emu, in.URL, st, trace)
+		})
 		if err != nil {
 			return fail(errCodeEmulatorUnavailable, "emulator fetch failed"+triedNote(tried)+": "+callErrReason(callCtx, err, e.cfg.EmulationCallBudget))
 		}

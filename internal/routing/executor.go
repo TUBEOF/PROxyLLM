@@ -104,6 +104,13 @@ type ExecutorConfig struct {
 	// Zero means the default (5 min).
 	EmulationTotalBudget time.Duration
 
+	// KeepaliveInterval is the cadence of the liveness events the emulated
+	// streaming path sends while the proxy works with no upstream connection
+	// open: an emulated tool call, and an announced wait between rounds. Zero
+	// means the default (10 s). Only that path has these silent stretches;
+	// ordinary streams relay the provider's own events.
+	KeepaliveInterval time.Duration
+
 	// CapabilityFallbacks are the model-level fallback chain entries
 	// (ADR-014): the vision models used
 	// to DESCRIBE an image when the rule chain exhausted with capability_gap
@@ -189,6 +196,11 @@ const (
 	// defaultEmulationTotalBudget bounds the whole emulation loop for a request
 	// (see ExecutorConfig.EmulationTotalBudget).
 	defaultEmulationTotalBudget = 5 * time.Minute
+
+	// defaultKeepaliveInterval is the liveness cadence on the emulated
+	// streaming path (see ExecutorConfig.KeepaliveInterval): well inside the
+	// idle timeouts that sit in front of a proxied stream.
+	defaultKeepaliveInterval = 10 * time.Second
 
 	// maxAnnouncedWait caps the one announced window the executor waits out
 	// after the chain is exhausted: a longer window is a quota refill, not a
@@ -310,6 +322,9 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 	}
 	if cfg.EmulationTotalBudget <= 0 {
 		cfg.EmulationTotalBudget = defaultEmulationTotalBudget
+	}
+	if cfg.KeepaliveInterval <= 0 {
+		cfg.KeepaliveInterval = defaultKeepaliveInterval
 	}
 	defaultSleeper := cfg.RetrySleeper == nil
 	if cfg.RetrySleeper == nil {
@@ -727,6 +742,14 @@ func (e *Executor) executeEmulatedAsStream(ctx context.Context, chain []ChainEnt
 		if !emit(ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: newMessageID(), Model: req.Model}}) {
 			return
 		}
+		// The loop blocks on work that holds no upstream connection: an
+		// emulated tool call runs locally, and a walk between rounds may wait
+		// out an announced window. Attach the stream's keepalive writer so
+		// those stretches are not silence; the complete path never attaches
+		// one, so its behavior is unchanged.
+		ctx = withKeepalive(ctx, func() bool {
+			return emit(ir.StreamEvent{Type: ir.Ping})
+		})
 		// rounds.next is the next wire block index; consumed is the position
 		// the next round (or the final answer) takes in the finished response.
 		rounds := &roundStream{forward: emit}
@@ -803,6 +826,48 @@ func streamedWithTheRound(part ir.Part) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// keepaliveCtxKey carries the stream's keepalive writer. Only the emulated
+// streaming path attaches one: it is the path that spends time working with
+// no upstream connection open.
+type keepaliveCtxKey struct{}
+
+// withKeepalive attaches emit to ctx for keepaliveWhile.
+func withKeepalive(ctx context.Context, emit func() bool) context.Context {
+	return context.WithValue(ctx, keepaliveCtxKey{}, emit)
+}
+
+// keepaliveWhile runs fn to completion and, when ctx carries a keepalive
+// writer, emits one every KeepaliveInterval until fn returns. The caller's
+// result variables are written before the work signal closes, and the ticker
+// is stopped before the return, so no liveness event follows the work it
+// covered.
+func (e *Executor) keepaliveWhile(ctx context.Context, fn func()) {
+	emit, ok := ctx.Value(keepaliveCtxKey{}).(func() bool)
+	if !ok || e.cfg.KeepaliveInterval <= 0 {
+		fn()
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	ticker := time.NewTicker(e.cfg.KeepaliveInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if emit != nil && !emit() {
+				// The client is gone; the work must still finish (its own
+				// context carries the cancellation) before this returns.
+				emit = nil
+			}
+		}
 	}
 }
 
@@ -984,6 +1049,12 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 				if ev.MessageDelta != nil {
 					resp.StopReason = ev.MessageDelta.StopReason
 					resp.Usage = mergeUsage(resp.Usage, ev.MessageDelta.Usage)
+				}
+			case ir.Ping, ir.Comment:
+				// Upstream keepalives relay in the client's own line form;
+				// the round must not swallow them.
+				if !rounds.forward(ev) {
+					return ir.Response{}, ctx.Err()
 				}
 			case ir.Error:
 				ue := &provider.UpstreamError{}
@@ -1320,14 +1391,17 @@ func (e *Executor) sleepAnnouncedWait(ctx context.Context, d time.Duration) erro
 		e.cfg.RetrySleeper(d)
 		return nil
 	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	var err error
+	e.keepaliveWhile(ctx, func() {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return err
 }
 
 // announcedReset returns the reset window the upstream named, or zero when it

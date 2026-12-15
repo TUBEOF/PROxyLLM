@@ -184,6 +184,15 @@ func TestStreamEncode_CommentRelay(t *testing.T) {
 	}
 }
 
+// A keepalive Ping maps onto the documented `ping` event (streaming docs,
+// "Ping events": event: ping with {"type":"ping"}).
+func TestStreamEncode_PingKeepalive(t *testing.T) {
+	wire := string(encodeAll(t, []ir.StreamEvent{{Type: ir.Ping}}))
+	if wire != "event: ping\ndata: {\"type\":\"ping\"}\n\n" {
+		t.Errorf("ping wire = %q", wire)
+	}
+}
+
 // serverToolStreamEvents is the canonical sequence matching the golden
 // anthropic/server-tool-stream.sse fixture (server_tool_use with empty
 // input + input_json_delta; web_search_tool_result COMPLETE in
