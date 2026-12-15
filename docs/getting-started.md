@@ -89,7 +89,8 @@ file to import. The database is configured with `DATABASE_URL` from
 `docker/.env` (`postgres://user:pass@host:5432/proxyllm?sslmode=disable`);
 the compose stack wires it to the PostgreSQL service it starts. The master
 key and the database belong in the backup together — one without the other
-is not a restore — and so does Redis's snapshot directory.
+is not a restore — while the Redis cache is not backed up
+([backup and restore](deployment.md#backup-and-restore)).
 
 ## Create an API key
 
@@ -184,10 +185,10 @@ editing and testing accounts is covered in
 - **Keep the master key.** It seals provider credentials at rest, signs
   console sessions and derives the client-key MAC, so it must survive every
   upgrade and it is immutable in this release. Back up the PostgreSQL
-  database, the data directory holding the key and Redis's snapshot
-  directory together — one without the others is not a restore. See
+  database and the data directory holding the key together — one without
+  the other is not a restore; the Redis cache is not part of the backup. See
   [the master key](configuration.md#master-key) and
-  [deployment](deployment.md#operations).
+  [backup and restore](deployment.md#backup-and-restore).
 - **Web-tool emulation needs an account.** `web_search`/`web_fetch`
   emulation is inactive until a web-tool account exists in the console or
   `PROXYLLM_FIRECRAWL_API_KEY` is set; without either, emulated tool

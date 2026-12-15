@@ -11,6 +11,7 @@ coverage.txt
 
 # Data & secrets — never commit
 /data/
+/backups/
 *.key
 .env
 .env.*

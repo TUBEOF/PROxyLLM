@@ -5,7 +5,7 @@ BINARY := proxyllm
 # vet/test/lint runs. The explicit list is also what CI uses.
 GO_PKGS := ./cmd/... ./internal/... ./webui
 
-.PHONY: build test test-race lint lint-tool fmt vet run clean docker webui-install webui-build webui-lint webui-typecheck webui-test webui-assets check-tests
+.PHONY: build test test-race test-backup lint lint-tool fmt vet run clean docker webui-install webui-build webui-lint webui-typecheck webui-test webui-assets check-tests
 
 # The golangci-lint version CI pins (ci.yml, golangci-lint-action). Bumped
 # together with that pin or not at all: a linter newer or older than the gate
@@ -22,6 +22,12 @@ test:
 
 test-race:
 	go test -race $(GO_PKGS)
+
+# Backup/restore round trip against the live PostgreSQL DATABASE_URL names.
+# psql, pg_dump and pg_restore must be the server's major version; the role
+# needs CREATEDB. No Docker; the CI "installer" job runs it too.
+test-backup:
+	bash scripts/test-backup.sh
 
 # Conformance matrix against a MockServer started by testcontainers (needs
 # Docker; MOCKSERVER_URL/JAR are not consulted). The disposable PostgreSQL and
