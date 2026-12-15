@@ -34,10 +34,46 @@ Makefile AND `ci.yml`; bump both together.
 - Conventional commits, subject ≤ 72 chars, imperative, English.
 - Doc pages a change touches land in the same change.
 - Workflow-file changes (`.github/workflows/*`) need a token with `workflow`
-  scope; a stacked PR's base deletion closes its children — never rebase away
-  a base branch with open children.
+  scope.
 - CI can flake on the Docker-Hub-dependent jobs (setup-buildx pull timeout):
   retry before treating it as red.
+
+## Stacked pull requests
+
+A change of more than one layer is one GitHub stack: the bottom branch
+targets `main`, each later branch targets the head of the layer below it, and
+each pull request shows only its own diff. One concern per layer; start a new
+layer when the work changes concern or the diff is too large to review.
+
+```bash
+gh extension install github/gh-stack   # once; needs gh >= 2.90, git >= 2.36
+gh stack init <branch>                 # bottom layer, trunk = main
+gh stack add <branch>                  # new layer on top of HEAD
+gh stack submit                        # push layers, open/update PRs, link the stack
+gh stack view --short                  # layers, PRs, position
+```
+
+- Use the extension, never a hand-made base chain. `gh stack submit` sets and
+  keeps the bases. Existing pull requests are adopted bottom-up with
+  `gh stack link --base main <pr>...`; a stack only grows at the top, so fix
+  a wrong bottom with `gh stack unstack <n>` and relink.
+- `submit` creates new pull requests as drafts; `--open` marks them ready for
+  review.
+- Rebase only through the stack: `gh stack sync` fetches, rebases, pushes
+  with `--force-with-lease` and retargets the pull requests. Resolve a
+  conflict with `gh stack rebase --continue`, undo it with `--abort`. Never
+  hand-rebase or cherry-pick a layer into shape.
+- Agents work in their own worktrees; `gh stack checkout --print-path <pr>`
+  prints the worktree that holds a layer without switching this checkout.
+- Merge bottom-up. `gh stack merge <pr>` merges that layer and every layer
+  below it and leaves the layers above open and retargeted; merging the top
+  pulls the whole stack. Never merge a layer before the one below it.
+- GitHub applies `main`'s branch protection and CI to every layer, so one red
+  layer blocks the merge. Merging through the API uses the asynchronous merge
+  endpoint.
+- Never delete a base branch while its children are open. When GitHub
+  retargets a stack after a base merge, replay it with
+  `gh stack sync --accept-base-change`.
 
 ## Release
 
