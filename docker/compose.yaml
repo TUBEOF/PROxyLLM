@@ -49,6 +49,10 @@ services:
   redis:
     image: redis:8
     pull_policy: always
+    # Dedicated tool-result cache: 64 MiB ceiling with LRU eviction, so older
+    # entries go first when it fills (docs/configuration.md, Tool-result
+    # cache). The proxy itself refuses any single entry above 256 KiB.
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
     volumes:
       # Redis keeps its dataset and RDB snapshot in /data, the image's
       # declared volume. It is a cache; its snapshot is not part of a backup.

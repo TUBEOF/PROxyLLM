@@ -2,9 +2,9 @@
 
 PROxyLLM reads its settings in four layers. A later layer wins over an
 earlier one, and the layers have different scopes: the first three describe
-the process (listener, storage, logging, authentication, web-tool
-endpoint), the fourth holds the operator settings the running server reads
-while it serves.
+the process (listener, storage, logging, authentication, web-tool endpoint,
+tool-result cache), the fourth holds the operator settings the running
+server reads while it serves.
 
 | # | Layer | Source | What it can set |
 |---|---|---|---|
@@ -59,7 +59,9 @@ silently reroute traffic under a default.
 - `storage.master_key_path` — the envelope key file (see [Master key](#master-key)).
 - The database connection string is **not** a file key. It can embed a
   password, so it resolves from `DATABASE_URL` only; an unknown
-  `storage.url` key fails startup like any other typo.
+  `storage.url` key fails startup like any other typo. The Redis connection
+  string (`REDIS_URL`) follows the same rule: a `cache` group in the file is
+  an unknown key.
 - `log.level`, `log.format` — the logger, see the [defaults](#defaults) for accepted values.
 - Authentication is **not** configurable here. An `auth` group in the file
   is a startup failure naming `PROXYLLM_AUTH_DISABLED`, the environment
@@ -99,6 +101,7 @@ network through `DATABASE_URL`.
 | `PROXYLLM_SERVER_ADDR` | `server.addr` | e.g. `:9090`; also the fallback probe target of `proxyllm -healthcheck` |
 | `PROXYLLM_SERVER_TRUSTED_PROXIES` | `server.trusted_proxies` | comma-separated CIDRs or IPs, e.g. `10.0.0.0/8,192.168.1.7` |
 | `DATABASE_URL` | the database | **required**; PostgreSQL connection string, e.g. `postgres://user:pass@host:5432/proxyllm?sslmode=disable` |
+| `REDIS_URL` | the tool-result cache | optional; Redis connection string, e.g. `redis://host:6379/0`. Unset disables the cache. Environment-only like `DATABASE_URL` — it can embed a password. See [Tool-result cache](#tool-result-cache) |
 | `PROXYLLM_MASTER_KEY_PATH` | `storage.master_key_path` | |
 | `PROXYLLM_LOG_LEVEL` | `log.level` | |
 | `PROXYLLM_LOG_FORMAT` | `log.format` | |
@@ -137,6 +140,34 @@ key.
 - The data directory holds the master key and uploaded logos, not the rows,
   so a database backup and a data-directory backup are both needed
   ([Deployment](deployment.md#operations)).
+
+## Tool-result cache
+
+Redis holds the results of the proxy's own web-tool calls — the
+`web_search` excerpts and the fetched `web_fetch` pages — so a later turn
+can restore the content the client wire does not carry
+([Routing](routing-and-fallbacks.md#cached-results-across-turns)). It is
+configured by `REDIS_URL` and is entirely optional:
+
+- **Unset** disables the cache. The proxy serves normally; a later turn's
+  history carries the address, title and date the client sends back.
+- **Unreachable** degrades to the same path. A Redis outage is logged once
+  (and again when it recovers) and never fails a request: the cache is not
+  on the correctness path.
+- A URL that is not a `redis://`/`rediss://`/`unix://` URL is logged and
+  disables the cache instead of failing startup.
+
+Each entry is keyed by the client-key row id and the tool call's ID, so a
+result is only ever read back inside the conversation that produced it, and
+it expires 24 hours after the tool call. An entry is capped at 256 KiB; a
+larger result is answered but not cached. The overall size is the Redis
+instance's `maxmemory` (64 MiB in the compose stack) with
+`maxmemory-policy allkeys-lru`, so the oldest entries are evicted first
+([Deployment](deployment.md#the-compose-stack)).
+
+The cache duplicates page content, so treat the Redis instance as data at
+rest: it is not backed up, and it should not be shared with unrelated
+tenants. The compose stack runs a dedicated instance.
 
 ## Database overrides (layer 4)
 
