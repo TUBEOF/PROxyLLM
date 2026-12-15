@@ -8,7 +8,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["slug", "display_name", "supported_in_api", "visibility", "priority", "supported_reasoning_levels", "input_modalities"],
+        "required": ["slug", "display_name", "supported_in_api", "visibility", "priority", "shell_type", "support_verbosity", "truncation_policy", "experimental_supported_tools", "model_messages", "supported_reasoning_levels", "input_modalities"],
         "properties": {
           "slug": {"type": "string", "minLength": 1},
           "display_name": {"type": "string", "minLength": 1},
@@ -16,6 +16,27 @@
           "supported_in_api": {"type": "boolean"},
           "visibility": {"type": "string"},
           "priority": {"type": "integer"},
+          "shell_type": {"type": "string"},
+          "support_verbosity": {"type": "boolean"},
+          "truncation_policy": {
+            "type": "object",
+            "required": ["mode", "limit"],
+            "properties": {
+              "mode": {"type": "string"},
+              "limit": {"type": "integer"}
+            }
+          },
+          "experimental_supported_tools": {
+            "type": "array",
+            "items": {"type": "string"}
+          },
+          "model_messages": {
+            "type": "object",
+            "required": ["instructions_template"],
+            "properties": {
+              "instructions_template": {"type": "string"}
+            }
+          },
           "context_window": {"type": "integer", "minimum": 1},
           "max_context_window": {"type": "integer", "minimum": 1},
           "supported_reasoning_levels": {

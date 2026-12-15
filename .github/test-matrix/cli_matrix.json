@@ -29,7 +29,8 @@
     "toolsearch_flow",
     "web_original_name",
     "web_own_tools",
-    "installer"
+    "installer",
+    "model_catalog"
   ],
   "shards": {
     "basic": [
@@ -38,7 +39,8 @@
       "answer_headless",
       "recall_headless",
       "tool_loop_headless",
-      "installer"
+      "installer",
+      "model_catalog"
     ],
     "faults": [
       "fault_429",
@@ -452,6 +454,23 @@
       "client": "opencode",
       "scenario": "tool_loop_headless",
       "status": "green"
+    },
+    {
+      "client": "codex",
+      "scenario": "model_catalog",
+      "status": "green"
+    },
+    {
+      "client": "claude-code",
+      "scenario": "model_catalog",
+      "status": "skipped",
+      "note": "Claude Code discovers models through GET /v1/models with CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY; it never reads Codex's /v1/model_catalog (ADR-023)"
+    },
+    {
+      "client": "opencode",
+      "scenario": "model_catalog",
+      "status": "skipped",
+      "note": "OpenCode resolves custom-provider models from the static models block in opencode.json; it never reads Codex's /v1/model_catalog (ADR-023)"
     }
   ]
 }

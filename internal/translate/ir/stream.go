@@ -29,6 +29,13 @@ type StreamEvent struct {
 
 	// Error carries the terminal error.
 	Error *UpstreamError `json:"error,omitempty"`
+
+	// Annotations are the citations of the text block a BlockStop closes,
+	// already resolved by the routing layer against the request's web
+	// sources. The OpenAI Responses encoder emits them as
+	// response.output_text.annotation.added after output_text.done; no other
+	// codec reads the field.
+	Annotations []Annotation `json:"-"`
 }
 
 // StreamEventType enumerates canonical event types.
