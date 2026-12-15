@@ -154,6 +154,13 @@ fix lands with its fixture, matrix row, test and this entry's update.
     stores the turn under the id it put on the wire, so
     `previous_response_id` resolves. The native Ollama response object
     defines no id member, so nothing is minted there.
+15. **Replayed server-tool history → Ollama-native target** — the assistant
+    turn's `server_tool_use` block encodes as a `tool_calls` entry (function
+    name plus object arguments) and the paired result as a role-`tool`
+    message with `tool_name` and the model-facing result payload in `content`
+    (`internal/translate/ollama/ollama.go`, `EncodeRequest`; ollama/ollama
+    docs/api.md at `b207a5a`, read 2026-12-15). Neither message carries the
+    call id: the native wire defines none.
 
 ## Request-side mapping
 
