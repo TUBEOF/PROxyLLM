@@ -1716,6 +1716,99 @@ def tool_result_json(tool_use_id: str, text: str) -> str:
         "media_type": "text/plain", "data": text,
     }}, separators=(",", ":"))
 
+
+def scenario_web_followup(cli: str, manifest: Path, home: Path, base_url: str, key: str,
+                          mockserver: str, port: int, since: int) -> None:
+    """Round 1 answers through a web search the proxy serves; round 2 asks for
+    the source. The client sends the proxy-rendered server_tool_use +
+    web_search_tool_result blocks back in its history, and the second round's
+    chat-wire request must carry the result's address and title."""
+    if cli != "claude-code":
+        raise AssertionError(
+            "web_followup is claude-code only (the Messages server-tool history replay)")
+    first_marker = "FOLLOWUP-" + secrets.token_hex(4)
+    second_marker = "SOURCE-" + secrets.token_hex(4)
+    q1 = "Search the web for the weather in Cologne tomorrow."
+    q2 = "Which source did you use? Name its address and title."
+    final1 = f"{first_marker} 12C sunny, see https://example.test/cologne"
+    final2 = f"{second_marker} noted the source."
+    streaming = STREAMING[cli]
+    ms_reset(mockserver)
+
+    tool_call = {
+        "stopReason": "tool_calls",
+        "toolCalls": [{
+            "id": "call_follow_1",
+            "name": "web_search",
+            "arguments": '{"query":"weather in Cologne"}',
+        }],
+    }
+    turns = [(q1, final1), (q2, final2)]
+    mock_mode_pinned(mockserver, tool_call, (210, 209), cli, q1, 0, turns, WEB_MODEL)
+    mock_http_response(mockserver, "/v2/search", 200,
+                       '{"success":true,"data":{"web":[{"title":"Cologne forecast",'
+                       '"url":"https://example.test/cologne","description":"12C sunny tomorrow"}]}}',
+                       100)
+    # Round 1's re-dispatch carries the tool result. One shot each, so the
+    # remaining role/mode pins cannot answer round 2.
+    tool_result = json.dumps({
+        "tool_use_id": "call_follow_1",
+        "content": [{
+            "url": "https://example.test/cologne",
+            "title": "Cologne forecast",
+            "content": "12C sunny tomorrow",
+        }],
+    }, separators=(",", ":"))
+    for priority, role, stream in ((220, "user", True), (219, "user", False),
+                                   (218, "tool", True), (217, "tool", False)):
+        matcher = {"messages": [{"role": role, "content": tool_result}]}
+        if stream:
+            matcher["stream"] = True
+        _mock_expectation(mockserver, {"text": final1, "streaming": stream},
+                          priority, times=1, matcher=matcher, model=WEB_MODEL)
+    # Round 2's history carries the same tool result, so its pin outranks the
+    # re-dispatch pins; the follow-up is the request this cell reads back.
+    mock_mode_pinned(mockserver, {"text": final2}, (230, 229), cli, q2, 1, turns, WEB_MODEL)
+    _mock_expectation(mockserver, {"text": "ok", "streaming": True}, 12, model=WEB_MODEL,
+                      matcher={"stream": True})
+    _mock_expectation(mockserver, {"text": "ok", "streaming": False}, 11, model=WEB_MODEL)
+
+    name, run_dir = start_cell(cli, manifest, home, base_url, key, "web_followup", model=WEB_MODEL)
+    try:
+        submit(name, cli, q1)
+        wait_pane(name, first_marker, 180, "web-followup round 1")
+        submit(name, cli, q2)
+        wait_pane(name, second_marker, 180, "web-followup round 2")
+    finally:
+        finish_cell(name, run_dir)
+
+    reqs = ms_requests(mockserver)
+    real1 = turn_requests(reqs, q1, cli)
+    real2 = turn_requests(reqs, q2, cli)
+    if not real1 or not real2:
+        raise AssertionError(
+            f"web_followup: upstream turn requests: turn1={len(real1)}, turn2={len(real2)}, "
+            "want at least 1 each")
+    if not any(r.get("path") == "/v2/search" for r in reqs):
+        raise AssertionError("web_followup: the emulated search backend received no request")
+    payload = (real2[0].get("body") or {}).get("json") or {}
+    replayed = [m for m in payload.get("messages") or []
+                if m.get("role") == "tool" and "example.test/cologne" in str(m.get("content"))]
+    if not replayed:
+        raise AssertionError(
+            "web_followup: the second round's upstream request carries no replayed tool result")
+    content = str(replayed[0].get("content"))
+    if "Cologne forecast" not in content:
+        raise AssertionError(
+            "web_followup: the replayed tool result carries the address but not the title")
+    rows = wait_proxy_rows(since, 1)
+    if not rows:
+        raise AssertionError("web_followup: the proxy logged no request row")
+    bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
+    if bad:
+        raise AssertionError(f"web_followup: proxy rows not clean: {bad}")
+
+
 def scenario_installer(cli: str, manifest: Path, home: Path, base_url: str, key: str,
                        mockserver: str, port: int, since: int) -> None:
     """Each CLI starts with the configuration files only the installer writes.
@@ -2195,6 +2288,7 @@ SCENARIOS.update({
     "toolsearch_flow": scenario_toolsearch_flow,
     "web_original_name": scenario_web_original_name,
     "web_own_tools": scenario_web_own_tools,
+    "web_followup": scenario_web_followup,
 
     "installer": scenario_installer,
     "multi_turn": scenario_multi_turn,
