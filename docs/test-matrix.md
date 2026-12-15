@@ -160,6 +160,14 @@ the new version; the workflow never merges. The OpenCode pin tracks the v1
 `opencode-ai` package; v2 ships as `@opencode/cli` and needs a migration, not a
 version bump.
 
+The same workflow also watches the pinned toolchain: it reads the Go version
+from `go.mod` and `docker/Dockerfile`, Node.js from the Dockerfile and the
+workflows, Alpine from the Dockerfiles and golangci-lint from the `Makefile`
+and `ci.yml`, compares each with its official release feed, and opens one
+`tool-versions` issue per tool when a strictly higher release appears (renewed
+on the next release). It opens no pull request for those: a tool bump touches
+several places at once.
+
 The nine extra adapters (aider, cline, crush, goose, gptme,
 open-interpreter, kimi, openhands, qwen) were removed in v2.0.0: they were
 the main source of CI flakes, and those tools remain usable through the

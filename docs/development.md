@@ -8,13 +8,22 @@ request must contain, commit style) live in
 
 | Tool | Version | Where it is pinned |
 |---|---|---|
-| Go | see `go.mod` | `go.mod`, `ci.yml` (`go-version-file`) |
-| Node | 26 | `webui/package.json` (`engines`), `ci.yml` |
+| Go | see `go.mod` | `go.mod`, `docker/Dockerfile`, workflows (`go-version-file: go.mod`) |
+| Node | 26 | `webui/package.json` (`engines`), `docker/Dockerfile`, workflows |
 | golangci-lint | see `GOLANGCI_VERSION` in the `Makefile` | `Makefile` **and** `ci.yml` — bump both together or not at all |
 
 A locally installed linter older than the pin does not merely report
 different findings: it refuses to load a module that requires a newer Go.
 `make lint-tool` installs the pinned release into `$(go env GOPATH)/bin`.
+
+Every pinned toolchain version is watched: `.github/workflows/cli-versions.yml`
+reads the Go, Node.js, Alpine and golangci-lint pins from those files daily
+and compares them with the official release feeds. A strictly higher release
+opens one `tool-versions` issue per tool — renewed on the next release — and
+never a pull request, because a tool bump touches several places at once.
+Equal, lower and prerelease versions do not trigger; a major-only
+`node-version: 26` floats within its major and is not compared, while the
+fully pinned Dockerfile and `matrix.yml` values are.
 
 The frontend toolchain is deliberately held back in two places — ESLint by
 its React plugin's peer range and TypeScript by the typescript-eslint range
