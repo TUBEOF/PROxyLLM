@@ -257,29 +257,23 @@ release rather than every pull request.
 ## Release
 
 A release is a tag. The workflow runs the perf-budget gate on the tagged
-commit, builds the SPA, runs GoReleaser (per-OS archives plus a multi-arch
-container image), and publishes the GitHub release. The real-CLI matrix runs
-through `matrix.yml` on every push to `main` and on pull requests that touch
-`internal/**`, `cmd/**`, `go.mod`, `go.sum` or the matrix harness — not on the
-tag, so a tagged commit that touched none of those paths has no matrix run of
-its own.
+commit, checks both release guards, builds the SPA, runs GoReleaser (per-OS
+archives plus a multi-arch container image), and publishes the GitHub release
+as a prerelease. The operator steps — checks, live check, release notes, the
+version references, the tag and the verification — are the
+[release checklist](release-checklist.md).
 
-1. Merge everything that should ship to `main`, with CI green.
-2. Tag `vX.Y.Z` (annotated or not — the workflow triggers on `v*`) and push
-   the tag.
-3. The workflow publishes `ghcr.io/tubeof/proxyllm:vX.Y.Z` and the archives.
-4. Once the image is pullable, point the version references at the new tag —
-   the pinned image default in `docker/compose.yaml`, the `docker run`
-   example in [deployment](deployment.md), `info.version` in
-   `docs/api/openapi.json`, and the supported-versions row in `SECURITY.md` —
-   and commit that as
-   `docs(release): point the pinned image default at vX.Y.Z`.
+The tag goes on the commit whose `docker/compose.yaml` default image already
+names that version: the workflow compares the two and stops when they differ,
+so the tagged tree pulls the image it published. The workflow also asks GHCR
+for the version's label and stops when it already exists — a published
+version and its image are never overwritten. A failed publish is repaired by
+deleting the partial image versions and re-running, never by moving the tag.
 
-The pin moves after the image publishes, never with the tag: the tagged
-tree keeps pointing at the previous release's image, so a fresh
-`docker compose up` from any checkout always names a tag the registry can
-serve. Pinning first can strand deployments when the publish job fails and
-the default image stays unpullable.
+The real-CLI matrix runs through `matrix.yml` on every push to `main` and on
+pull requests that touch `internal/**`, `cmd/**`, `go.mod`, `go.sum` or the
+matrix harness — not on the tag, so a tagged commit that touched none of
+those paths has no matrix run of its own.
 
 Never commit a built `webui/dist/index.html`: it is a placeholder that lets
 a fresh clone compile without Node. `make webui-build` overwrites the

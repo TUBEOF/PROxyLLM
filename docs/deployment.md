@@ -141,12 +141,13 @@ directory you created also works with `--user "$(id -u):$(id -g)"`.
 
 ## Binary archives
 
-GitHub Releases also ship per-OS/arch archives (`proxyllm_<os>_<arch>.tar.gz`,
-zip on Windows, with `checksums.txt` beside them). The console is embedded
-in the binary, so there is nothing else to install:
+GitHub Releases also ship per-OS/arch archives
+(`proxyllm_<version>_<os>_<arch>.tar.gz`, zip on Windows, with
+`checksums.txt` beside them). The console is embedded in the binary, so
+there is nothing else to install:
 
 ```bash
-tar -xzf proxyllm_linux_amd64.tar.gz && ./proxyllm
+tar -xzf proxyllm_2.1.0_linux_amd64.tar.gz && ./proxyllm
 ```
 
 ## TLS

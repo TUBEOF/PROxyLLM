@@ -70,7 +70,7 @@ error shape, streaming events, and the exact sources with their revisions.
 | How are wire facts captured and tested? | [Golden fixtures](../testdata/golden/README.md) |
 | What does v2.0.0 provide, and what must the maintainer do? | [v2.0.0 release notes and checklist](release-notes-v2.0.0-draft.md) |
 | What does v2.2.0 provide? | [v2.2.0 release notes (draft)](release-notes-v2.2.0-draft.md) |
-| What is the manual release smoke checklist? | [Release checklist](release-checklist.md) |
+| How do I run a release? | [Release checklist](release-checklist.md) |
 | Where are the vendor wire facts and their sources? | [Research notes](research/README.md) |
 
 ## How these docs are organised
