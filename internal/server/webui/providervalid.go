@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/tubeof/proxyllm/internal/httpguard"
 )
@@ -76,6 +78,15 @@ type ProviderConfig struct {
 	// string). Optional; empty selects the default. Only meaningful for
 	// llm kinds — refused for web_tool types at the admin write boundary.
 	ModelPrefix string `json:"model_prefix"`
+	// Tag is a custom provider's model-identity prefix and the group key of
+	// its keys: rows of type custom-openai sharing a tag are one provider.
+	// Optional on read: a stored config without a tag is valid. The
+	// create/edit boundary derives it from the name when the operator leaves
+	// it empty.
+	Tag string `json:"tag"`
+	// Logo is the short mark the Providers card renders for a custom
+	// provider. Optional; plain text, never markup.
+	Logo string `json:"logo"`
 	// Aliases are the type's client-facing model aliases:
 	// alias → registered model ID. The server merges every type's map into
 	// the router's live alias map (KV model_aliases still wins on
@@ -167,6 +178,12 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 		if cfg.Issuer != "" {
 			return cfg, fmt.Errorf("base_url is the only URL field for custom-openai (issuer belongs to codex-oauth)")
 		}
+		if err := checkTag(cfg.Tag); err != nil {
+			return cfg, err
+		}
+		if err := checkLogo(cfg.Logo); err != nil {
+			return cfg, err
+		}
 	case ProviderTypeAnthropic:
 		if cfg.BaseURL == "" {
 			return cfg, fmt.Errorf("anthropic requires base_url (the Messages API root, e.g. https://api.anthropic.com)")
@@ -232,6 +249,17 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 		return cfg, fmt.Errorf("unknown provider type %q (custom-openai, anthropic, anthropic-oauth, ollama-cloud, ollama-native, codex-oauth, firecrawl, ollama-cloud-web)", typ)
 	}
 
+	// tag/logo describe a custom provider (one endpoint per provider); other
+	// types would store fields nothing reads.
+	if typ != ProviderTypeCustomOpenAI {
+		if cfg.Tag != "" {
+			return cfg, fmt.Errorf("tag belongs to custom-openai (the provider's model prefix and key group)")
+		}
+		if cfg.Logo != "" {
+			return cfg, fmt.Errorf("logo belongs to custom-openai (the mark its card renders)")
+		}
+	}
+
 	for name := range cfg.Capabilities {
 		if !knownCapabilities[name] {
 			return cfg, fmt.Errorf("unknown capability %q (streaming, tools, vision, web_search, web_fetch, code_execution, thinking)", name)
@@ -275,6 +303,44 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 // validPrefixRune reports whether r is allowed in a model prefix.
 func validPrefixRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-'
+}
+
+// checkTag validates a custom provider's tag: the same shape model prefixes
+// use, because it becomes one. Empty is legal in a stored config; the
+// create/edit boundary derives it from the name.
+func checkTag(tag string) error {
+	if tag == "" {
+		return nil
+	}
+	if tag != strings.ToLower(tag) {
+		return fmt.Errorf("tag must be lowercase (got %q)", tag)
+	}
+	for _, r := range tag {
+		if !validPrefixRune(r) {
+			return fmt.Errorf("tag %q must contain only lowercase letters, digits, and hyphens", tag)
+		}
+	}
+	if len(tag) > 64 {
+		return fmt.Errorf("tag is too long (max 64 characters)")
+	}
+	return nil
+}
+
+// checkLogo bounds the custom provider's card mark: plain text, no control
+// characters, short enough to fit the monogram tile.
+func checkLogo(logo string) error {
+	if logo == "" {
+		return nil
+	}
+	if utf8.RuneCountInString(logo) > 32 {
+		return fmt.Errorf("logo is too long (max 32 characters)")
+	}
+	for _, r := range logo {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("logo must be plain text without control characters")
+		}
+	}
+	return nil
 }
 
 // checkClientVersion validates the codex-oauth client_version: empty selects
