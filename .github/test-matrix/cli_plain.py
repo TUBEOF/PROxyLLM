@@ -1000,19 +1000,20 @@ def fault_529_logged(rows: list[tuple]) -> bool:
 
 def scenario_fault_529(cli: str, manifest: Path, home: Path, base_url: str, key: str,
                        mockserver: str, port: int, since: int) -> None:
-    """A one-shot 529 is a server error: fail over, never retry the same
-    provider, never fabricate an answer."""
+    """A 529 is a server error: the proxy retries the same provider within its
+    retry budget, never fabricates an answer, and the injected error reaches
+    the client."""
     marker = "OVERLOAD-" + secrets.token_hex(4)
     prompt = "Tell me the answer."
     streaming = STREAMING[cli]
     scenario_model = fresh_upstream(mockserver, "fault_529", cli)
     ms_reset(mockserver)
-    # No matcher: whichever request the CLI makes first gets the 529; a retry
-    # gets 404 (no fallback), so a fabricated answer is impossible.
-    # The model matcher keeps a straggling client of the previous cell (its
-    # own one-shot fault exhausted there) from consuming this cell's fault.
+    # The chaos applies to every attempt: the same-provider retries see the
+    # injected 529 too, so the request cannot succeed and no fabricated answer
+    # is possible. The model matcher keeps a straggling client of the
+    # previous cell from hitting this cell's model.
     _mock_expectation(mockserver, {"text": marker, "streaming": streaming},
-                      200, times=1, model=scenario_model,
+                      200, model=scenario_model,
                       matcher={"model": scenario_model},
                       chaos={"errorStatus": 529, "errorProbability": 1.0, "retryAfter": "1"})
 
@@ -1031,8 +1032,8 @@ def scenario_fault_529(cli: str, manifest: Path, home: Path, base_url: str, key:
     # A request with emulated defs opens its stream before the model call, so
     # the 529 arrives as a terminal error event inside a 200 row; the bare
     # status remains for requests without emulated defs. The 200 shape only
-    # counts when its error text names the injected fault: an answered turn
-    # carries none, and a retry's 404 names the routing failure instead.
+    # counts when its error text names the injected fault: the terminal event
+    # carries the last 529's text, and an answered turn carries none.
     if not fault_529_logged(rows):
         raise AssertionError(f"fault_529: no failed request-log row: {rows}")
     real = turn_requests(ms_requests(mockserver), prompt, cli)

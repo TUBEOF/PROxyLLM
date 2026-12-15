@@ -96,7 +96,7 @@ class Fault529GateTests(unittest.TestCase):
     def test_foreign_error_text_on_a_200_row_is_rejected(self) -> None:
         # The 200 shape is a stream that opened before the model call; its
         # error text must name the injected fault, never another failure such
-        # as the 404 a retry sees after the one-shot fault was consumed.
+        # as a routing error.
         rows = [(1, 200, "model: (unknown)")]
         self.assertFalse(cli_plain.fault_529_logged(rows))
 
