@@ -27,6 +27,7 @@
     "tool_loop_headless",
     "toolsearch_flow",
     "web_original_name",
+    "web_own_tools",
     "installer"
   ],
   "shards": {
@@ -50,7 +51,8 @@
     "web": [
       "toolsearch_flow",
       "web_turn2",
-      "web_original_name"
+      "web_original_name",
+      "web_own_tools"
     ],
     "long": [
       "multi_turn",
@@ -101,6 +103,12 @@
     },
     {
       "client": "codex",
+      "scenario": "web_own_tools",
+      "status": "skipped",
+      "note": "plain-start codex declares no websearch/webfetch function tool; its --search mode uses the server-tool family, which web_turn2 covers"
+    },
+    {
+      "client": "codex",
       "scenario": "thinking",
       "status": "skipped",
       "note": "plain-start TUI does not enable extended thinking (no thinking field on the upstream request); M1 covers the proxy path"
@@ -189,6 +197,12 @@
       "client": "claude-code",
       "scenario": "web_original_name",
       "status": "green"
+    },
+    {
+      "client": "claude-code",
+      "scenario": "web_own_tools",
+      "status": "skipped",
+      "note": "Claude Code's WebSearch/WebFetch are ordinary function tools the client_web_tools mapping claims and renames to the family; the own-name declaration path is OpenCode's"
     },
     {
       "client": "claude-code",
@@ -278,6 +292,11 @@
     {
       "client": "opencode",
       "scenario": "web_original_name",
+      "status": "green"
+    },
+    {
+      "client": "opencode",
+      "scenario": "web_own_tools",
       "status": "green"
     },
     {

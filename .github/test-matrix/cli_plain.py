@@ -653,7 +653,8 @@ def onboard(name: str, cli: str) -> None:
 
 
 def start_cell(cli: str, manifest: Path, home: Path, base_url: str, key: str,
-               label: str, model: str = MODEL) -> tuple[str, Path]:
+               label: str, model: str = MODEL,
+               env_extra: dict[str, str] | None = None) -> tuple[str, Path]:
     """Spawn one plain-start cell and wait for its chrome and composer."""
     global ALIAS_MODEL
     if cli in ("claude-code", "opencode"):
@@ -664,7 +665,7 @@ def start_cell(cli: str, manifest: Path, home: Path, base_url: str, key: str,
     run_dir = home / "clients" / cli / label
     if run_dir.exists():
         shutil.rmtree(run_dir)
-    env, cwd = prepare(manifest, run_dir, base_url, key, model)
+    env, cwd = prepare(manifest, run_dir, base_url, key, model, env_extra)
     name = f"plain-{cli}-{label}"
     tmux_spawn(name, cwd, env, [plain_command(manifest)], run_dir)
     try:
@@ -706,7 +707,8 @@ def render(value: str, ctx: dict[str, str]) -> str:
 
 
 def prepare(manifest_path: Path, run_dir: Path, base_url: str, key: str,
-            model: str) -> tuple[dict, Path]:
+            model: str,
+            env_extra: dict[str, str] | None = None) -> tuple[dict, Path]:
     manifest = json.loads(manifest_path.read_text())
     dirs = {
         "RUN_DIR": str(run_dir),
@@ -759,6 +761,10 @@ def prepare(manifest_path: Path, run_dir: Path, base_url: str, key: str,
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
     })
+    # A scenario's own switches ride above the adapter's environment, so one
+    # cell can enable a client feature without changing every other cell.
+    if env_extra:
+        env.update(env_extra)
     for rel, content in (manifest.get("files") or {}).items():
         target = Path(render(rel, dirs))
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1245,6 +1251,59 @@ def scenario_web_turn2(cli: str, manifest: Path, home: Path, base_url: str, key:
         raise AssertionError("web_turn2: the proxy logged no request row")
     if bad:
         raise AssertionError(f"web_turn2: proxy rows not clean: {bad}")
+
+
+def scenario_web_own_tools(cli: str, manifest: Path, home: Path, base_url: str, key: str,
+                           mockserver: str, port: int, since: int) -> None:
+    """OpenCode declares its own `websearch` function tool: the proxy must not
+    add the web_search family beside it (the name already declares the
+    family) and must leave the client's definition untouched. The fetch
+    family follows the same rule — OpenCode's own `webfetch` declares it, so
+    no web_fetch is added either; the injected-family case is web_turn2.
+
+    opencode 1.19.5 registers the tool only when an experimental search
+    provider is enabled, so the cell turns on the Exa flag; the pinned
+    upstream answers text, the tool is declared but never called."""
+    if cli != "opencode":
+        raise AssertionError("web_own_tools is opencode only (the client's own websearch tool)")
+    marker = "OWNTOOLS-" + secrets.token_hex(4)
+    prompt = "Search the web for the weather in Cologne tomorrow."
+    ms_reset(mockserver)
+    mock_pinned_dual(mockserver, cli, [(prompt, marker)], WEB_MODEL)
+    mock_fallback(mockserver, "ok", FALLBACK_STREAMING[cli], model=WEB_MODEL)
+    name, run_dir = start_cell(cli, manifest, home, base_url, key, "web_own_tools",
+                               model=WEB_MODEL, env_extra={"OPENCODE_ENABLE_EXA": "1"})
+    try:
+        submit(name, cli, prompt)
+        wait_pane(name, marker, 180, "own-tools answer")
+    finally:
+        finish_cell(name, run_dir)
+
+    reqs = ms_requests(mockserver)
+    real = turn_requests(reqs, prompt, cli)
+    # The tool-less utility call quotes the prompt too (and therefore matches
+    # the turn selector), but it declares no client tools; the model turn is
+    # the request that carries OpenCode's own tool set.
+    own = [r for r in real if "websearch" in _declared_tool_names(r)]
+    if not own:
+        raise AssertionError(
+            "web_own_tools: no model turn declared the client's websearch tool: "
+            f"{[_declared_tool_names(r) for r in real]}")
+    names = _declared_tool_names(own[0])
+    if "web_search" in names:
+        raise AssertionError(
+            f"web_own_tools: the proxy added the search family beside the client's websearch: {names}")
+    declared_fetch = "webfetch" in names
+    if ("web_fetch" in names) == declared_fetch:
+        raise AssertionError(
+            "web_own_tools: web_fetch must be added only when the client declares no fetch tool "
+            f"(webfetch declared={declared_fetch}, tools={names})")
+    rows = wait_proxy_rows(home, since, 1)
+    if not rows:
+        raise AssertionError("web_own_tools: the proxy logged no request row")
+    bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
+    if bad:
+        raise AssertionError(f"web_own_tools: proxy rows not clean: {bad}")
 
 
 def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: str, key: str,
@@ -1814,6 +1873,7 @@ SCENARIOS.update({
     "web_turn2": scenario_web_turn2,
     "toolsearch_flow": scenario_toolsearch_flow,
     "web_original_name": scenario_web_original_name,
+    "web_own_tools": scenario_web_own_tools,
 
     "installer": scenario_installer,
     "multi_turn": scenario_multi_turn,

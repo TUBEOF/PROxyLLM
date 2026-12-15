@@ -630,6 +630,12 @@
       "note": ""
     },
     {
+      "id": "web__client-web-tool-name-declares-family",
+      "test": "TestMatrix_WebEmulation_ClientWebToolNameDeclaresFamily",
+      "status": "green",
+      "note": ""
+    },
+    {
       "id": "count-tokens__anthropic",
       "test": "TestMatrix_AnthropicClient_CountTokens",
       "status": "green",
