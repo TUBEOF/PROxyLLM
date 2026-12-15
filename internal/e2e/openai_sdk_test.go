@@ -132,18 +132,21 @@ func TestOpenAISDK_ResponsesStreaming(t *testing.T) {
 	// Ordering is asserted with a phase counter: each milestone must first
 	// appear AFTER its predecessor, so the sequence cannot pass as a set.
 	const (
-		phaseWantCreated = 1
-		phaseWantText    = 2
-		phaseWantArgs    = 3
-		phaseWantDone    = 4
+		phaseWantCreated  = 1
+		phaseWantText     = 2
+		phaseWantArgs     = 3
+		phaseWantArgsDone = 4
+		phaseWantDone     = 5
 	)
 	var phase int
 	var text, callArgs strings.Builder
 	var sawFunctionItem bool
 	var sawInProgress, sawContentPartAdded, sawContentPartDone bool
 	var sawTextDone bool
+	var sawArgsDone bool
 	var lastTextDone, lastPartText string
-	var callID, callName string
+	var callID, callName, functionItemID string
+	var functionOutputIx int64
 	for stream.Next() {
 		ev := stream.Current()
 		switch ev.Type {
@@ -173,6 +176,8 @@ func TestOpenAISDK_ResponsesStreaming(t *testing.T) {
 			if ev.Item.Type == "function_call" {
 				sawFunctionItem = true
 				callID, callName = ev.Item.CallID, ev.Item.Name
+				functionItemID = ev.Item.ID
+				functionOutputIx = ev.OutputIndex
 			}
 		case "response.function_call_arguments.delta":
 			if phase >= phaseWantText && phase < phaseWantArgs {
@@ -181,8 +186,23 @@ func TestOpenAISDK_ResponsesStreaming(t *testing.T) {
 			// The event carries its fragment in the `delta` field (SDK
 			// ResponseFunctionCallArgumentsDeltaEvent), same as text deltas.
 			callArgs.WriteString(ev.Delta)
+		case "response.function_call_arguments.done":
+			if phase >= phaseWantArgs && phase < phaseWantArgsDone {
+				phase = phaseWantArgsDone
+			}
+			sawArgsDone = true
+			// The done event finalizes the arguments with the full string
+			// (SDK ResponseFunctionCallArgumentsDoneEvent) and addresses the
+			// same function_call item as the deltas.
+			if ev.Arguments != callArgs.String() || !strings.Contains(ev.Arguments, "SF") {
+				t.Errorf("function_call_arguments.done arguments = %q, want the assembled %q", ev.Arguments, callArgs.String())
+			}
+			if ev.ItemID != functionItemID || ev.OutputIndex != functionOutputIx {
+				t.Errorf("function_call_arguments.done addressing = %q/%d, want %q/%d",
+					ev.ItemID, ev.OutputIndex, functionItemID, functionOutputIx)
+			}
 		case "response.completed":
-			if phase >= phaseWantArgs {
+			if phase >= phaseWantArgsDone {
 				phase = phaseWantDone
 			}
 			// Terminal usage from the golden stream's final usage frame
@@ -197,7 +217,10 @@ func TestOpenAISDK_ResponsesStreaming(t *testing.T) {
 		t.Fatalf("stream error: %v", err)
 	}
 	if phase != phaseWantDone {
-		t.Errorf("event ordering phase = %d, want %d (created → text → args → completed)", phase, phaseWantDone)
+		t.Errorf("event ordering phase = %d, want %d (created → text → args → args.done → completed)", phase, phaseWantDone)
+	}
+	if !sawArgsDone {
+		t.Error("no response.function_call_arguments.done event; the SDK never saw the finalized arguments")
 	}
 	if !strings.Contains(text.String(), "Hello") {
 		t.Errorf("relayed deltas = %q, want Hello relayed", text.String())

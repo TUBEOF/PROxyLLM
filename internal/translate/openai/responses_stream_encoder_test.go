@@ -99,8 +99,9 @@ type sseDataResponse struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"part,omitempty"`
-	Delta string `json:"delta,omitempty"`
-	Text  string `json:"text,omitempty"`
+	Delta     string `json:"delta,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Arguments string `json:"arguments,omitempty"`
 }
 
 // captureSink records the payloads the non-SSE (WebSocket) transport writes.
@@ -690,6 +691,87 @@ func TestResponsesStreamEncode_FunctionCallArgumentsAccumulate(t *testing.T) {
 	}
 	if snap.Response.Output[0].Arguments != want {
 		t.Errorf("completed snapshot must carry assembled arguments %q, got %q", want, snap.Response.Output[0].Arguments)
+	}
+}
+
+// TestResponsesStreamEncode_FunctionCallEventSequence: a function-call stream
+// emits the official argument lifecycle
+// (developers.openai.com/api/reference/resources/responses/streaming-events,
+// accessed 2026-12-15): response.output_item.added →
+// response.function_call_arguments.delta ×N →
+// response.function_call_arguments.done, which carries the complete arguments
+// string and addresses the item by item_id/output_index →
+// response.output_item.done → response.completed. The done event takes its
+// place in the consecutive sequence_number series.
+func TestResponsesStreamEncode_FunctionCallEventSequence(t *testing.T) {
+	evs := []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "resp_1", Model: "gpt-5"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.ToolCallPart{
+			ID:   "call_1",
+			Name: "get_weather",
+		}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{
+			Kind:        ir.DeltaToolInput,
+			PartialJSON: `{"loc`,
+		}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{
+			Kind:        ir.DeltaToolInput,
+			PartialJSON: `ation":"SF"}`,
+		}},
+		{Type: ir.BlockStop, Index: 0},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{
+			StopReason: ir.StopToolUse,
+			Usage:      ir.Usage{InputTokens: 10, OutputTokens: 3},
+		}},
+		{Type: ir.Done},
+	}
+	events := parseSSEEvents(t, encodeResponsesAll(t, evs))
+	wantNames := []string{
+		"response.created",
+		"response.in_progress",
+		"response.output_item.added",
+		"response.function_call_arguments.delta",
+		"response.function_call_arguments.delta",
+		"response.function_call_arguments.done",
+		"response.output_item.done",
+		"response.completed",
+	}
+	if len(events) != len(wantNames) {
+		t.Fatalf("encoded event count = %d, want %d; events=%+v", len(events), len(wantNames), events)
+	}
+	byName := make(map[string]sseDataResponse)
+	for i, ev := range events {
+		if ev.Name != wantNames[i] {
+			t.Errorf("encoded event %d: name = %q, want %q", i, ev.Name, wantNames[i])
+		}
+		var d sseDataResponse
+		if err := json.Unmarshal([]byte(ev.Data), &d); err != nil {
+			t.Fatalf("event %s data not JSON: %v (%s)", ev.Name, err, ev.Data)
+		}
+		if d.SequenceNumber != i {
+			t.Errorf("event %s sequence_number = %d, want %d", ev.Name, d.SequenceNumber, i)
+		}
+		if d.Type != ev.Name {
+			t.Errorf("event %s payload type = %q", ev.Name, d.Type)
+		}
+		byName[ev.Name] = d
+	}
+
+	added := byName["response.output_item.added"]
+	if added.Item == nil {
+		t.Fatal("output_item.added item missing")
+	}
+	itemID := added.Item.ID
+	if !strings.HasPrefix(itemID, "fc_") {
+		t.Fatalf("output_item.added item id = %q, want fc_ prefix", itemID)
+	}
+	argsDone := byName["response.function_call_arguments.done"]
+	if argsDone.ItemID != itemID || argsDone.OutputIndex != 0 {
+		t.Errorf("function_call_arguments.done addressing = %q/%d, want %q/0",
+			argsDone.ItemID, argsDone.OutputIndex, itemID)
+	}
+	if argsDone.Arguments != `{"location":"SF"}` {
+		t.Errorf("function_call_arguments.done arguments = %q, want the assembled {\"location\":\"SF\"}", argsDone.Arguments)
 	}
 }
 
