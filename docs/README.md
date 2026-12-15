@@ -69,8 +69,7 @@ error shape, streaming events, and the exact sources with their revisions.
 | What is in a `route_trace`, and which versions exist? | [Route trace](reference/route-trace.md) |
 | How are wire facts captured and tested? | [Golden fixtures](../testdata/golden/README.md) |
 | What does v2.0.0 provide, and what must the maintainer do? | [v2.0.0 release notes and checklist](release-notes-v2.0.0-draft.md) |
-| What is the manual release smoke checklist? | [Release checklist](release-checklist.md) |
-
+| How do I run a release? | [Release checklist](release-checklist.md) |
 | Where are the vendor wire facts and their sources? | [Research notes](research/README.md) |
 
 ## How these docs are organised
