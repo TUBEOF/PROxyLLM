@@ -83,6 +83,60 @@ func TestModelCatalog_Shape(t *testing.T) {
 	}
 }
 
+// TestModelCatalog_CarriesCodexRequiredFields pins the entry fields Codex's
+// model-info decoder has no default for. A missing field is what the client
+// rejects, so absence is distinguished from a zero value.
+func TestModelCatalog_CarriesCodexRequiredFields(t *testing.T) {
+	e := newEnv(t)
+	e.seedModel(t, "glm-5.3", nil)
+	if err := e.store.PutModel(t.Context(), storage.Model{
+		ID: "vision-model", ProviderID: "mock-main", Name: "Vision",
+		Capabilities: json.RawMessage(`{"vision":true}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	status, body := e.get(t, "/v1/model_catalog")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body %s", status, body)
+	}
+
+	var catalog struct {
+		Models []struct {
+			Slug             string  `json:"slug"`
+			ShellType        *string `json:"shell_type"`
+			SupportVerbosity *bool   `json:"support_verbosity"`
+			TruncationPolicy *struct {
+				Mode  string `json:"mode"`
+				Limit int    `json:"limit"`
+			} `json:"truncation_policy"`
+			ExperimentalSupportedTools *[]string `json:"experimental_supported_tools"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(body), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Models) != 2 {
+		t.Fatalf("models = %d, want 2", len(catalog.Models))
+	}
+	for _, m := range catalog.Models {
+		if m.ShellType == nil || *m.ShellType != "unified_exec" {
+			t.Errorf("%s: shell_type = %v, want unified_exec", m.Slug, m.ShellType)
+		}
+		if m.SupportVerbosity == nil || *m.SupportVerbosity {
+			t.Errorf("%s: support_verbosity = %v, want false", m.Slug, m.SupportVerbosity)
+		}
+		if m.TruncationPolicy == nil || m.TruncationPolicy.Mode != "tokens" || m.TruncationPolicy.Limit != 10000 {
+			t.Errorf("%s: truncation_policy = %+v, want {mode:tokens limit:10000}", m.Slug, m.TruncationPolicy)
+		}
+		if m.ExperimentalSupportedTools == nil {
+			t.Errorf("%s: experimental_supported_tools missing, want []", m.Slug)
+		} else if len(*m.ExperimentalSupportedTools) != 0 {
+			t.Errorf("%s: experimental_supported_tools = %v, want []", m.Slug, *m.ExperimentalSupportedTools)
+		}
+	}
+}
+
 // Without a client key the catalog is closed like every other client route.
 func TestModelCatalog_RequiresClientKey(t *testing.T) {
 	e := newEnv(t)
