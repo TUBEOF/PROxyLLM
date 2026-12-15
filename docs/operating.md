@@ -178,10 +178,13 @@ The **strategy** decides how several accounts in one chain share load:
 round-robin rotates per request, fill-first stays on the first entry until
 the health gate opens or a rate limit exhausts the retry budget.
 
-The **Model fallback** card lists the **Matches** — models that carry the same
+The **Model fallback** card suggests **Matches** — models that carry the same
 wire name on another active provider — and links each pair one direction at a
-time. A saved link whose target model row disappeared stays stored and shows
-as unavailable.
+time. The **Links** form pairs any two models on different providers by hand,
+one or both directions per add. The table below lists every stored link; a
+target on a disabled account shows as unavailable and stays linked, and
+removing a link asks first, naming the source that loses the target in its
+fallback order.
 
 Semantics — capability filtering, failover, what opens the breaker — are in
 [routing and fallbacks](routing-and-fallbacks.md).
