@@ -15,11 +15,11 @@ import (
 
 // responsesStreamEncoder encodes canonical IR events into the OpenAI
 // Responses-API SSE wire format
-// (developers.openai.com/api/docs/api-reference/responses-streaming, accessed
-// 2026-09-10): named SSE events (`event:` + one `data:` line pair), unlike
-// the chat-completions data-only wire. Wire conformance is pinned by the
-// golden fixture testdata/golden/openai/responses-stream.sse and enforced via
-// round trips through the fixture-verified Responses stream decoder.
+// (developers.openai.com/api/reference/resources/responses/streaming-events,
+// accessed 2026-12-15): named SSE events (`event:` + one `data:` line pair),
+// unlike the chat-completions data-only wire. Wire conformance is pinned by
+// the golden fixture testdata/golden/openai/responses-stream.sse and enforced
+// via round trips through the fixture-verified Responses stream decoder.
 //
 // The encoder is a pure relay: it mints wire item ids and tracks open output
 // items so delta events carry the correct item_id + output_index, but it
@@ -27,14 +27,17 @@ import (
 // encoder's.
 //
 // Mapping (the exact inverse of responsesStreamDecoder.mapEvent):
-//   - Start → response.created with a FULL response snapshot in .response
+//   - Start → response.created, then response.in_progress, each with a FULL
+//     response snapshot in .response
 //     (id, object:"response", status:"in_progress", model, created_at,
 //     usage:null; the IR carries only id+model+usage, so the snapshot's
 //     extra fields are sensible defaults — the decoder consumes only
 //     id/model/usage from it)
 //   - BlockStart(text) → response.output_item.added
 //     {item:{id:"msg_n", type:"message", status:"in_progress",
-//     role:"assistant", content:[]}}
+//     role:"assistant", content:[]}}, then response.content_part.added
+//     {item_id, output_index, content_index:0, part:{type:"output_text",
+//     text:"", annotations:[]}}
 //   - BlockStart(tool_use) → response.output_item.added
 //     {item:{id:"fc_n", type:"function_call", call_id, name}} (function_call
 //     items are FLAT — call_id + name at the item level, no
@@ -47,7 +50,10 @@ import (
 //     {item_id, output_index, summary_index:0, delta}
 //   - Delta(tool_input) → response.function_call_arguments.delta
 //     {item_id, output_index, delta}
-//   - BlockStop → response.output_item.done with the completed item
+//   - BlockStop(text) → response.output_text.done {item_id, output_index,
+//     content_index:0, text}, then response.content_part.done with the
+//     assembled part, then response.output_item.done with the completed item
+//   - BlockStop(other) → response.output_item.done with the completed item
 //   - MessageDelta → response.completed with the FULL final snapshot:
 //     status:"completed", usage mapped from IR
 //     {input_tokens, output_tokens, output_tokens_details:{reasoning_tokens},
@@ -177,7 +183,10 @@ func (e *responsesStreamEncoder) Write(ctx context.Context, ev ir.StreamEvent) e
 		if e.createdAt == 0 {
 			e.createdAt = time.Now().Unix()
 		}
-		return e.emitEvent("response.created", e.createdSnapshot())
+		if err := e.emitEvent("response.created", e.progressSnapshot("response.created")); err != nil {
+			return err
+		}
+		return e.emitEvent("response.in_progress", e.progressSnapshot("response.in_progress"))
 	case ir.BlockStart:
 		return e.emitBlockStart(ev)
 	case ir.Delta:
@@ -243,7 +252,10 @@ func (e *responsesStreamEncoder) emitBlockStart(ev ir.StreamEvent) error {
 		item.wireID = fmt.Sprintf("msg_%d", ix)
 		item.kind = "message"
 		e.openItems = append(e.openItems, item)
-		return e.emitEvent("response.output_item.added", e.outputItemAddedMessage(item))
+		if err := e.emitEvent("response.output_item.added", e.outputItemAddedMessage(item)); err != nil {
+			return err
+		}
+		return e.emitEvent("response.content_part.added", e.contentPartEvent("response.content_part.added", item, ""))
 	case ir.ToolCallPart:
 		item.wireID = fmt.Sprintf("fc_%d", ix)
 		item.kind = "function_call"
@@ -339,6 +351,17 @@ func (e *responsesStreamEncoder) emitBlockStop(ev ir.StreamEvent) error {
 		// A closed slot or an unrepresentable part: nothing to emit.
 		return e.emitComment("")
 	}
+	if item.kind == "message" {
+		// The text is final once its block closes: close the text and its
+		// part before the item (developers.openai.com/api/reference/
+		// resources/responses/streaming-events, accessed 2026-12-15).
+		if err := e.emitEvent("response.output_text.done", e.outputTextDone(item)); err != nil {
+			return err
+		}
+		if err := e.emitEvent("response.content_part.done", e.contentPartEvent("response.content_part.done", item, item.text)); err != nil {
+			return err
+		}
+	}
 	// Move to completed for the final output array.
 	e.completedItems = append(e.completedItems, item)
 	// Close the slot; leave a nil placeholder so indices stay stable.
@@ -391,17 +414,17 @@ func (e *responsesStreamEncoder) emitCompleted(ev ir.StreamEvent) error {
 
 // ---- snapshot builders ----
 
-// createdSnapshot builds the response.created payload: full snapshot with
-// status in_progress and usage null.
-func (e *responsesStreamEncoder) createdSnapshot() string {
+// progressSnapshot builds the response.created / response.in_progress payload:
+// full snapshot with status in_progress and usage null (fixture lines 2, 5).
+func (e *responsesStreamEncoder) progressSnapshot(eventType string) string {
 	resp := e.baseSnapshot("in_progress")
-	resp.Usage = nil // response.created carries usage:null (fixture line 2)
+	resp.Usage = nil // both progress events carry usage:null
 	resp.Output = []responsesWireItem{}
 	raw, _ := json.Marshal(struct {
 		Type     string           `json:"type"`
 		Response *respEncSnapshot `json:"response"`
 	}{
-		Type:     "response.created",
+		Type:     eventType,
 		Response: resp,
 	})
 	return string(raw)
@@ -631,6 +654,47 @@ func (e *responsesStreamEncoder) outputItemAddedReasoning(item *responsesEncItem
 			// deltas follow (summary_text assembled by the client).
 			Summary: []responsesWirePart{},
 		},
+	})
+	return string(raw)
+}
+
+// contentPartEvent builds response.content_part.added / .done for a message
+// item's single output_text part.
+func (e *responsesStreamEncoder) contentPartEvent(eventType string, item *responsesEncItem, text string) string {
+	raw, _ := json.Marshal(struct {
+		Type         string            `json:"type"`
+		ItemID       string            `json:"item_id"`
+		OutputIndex  int               `json:"output_index"`
+		ContentIndex int               `json:"content_index"`
+		Part         responsesWirePart `json:"part"`
+	}{
+		Type:         eventType,
+		ItemID:       item.wireID,
+		OutputIndex:  item.outputIx,
+		ContentIndex: 0,
+		Part:         outputTextPart(text),
+	})
+	return string(raw)
+}
+
+// outputTextDone builds response.output_text.done with the assembled text of
+// the item (logprobs is schema-required on the event; the IR does not track
+// token logprobs, so it carries the empty array).
+func (e *responsesStreamEncoder) outputTextDone(item *responsesEncItem) string {
+	raw, _ := json.Marshal(struct {
+		Type         string            `json:"type"`
+		ItemID       string            `json:"item_id"`
+		OutputIndex  int               `json:"output_index"`
+		ContentIndex int               `json:"content_index"`
+		Text         string            `json:"text"`
+		Logprobs     []json.RawMessage `json:"logprobs"`
+	}{
+		Type:         "response.output_text.done",
+		ItemID:       item.wireID,
+		OutputIndex:  item.outputIx,
+		ContentIndex: 0,
+		Text:         item.text,
+		Logprobs:     []json.RawMessage{},
 	})
 	return string(raw)
 }

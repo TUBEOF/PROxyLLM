@@ -140,6 +140,9 @@ func TestOpenAISDK_ResponsesStreaming(t *testing.T) {
 	var phase int
 	var text, callArgs strings.Builder
 	var sawFunctionItem bool
+	var sawInProgress, sawContentPartAdded, sawContentPartDone bool
+	var sawTextDone bool
+	var lastTextDone, lastPartText string
 	var callID, callName string
 	for stream.Next() {
 		ev := stream.Current()
@@ -148,6 +151,16 @@ func TestOpenAISDK_ResponsesStreaming(t *testing.T) {
 			if phase < phaseWantCreated {
 				phase = phaseWantCreated
 			}
+		case "response.in_progress":
+			sawInProgress = true
+		case "response.content_part.added":
+			sawContentPartAdded = true
+		case "response.output_text.done":
+			sawTextDone = true
+			lastTextDone = ev.Text
+		case "response.content_part.done":
+			sawContentPartDone = true
+			lastPartText = ev.Part.Text
 		case "response.output_text.delta":
 			if phase >= phaseWantCreated && phase < phaseWantText {
 				phase = phaseWantText
@@ -188,6 +201,13 @@ func TestOpenAISDK_ResponsesStreaming(t *testing.T) {
 	}
 	if !strings.Contains(text.String(), "Hello") {
 		t.Errorf("relayed deltas = %q, want Hello relayed", text.String())
+	}
+	if !sawInProgress || !sawContentPartAdded || !sawTextDone || !sawContentPartDone {
+		t.Errorf("text lifecycle events = in_progress:%v content_part.added:%v output_text.done:%v content_part.done:%v, want all seen",
+			sawInProgress, sawContentPartAdded, sawTextDone, sawContentPartDone)
+	}
+	if !strings.Contains(lastTextDone, "Hello") || lastPartText != lastTextDone {
+		t.Errorf("output_text.done text = %q / content_part.done part text = %q, want the assembled answer in both", lastTextDone, lastPartText)
 	}
 	if !sawFunctionItem || callID != "call_abc123" || callName != "get_weather" {
 		t.Errorf("function_call item = %v (%s/%s), want call_abc123/get_weather translated from the golden tool_calls", sawFunctionItem, callID, callName)
