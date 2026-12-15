@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -436,6 +437,206 @@ func TestResponsesWS_EmulatedRoundsArriveEarly(t *testing.T) {
 			t.Fatalf("web search lifecycle over the socket = %v, want %v", lifecycle, want)
 		}
 	}
+}
+
+// sequenceParitySearchRound is the first model round of the parity request:
+// the claimed WebSearch call the proxy answers itself.
+const sequenceParitySearchRound = `data: {"id":"chatcmpl-parity-search","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_search","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"go\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-parity-search","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-parity-search","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{},"finish_reason":null}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}
+
+data: [DONE]
+`
+
+// sequenceParityAnswerRound is the re-dispatched round: reasoning, text and a
+// client tool call, so the stream carries every lifecycle the encoder emits.
+const sequenceParityAnswerRound = `data: {"id":"chatcmpl-parity-answer","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","reasoning":"Let me check the spelling first. "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-parity-answer","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{"reasoning":"S-t-a-r."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-parity-answer","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-parity-answer","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{"content":" world"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-parity-answer","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_abc123","type":"function","function":{"name":"get_weather","arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-parity-answer","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"location\": \"SF\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-parity-answer","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-parity-answer","object":"chat.completion.chunk","created":1757500000,"model":"gpt-5","choices":[{"index":0,"delta":{},"finish_reason":null}],"usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}}
+
+data: [DONE]
+`
+
+// TestResponsesWS_EventSequenceMatchesSSE: the same request over SSE and over
+// the WebSocket yields the same Responses event sequence. Both transports run
+// the same codec and encoder; only the frame envelope differs, so every event
+// must match on its type, its sequence_number and the fields addressing it in
+// the output tree. The request spans the whole streaming lifecycle: an
+// emulated web search round, then an answer carrying reasoning, text and a
+// client tool call.
+func TestResponsesWS_EventSequenceMatchesSSE(t *testing.T) {
+	e := newEnv(t)
+	e.exec.SetEmulator(&stubEmulator{})
+	e.handler.SetClientWebTools(DefaultClientWebTools())
+
+	const request = `{"model":"gpt-5","input":"search the web and answer","stream":true,` +
+		`"reasoning":{"effort":"medium"},` +
+		`"tools":[{"type":"function","name":"WebSearch","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}]}`
+
+	// Each transport dispatches twice: the claimed web search and the final
+	// answer.
+	enqueueRounds := func() {
+		e.mock.Enqueue(
+			mockSSE(t, sequenceParitySearchRound),
+			mockSSE(t, sequenceParityAnswerRound),
+		)
+	}
+
+	enqueueRounds()
+	status, body := e.postStream(t, "/v1/responses", request)
+	if status != http.StatusOK {
+		t.Fatalf("SSE status = %d, want 200 (body %s)", status, body)
+	}
+	var sseEvents []map[string]json.RawMessage
+	for _, frame := range parseSSEEvents(body) {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(frame.data), &payload); err != nil {
+			t.Fatalf("SSE frame %q is not JSON: %v (%s)", frame.name, err, frame.data)
+		}
+		if got := eventTypeOf(payload); got != frame.name {
+			t.Fatalf("SSE frame name %q != payload type %q", frame.name, got)
+		}
+		sseEvents = append(sseEvents, payload)
+	}
+
+	enqueueRounds()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/responses"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + e.key}},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.create",`+strings.TrimPrefix(request, "{"))); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	var wsEvents []map[string]json.RawMessage
+	for {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read after %d frames: %v", len(wsEvents), err)
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(data, &payload); err != nil {
+			t.Fatalf("WebSocket frame is not JSON: %v (%s)", err, data)
+		}
+		if eventTypeOf(payload) == "error" {
+			t.Fatalf("terminal error frame: %s", data)
+		}
+		wsEvents = append(wsEvents, payload)
+		if eventTypeOf(payload) == "response.completed" {
+			break
+		}
+	}
+
+	// A stream that silently lost a lifecycle would make the comparison
+	// vacuous: name what has to cross the socket.
+	wsTypes := responsesEventTypes(wsEvents)
+	for _, want := range []string{
+		"response.created",
+		"response.in_progress",
+		"response.output_item.added",
+		"response.content_part.added",
+		"response.output_text.delta",
+		"response.output_text.done",
+		"response.content_part.done",
+		"response.output_item.done",
+		"response.reasoning_summary_part.added",
+		"response.reasoning_summary_text.delta",
+		"response.reasoning_summary_text.done",
+		"response.reasoning_summary_part.done",
+		"response.function_call_arguments.delta",
+		"response.function_call_arguments.done",
+		"response.web_search_call.in_progress",
+		"response.web_search_call.searching",
+		"response.web_search_call.completed",
+		"response.completed",
+	} {
+		if !slices.Contains(wsTypes, want) {
+			t.Errorf("the WebSocket stream never relayed %s (relayed %v)", want, wsTypes)
+		}
+	}
+
+	if len(sseEvents) != len(wsEvents) {
+		t.Fatalf("event count: SSE %d, WebSocket %d\nSSE %v\nWS %v",
+			len(sseEvents), len(wsEvents), responsesEventTypes(sseEvents), wsTypes)
+	}
+	for i := range sseEvents {
+		sse, ws := responsesEventAddress(t, sseEvents[i]), responsesEventAddress(t, wsEvents[i])
+		if sse != ws {
+			t.Fatalf("event %d differs:\n SSE %s\n  WS %s", i, sse, ws)
+		}
+	}
+	if got := wsTypes[len(wsTypes)-1]; got != "response.completed" {
+		t.Fatalf("last WebSocket event = %s, want response.completed", got)
+	}
+}
+
+// eventTypeOf returns one event's type field ("" when absent).
+func eventTypeOf(ev map[string]json.RawMessage) string {
+	var typ string
+	_ = json.Unmarshal(ev["type"], &typ)
+	return typ
+}
+
+func responsesEventTypes(events []map[string]json.RawMessage) []string {
+	out := make([]string, len(events))
+	for i, ev := range events {
+		out[i] = eventTypeOf(ev)
+	}
+	return out
+}
+
+// responsesEventAddress renders the transport-independent identity of one
+// Responses event: its type, its sequence_number and the fields addressing it
+// in the output tree. The response snapshots are excluded — created/completed
+// carry the stream id, which the SSE surface relays and the socket replaces
+// with its fixed per-turn mint; it is not an address.
+func responsesEventAddress(t *testing.T, ev map[string]json.RawMessage) string {
+	t.Helper()
+	out := map[string]json.RawMessage{}
+	for _, key := range []string{"type", "sequence_number", "item_id", "output_index", "content_index", "summary_index"} {
+		if v, ok := ev[key]; ok {
+			out[key] = v
+		}
+	}
+	if raw, ok := ev["item"]; ok {
+		var item map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &item); err != nil {
+			t.Fatalf("event item is not an object: %v (%s)", err, raw)
+		}
+		for _, key := range []string{"id", "type", "call_id"} {
+			if v, ok := item[key]; ok {
+				out["item."+key] = v
+			}
+		}
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal event address: %v", err)
+	}
+	return string(raw)
 }
 
 // TestWSConn_KeepalivePingFrame: the WebSocket transport has no comment
