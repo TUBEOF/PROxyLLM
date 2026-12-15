@@ -43,7 +43,7 @@ async function seedTagNames(page: Page, names: string[]): Promise<void> {
   // responses; page.request does not run the SPA's api client.
   const probe = await page.request.get('/api/admin/provider-types');
   const csrf = probe.headers()['x-csrf-token'];
-  expect(csrf).toBeTruthy();
+  if (!csrf) throw new Error('missing CSRF token on the authenticated response');
   const response = await page.request.put(TAG_URL, {
     headers: { 'X-CSRF-Token': csrf },
     data: { tag_names: names },
@@ -55,7 +55,7 @@ async function openTagNamesPage(page: Page, names: string[]): Promise<void> {
   await seedTagNames(page, names);
   await page.goto(`/providers/${TAG_TYPE}`);
   await expect(page.getByRole('group', { name: 'Additional names' })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Additional name 1', exact: true })).toHaveValue(names[0]);
+  await expect(page.getByRole('textbox', { name: 'Additional name 1', exact: true })).toHaveValue(names[0] ?? '');
 }
 
 test.afterEach(async ({ page }) => {
