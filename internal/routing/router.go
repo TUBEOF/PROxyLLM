@@ -115,6 +115,12 @@ type Config struct {
 	// StrategyInherit (ADR-009; config-KV routing_strategy, storage
 	// default round_robin). Swappable at runtime via SetStrategy.
 	GlobalStrategy Strategy
+
+	// ModelFallbacks maps a source model ID to its ordered target model
+	// IDs (models on other providers). Swappable at runtime via
+	// SetModelFallbacks — the admin API's write hook keeps the live copy
+	// current without restart. One-way: only the source's entry exists.
+	ModelFallbacks map[string][]string
 }
 
 // Option configures a Router.
@@ -200,6 +206,24 @@ func (r *Router) SetStrategy(s Strategy) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cfg.GlobalStrategy = s
+}
+
+// SetModelFallbacks atomically replaces the live per-model fallback lists
+// (the admin API's reload hook for a model-fallback write — same live-swap
+// contract as SetAliases). The caller keeps ownership of its input map.
+func (r *Router) SetModelFallbacks(lists map[string][]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg.ModelFallbacks = lists
+}
+
+// ModelFallbacks returns source's ordered fallback targets (nil when it has
+// none). The request path consults this at resolution time; the returned
+// slice is shared and must be read, never mutated.
+func (r *Router) ModelFallbacks(source string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.cfg.ModelFallbacks[source]
 }
 
 // ResolveOptions carries per-request resolution modifiers.
