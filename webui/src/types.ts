@@ -39,6 +39,9 @@ export interface ProviderTypeField {
 
 export interface ProviderType {
   type: string;
+  // The type's fixed model-identity prefix: its synced models import as
+  // "<tag>/<model>".
+  tag: string;
   label: string;
   description: string;
   // ADR-010: "llm" (routable chat models) or "web_tool" (emulator backend

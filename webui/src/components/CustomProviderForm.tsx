@@ -154,7 +154,7 @@ export default function CustomProviderForm({ onCreated, submitLabel = 'Add provi
             }}
             placeholder="my-inference-server"
           />
-          <span className="hint">Derived from the name; the model-ID prefix and the group its keys share.</span>
+          <span className="hint">Derived from the name; the model-ID prefix and the group its keys share. Fixed once saved.</span>
         </div>
       </div>
       <fieldset className="fieldset">

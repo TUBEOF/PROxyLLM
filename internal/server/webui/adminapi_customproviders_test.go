@@ -113,6 +113,100 @@ func TestPostCustomProvider_RefusesPrivateURLWithoutSwitch(t *testing.T) {
 	}
 }
 
+// A tag is a model-identity namespace: two custom providers cannot share one,
+// and a custom provider cannot claim a fixed provider type's tag.
+func TestCustomProvider_TagIsUnique(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"First","endpoint":"https://api.openai.com/v1","tag":"shared-tag"}`, s)
+	assertStatus(t, w, http.StatusOK, "create the first provider with a tag")
+
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Second","endpoint":"https://api.openai.com/v1","tag":"shared-tag"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "duplicate custom tag")
+	if !strings.Contains(w.Body.String(), "tag") {
+		t.Errorf("duplicate-tag error = %q, want a message naming the tag", w.Body.String())
+	}
+
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Fixed collision","endpoint":"https://api.openai.com/v1","tag":"anthropic"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "fixed provider type tag")
+	if !strings.Contains(w.Body.String(), "anthropic") {
+		t.Errorf("fixed-tag error = %q, want the reserved tag named", w.Body.String())
+	}
+
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Errorf("rejected creates left %d custom provider row(s) behind, want 1", len(rows))
+	}
+}
+
+// A provider's tag is its model identity: set when it is created, fixed
+// afterwards. A PUT asking for a different tag is refused and the stored tag
+// survives.
+func TestCustomProvider_TagCannotChange(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Fixed","endpoint":"https://api.openai.com/v1","tag":"original-tag"}`, s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID,
+		`{"name":"Renamed","endpoint":"https://api.openai.com/v1","tag":"changed-tag"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "tag change")
+	if !strings.Contains(w.Body.String(), "tag") {
+		t.Errorf("tag-change error = %q, want a message naming the tag", w.Body.String())
+	}
+	row, err := e.st.GetProvider(ctx, created.Provider.ID)
+	if err != nil {
+		t.Fatalf("stored provider: %v", err)
+	}
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+	if err != nil {
+		t.Fatalf("stored config: %v", err)
+	}
+	if cfg.Tag != "original-tag" {
+		t.Errorf("stored tag = %q, want original-tag (the refused PUT must not write)", cfg.Tag)
+	}
+	if row.Name != "Fixed" {
+		t.Errorf("stored name = %q, want Fixed (the refused PUT must not write)", row.Name)
+	}
+
+	// Re-sending the current tag — or omitting it — still edits the rest.
+	for _, body := range []string{
+		`{"name":"Renamed","endpoint":"https://api.openai.com/v1","tag":"original-tag","logo":"RN"}`,
+		`{"name":"Renamed","endpoint":"https://api.openai.com/v1","logo":"RN"}`,
+	} {
+		w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID, body, s)
+		assertStatus(t, w, http.StatusOK, "update with the unchanged tag")
+		row, err = e.st.GetProvider(ctx, created.Provider.ID)
+		if err != nil {
+			t.Fatalf("stored provider after update: %v", err)
+		}
+		cfg, err = ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+		if err != nil {
+			t.Fatalf("stored config after update: %v", err)
+		}
+		if cfg.Tag != "original-tag" || cfg.Logo != "RN" || row.Name != "Renamed" {
+			t.Errorf("stored after update = tag %q logo %q name %q, want original-tag/RN/Renamed",
+				cfg.Tag, cfg.Logo, row.Name)
+		}
+	}
+}
+
 func TestProviderCatalog_HasNoCustomOpenAIEntry(t *testing.T) {
 	e := newAdminEnv(t)
 	s := e.bootstrap(t, "admin")

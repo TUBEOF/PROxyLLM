@@ -6,6 +6,8 @@ package webui
 // one parseProviderConfig case + one buildProvider case — the WebUI needs
 // no code change (it renders whatever the catalog describes).
 
+import "github.com/tubeof/proxyllm/internal/provider"
+
 // fieldKind is the input kind the settings form renders for a field.
 type fieldKind string
 
@@ -34,6 +36,10 @@ type providerTypeDesc struct {
 	// Type is the canonical type string (providers.type column value,
 	// parseProviderConfig's case).
 	Type string `json:"type"`
+	// Tag is the type's model-identity prefix: its synced models import as
+	// "<tag>/<upstream-name>". Fixed for the type's lifetime (see
+	// provider.FixedTag).
+	Tag string `json:"tag"`
 	// Label is the display name on the card.
 	Label string `json:"label"`
 	// Description is the card's one-liner.
@@ -106,8 +112,6 @@ var providerTypes = []providerTypeDesc{
 		SettingsFields: []fieldDesc{
 			{Key: "base_url", Label: "Base URL", Kind: fieldKindURL, Required: true,
 				Hint: "The API root including the version prefix, e.g. https://api.example.com/v1"},
-			{Key: "model_prefix", Label: "Model prefix", Kind: fieldKindText, Required: false,
-				Hint: "Model identity prefix for this type, e.g. \"myhost\" → \"myhost/glm-5.3\". Empty = the type string (\"custom-openai\")."},
 		},
 		AccountFields:       nil, // the account is its key; settings carry the URL
 		DefaultCapabilities: map[string]bool{"streaming": true, "tools": true},
@@ -121,8 +125,6 @@ var providerTypes = []providerTypeDesc{
 		SettingsFields: []fieldDesc{
 			{Key: "base_url", Label: "Base URL", Kind: fieldKindURL, Required: true,
 				Hint: "The Messages API root, e.g. https://api.anthropic.com (the /v1/messages path rides the endpoint)"},
-			{Key: "model_prefix", Label: "Model prefix", Kind: fieldKindText, Required: false,
-				Hint: "Model identity prefix for this type. Empty = the type string (\"anthropic\")."},
 		},
 		AccountFields:       nil,
 		DefaultCapabilities: map[string]bool{"streaming": true, "tools": true, "vision": true, "thinking": true},
@@ -155,8 +157,6 @@ var providerTypes = []providerTypeDesc{
 		SettingsFields: []fieldDesc{
 			{Key: "base_url", Label: "Base URL", Kind: fieldKindURL, Required: false,
 				Hint: "Optional override; defaults to https://ollama.com (the /v1 version prefix rides the endpoint paths)"},
-			{Key: "model_prefix", Label: "Model prefix", Kind: fieldKindText, Required: false,
-				Hint: "Model identity prefix for this type, e.g. \"ollamacloud\" → \"ollamacloud/glm-5.3\". Empty = the type string (\"ollama-cloud\")."},
 		},
 		AccountFields:       nil,
 		DefaultCapabilities: map[string]bool{"streaming": true, "tools": true},
@@ -170,8 +170,6 @@ var providerTypes = []providerTypeDesc{
 		SettingsFields: []fieldDesc{
 			{Key: "base_url", Label: "Base URL", Kind: fieldKindURL, Required: false,
 				Hint: "Optional; defaults to http://localhost:11434 (the /api/chat path rides the root)"},
-			{Key: "model_prefix", Label: "Model prefix", Kind: fieldKindText, Required: false,
-				Hint: "Model identity prefix for this type. Empty = the type string (\"ollama-native\")."},
 		},
 		AccountFields:       nil,
 		DefaultCapabilities: map[string]bool{"streaming": true, "tools": true},
@@ -188,8 +186,6 @@ var providerTypes = []providerTypeDesc{
 				Hint: "e.g. https://auth.openai.com — the issuer all accounts of this type sign in against"},
 			{Key: "client_version", Label: "Codex CLI client version", Kind: fieldKindText, Required: false,
 				Hint: "The version model discovery announces (e.g. 0.163.0). The backend gates the model catalog on it — a stale value is answered with an empty list. Empty = the built-in pin."},
-			{Key: "model_prefix", Label: "Model prefix", Kind: fieldKindText, Required: false,
-				Hint: "Model identity prefix for this type. Empty = the type string (\"codex-oauth\")."},
 		},
 		AccountFields:       nil, // tokens arrive via the device flow, not a form
 		DefaultCapabilities: map[string]bool{"streaming": true, "tools": true},
@@ -221,6 +217,14 @@ var providerTypes = []providerTypeDesc{
 		AccountFields:       nil,
 		DefaultCapabilities: nil, // web-tool accounts carry no chat capabilities
 	},
+}
+
+// Tags come from the shared source the model sync reads, so the catalog and
+// the import prefix cannot drift apart.
+func init() {
+	for i := range providerTypes {
+		providerTypes[i].Tag, _ = provider.FixedTag(providerTypes[i].Type)
+	}
 }
 
 // ProviderTypeDescription returns the catalog entry for a canonical type

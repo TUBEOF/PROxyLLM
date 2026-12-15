@@ -35,6 +35,7 @@ func TestProviderTypes_Catalog(t *testing.T) {
 	var resp struct {
 		Types []struct {
 			Type              string `json:"type"`
+			Tag               string `json:"tag"`
 			Label             string `json:"label"`
 			Description       string `json:"description"`
 			Auth              string `json:"auth"`
@@ -61,6 +62,9 @@ func TestProviderTypes_Catalog(t *testing.T) {
 	for _, pt := range resp.Types {
 		if pt.Type == ProviderTypeCustomOpenAI {
 			t.Error("the catalog still offers custom-openai")
+		}
+		if pt.Tag != pt.Type {
+			t.Errorf("%s tag = %q, want the type string (its fixed model-identity prefix)", pt.Type, pt.Tag)
 		}
 		kinds[pt.Type] = pt.Auth
 	}

@@ -10,12 +10,12 @@ sub-operations from it ([the console](operating.md#logs)).
 
 ## Model identity
 
-A model's routing identity is `<prefix>/<wire-name>` (`ollamacloud/glm-5.3`).
-The prefix is a per-provider-type setting, defaulting to the type string; the
-wire name is what the upstream expects. The models table stores both — the ID
-is the routing identity, the name is the wire name — and the model sync
-creates prefixed rows. Rows without a prefix keep working, their wire name
-being their ID.
+A model's routing identity is `<tag>/<wire-name>` (`ollama-cloud/glm-5.3`).
+The tag is fixed per provider type (the type string); a custom provider's own
+tag is set when it is created and never changes. The wire name is what the
+upstream expects. The models table stores both — the ID is the routing
+identity, the name is the wire name — and the model sync creates tagged rows.
+Rows without a tag keep working, their wire name being their ID.
 
 Before dispatch, a resolved chain's model — a routing identity — is mapped to
 the wire name the upstream expects: a model row for that identity is

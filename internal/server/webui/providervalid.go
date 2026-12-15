@@ -73,11 +73,6 @@ type ProviderConfig struct {
 	// Per-provider capability pins. Optional; only the seven known keys
 	// are accepted.
 	Capabilities map[string]bool `json:"capabilities"`
-	// ModelPrefix is the type's model-identity prefix: synced
-	// model IDs are "<model_prefix>/<upstream-name>" (default: the type
-	// string). Optional; empty selects the default. Only meaningful for
-	// llm kinds — refused for web_tool types at the admin write boundary.
-	ModelPrefix string `json:"model_prefix"`
 	// Tag is a custom provider's model-identity prefix and the group key of
 	// its keys: rows of type custom-openai sharing a tag are one provider.
 	// Optional on read: a stored config without a tag is valid. The
@@ -253,7 +248,7 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 	// types would store fields nothing reads.
 	if typ != ProviderTypeCustomOpenAI {
 		if cfg.Tag != "" {
-			return cfg, fmt.Errorf("tag belongs to custom-openai (the provider's model prefix and key group)")
+			return cfg, fmt.Errorf("tag belongs to custom-openai (the provider's model identity and key group)")
 		}
 		if cfg.Logo != "" {
 			return cfg, fmt.Errorf("logo belongs to custom-openai (the mark its card renders)")
@@ -273,23 +268,6 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 		return cfg, fmt.Errorf("client_version belongs to codex-oauth (the model catalog of the ChatGPT backend is gated on it)")
 	}
 
-	// Model prefix (llm kinds only): lowercase letters, digits, hyphens —
-	// the shape the prefixed model IDs are built from. The empty value is
-	// the documented default (the type string).
-	if cfg.ModelPrefix != "" {
-		if cfg.ModelPrefix != strings.ToLower(cfg.ModelPrefix) {
-			return cfg, fmt.Errorf("model_prefix must be lowercase (got %q)", cfg.ModelPrefix)
-		}
-		for _, r := range cfg.ModelPrefix {
-			if !validPrefixRune(r) {
-				return cfg, fmt.Errorf("model_prefix %q must contain only lowercase letters, digits, and hyphens", cfg.ModelPrefix)
-			}
-		}
-		if len(cfg.ModelPrefix) > 64 {
-			return cfg, fmt.Errorf("model_prefix is too long (max 64 characters)")
-		}
-	}
-
 	// Aliases: non-empty keys and targets — an alias pointing at nothing can
 	// never route and must fail the save, not the request.
 	for alias, target := range cfg.Aliases {
@@ -300,13 +278,13 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 	return cfg, nil
 }
 
-// validPrefixRune reports whether r is allowed in a model prefix.
+// validPrefixRune reports whether r is allowed in a model-identity tag.
 func validPrefixRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-'
 }
 
-// checkTag validates a custom provider's tag: the same shape model prefixes
-// use, because it becomes one. Empty is legal in a stored config; the
+// checkTag validates a custom provider's tag: the same shape model-identity
+// tags use, because it becomes one. Empty is legal in a stored config; the
 // create/edit boundary derives it from the name.
 func checkTag(tag string) error {
 	if tag == "" {
