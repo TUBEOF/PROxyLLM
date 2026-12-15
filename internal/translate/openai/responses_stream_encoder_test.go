@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -1045,5 +1046,201 @@ func TestResponsesStreamEncode_PingComment(t *testing.T) {
 		if !bytes.HasPrefix(encoded, []byte(":")) {
 			t.Errorf("%s must relay as a comment line, got: %q", typ, encoded)
 		}
+	}
+}
+
+// wireCitation is the UrlCitationBody member set
+// (openai-openapi 2.3.0 / streaming-events reference, accessed 2026-12-15).
+type wireCitation struct {
+	Type       string `json:"type"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	StartIndex int    `json:"start_index"`
+	EndIndex   int    `json:"end_index"`
+}
+
+// citationEvent pulls the addressing and the annotation-carrying members out of
+// one named event's data payload.
+type citationEvent struct {
+	Type            string        `json:"type"`
+	SequenceNumber  int           `json:"sequence_number"`
+	ItemID          string        `json:"item_id"`
+	OutputIndex     int           `json:"output_index"`
+	ContentIndex    int           `json:"content_index"`
+	AnnotationIndex *int          `json:"annotation_index"`
+	Annotation      *wireCitation `json:"annotation"`
+	Text            string        `json:"text"`
+	Part            *struct {
+		Type        string         `json:"type"`
+		Text        string         `json:"text"`
+		Annotations []wireCitation `json:"annotations"`
+	} `json:"part"`
+	Item *struct {
+		ID      string `json:"id"`
+		Type    string `json:"type"`
+		Content []struct {
+			Type        string         `json:"type"`
+			Text        string         `json:"text"`
+			Annotations []wireCitation `json:"annotations"`
+		} `json:"content"`
+	} `json:"item"`
+	Response *struct {
+		Output []struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Content []struct {
+				Type        string         `json:"type"`
+				Text        string         `json:"text"`
+				Annotations []wireCitation `json:"annotations"`
+			} `json:"content"`
+		} `json:"output"`
+	} `json:"response"`
+}
+
+// TestResponsesStreamEncode_UrlCitationAnnotations: a text block closing with
+// citations emits one response.output_text.annotation.added per citation
+// between response.output_text.done and response.content_part.done
+// (streaming-events reference / openai-openapi 2.3.0
+// ResponseOutputTextAnnotationAddedEvent, accessed 2026-12-15). Each event
+// addresses the annotation by item_id, output_index, content_index and
+// annotation_index; the citation itself is a UrlCitationBody whose
+// start_index/end_index are character offsets, end exclusive. The citations
+// ride the content_part.done part, the output_item.done item and the
+// response.completed snapshot too, and every event keeps the gap-free
+// sequence_number series.
+func TestResponsesStreamEncode_UrlCitationAnnotations(t *testing.T) {
+	const text = "See https://example.com/page and https://example.org/x."
+	want := []wireCitation{
+		{Type: "url_citation", URL: "https://example.com/page", Title: "Example", StartIndex: 4, EndIndex: 28},
+		{Type: "url_citation", URL: "https://example.org/x", Title: "Org", StartIndex: 33, EndIndex: 54},
+	}
+	evs := []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "resp_1", Model: "gpt-5"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "See "}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "https://example.com/page"}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: " and https://example.org/x"}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "."}},
+		{Type: ir.BlockStop, Index: 0, Annotations: []ir.Annotation{
+			{URL: "https://example.com/page", Title: "Example", Start: 4, End: 28},
+			{URL: "https://example.org/x", Title: "Org", Start: 33, End: 54},
+		}},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+		{Type: ir.Done},
+	}
+	events := parseSSEEvents(t, encodeResponsesAll(t, evs))
+	wantNames := []string{
+		"response.created",
+		"response.in_progress",
+		"response.output_item.added",
+		"response.content_part.added",
+		"response.output_text.delta",
+		"response.output_text.delta",
+		"response.output_text.delta",
+		"response.output_text.delta",
+		"response.output_text.done",
+		"response.output_text.annotation.added",
+		"response.output_text.annotation.added",
+		"response.content_part.done",
+		"response.output_item.done",
+		"response.completed",
+	}
+	if len(events) != len(wantNames) {
+		t.Fatalf("encoded event count = %d, want %d; events=%+v", len(events), len(wantNames), events)
+	}
+
+	var itemID string
+	var got, partDone, itemDone, snapshot []wireCitation
+	for i, ev := range events {
+		if ev.Name != wantNames[i] {
+			t.Errorf("encoded event %d: name = %q, want %q", i, ev.Name, wantNames[i])
+		}
+		var d citationEvent
+		if err := json.Unmarshal([]byte(ev.Data), &d); err != nil {
+			t.Fatalf("event %s data not JSON: %v (%s)", ev.Name, err, ev.Data)
+		}
+		if d.SequenceNumber != i {
+			t.Errorf("event %s sequence_number = %d, want %d", ev.Name, d.SequenceNumber, i)
+		}
+		if d.Type != ev.Name {
+			t.Errorf("event %s payload type = %q", ev.Name, d.Type)
+		}
+		switch ev.Name {
+		case "response.output_item.added":
+			if d.Item != nil {
+				itemID = d.Item.ID
+			}
+		case "response.output_text.annotation.added":
+			if d.ItemID != itemID || d.OutputIndex != 0 || d.ContentIndex != 0 {
+				t.Errorf("annotation.added addressing = %q/%d/%d, want %q/0/0",
+					d.ItemID, d.OutputIndex, d.ContentIndex, itemID)
+			}
+			if d.AnnotationIndex == nil || *d.AnnotationIndex != len(got) {
+				t.Errorf("annotation_index = %v, want %d", d.AnnotationIndex, len(got))
+			}
+			if d.Annotation == nil {
+				t.Fatal("annotation.added carries no annotation object")
+			}
+			got = append(got, *d.Annotation)
+		case "response.output_text.done":
+			if d.Text != text {
+				t.Errorf("output_text.done text = %q, want %q", d.Text, text)
+			}
+		case "response.content_part.done":
+			if d.Part == nil {
+				t.Fatal("content_part.done carries no part")
+			}
+			partDone = d.Part.Annotations
+		case "response.output_item.done":
+			if d.Item == nil || len(d.Item.Content) != 1 {
+				t.Fatalf("output_item.done item = %+v, want a message item with one content part", d.Item)
+			}
+			itemDone = d.Item.Content[0].Annotations
+		case "response.completed":
+			if d.Response == nil || len(d.Response.Output) != 1 {
+				t.Fatalf("response.completed output = %+v, want one message item", d.Response)
+			}
+			if d.Response.Output[0].ID != itemID || d.Response.Output[0].Type != "message" {
+				t.Errorf("completed output item = %+v, want message %q", d.Response.Output[0], itemID)
+			}
+			if len(d.Response.Output[0].Content) != 1 || d.Response.Output[0].Content[0].Text != text {
+				t.Fatalf("completed message content = %+v, want the assembled text", d.Response.Output[0].Content)
+			}
+			snapshot = d.Response.Output[0].Content[0].Annotations
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("stream annotations = %+v, want %+v", got, want)
+	}
+	if !reflect.DeepEqual(partDone, want) {
+		t.Errorf("content_part.done annotations = %+v, want %+v", partDone, want)
+	}
+	if !reflect.DeepEqual(itemDone, want) {
+		t.Errorf("output_item.done annotations = %+v, want %+v", itemDone, want)
+	}
+	if !reflect.DeepEqual(snapshot, want) {
+		t.Errorf("response.completed annotations = %+v, want %+v", snapshot, want)
+	}
+}
+
+// TestResponsesStreamEncode_NoAnnotationsKeepsEmptyArrays: a text block
+// without citations keeps the schema-required, officially-empty annotations
+// array — the annotation lifecycle is not invented.
+func TestResponsesStreamEncode_NoAnnotationsKeepsEmptyArrays(t *testing.T) {
+	evs := []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "resp_1", Model: "gpt-5"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "Hi"}},
+		{Type: ir.BlockStop, Index: 0},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+	}
+	events := parseSSEEvents(t, encodeResponsesAll(t, evs))
+	for _, ev := range events {
+		if ev.Name == "response.output_text.annotation.added" {
+			t.Errorf("annotation event emitted without annotations: %s", ev.Data)
+		}
+	}
+	if len(events) != 9 {
+		t.Errorf("event count = %d, want the 9-event text lifecycle", len(events))
 	}
 }

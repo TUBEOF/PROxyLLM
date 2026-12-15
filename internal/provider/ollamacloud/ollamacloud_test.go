@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -161,12 +162,14 @@ func TestComplete_RoundTrip(t *testing.T) {
 }
 
 // partEqual compares two IR parts (a switch instead of ==: ToolCallPart
-// carries json.RawMessage and would panic on a == compare).
+// carries json.RawMessage and TextPart a citation slice, neither comparable
+// with ==).
 func partEqual(a, b ir.Part) bool {
 	switch pa := a.(type) {
 	case ir.TextPart:
 		pb, ok := b.(ir.TextPart)
-		return ok && pa == pb
+		return ok && pa.Text == pb.Text && pa.CacheControl == pb.CacheControl &&
+			reflect.DeepEqual(pa.Annotations, pb.Annotations)
 	case ir.ThinkingPart:
 		pb, ok := b.(ir.ThinkingPart)
 		return ok && pa == pb
