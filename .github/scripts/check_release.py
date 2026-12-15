@@ -13,8 +13,8 @@ does not carry the release tag stops the run; the operator bumps the pin
 before setting the tag.
 
 Usage:
-    python3 -I check_release.py registry --tag v2.2.0 --status 404
-    python3 -I check_release.py compose --tag v2.2.0 --file docker/compose.yaml
+    python3 -I check_release.py registry --tag v0.1.0 --status 404
+    python3 -I check_release.py compose --tag v0.1.0 --file docker/compose.yaml
 """
 
 from __future__ import annotations

@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| 2.1.x | ✅ |
+| 0.1.x | ✅ |
 | older | ❌ |
 
 Security fixes land on the current release line. Upgrading is a tag change —
