@@ -105,7 +105,8 @@ like `<tag>/<model>`: same model resolution, capabilities and accounts, while
 the response echoes the name the client typed. The names are independent of
 model aliases and never appear in `/v1/models` or on the Models page. A name
 may not equal any provider's main prefix (its own included) or another
-provider's additional name — the save is refused with `400` instead of
+provider's additional name, and a provider's main prefix may not equal an
+existing additional name — the save is refused with `400` instead of
 resolving a collision to a winner. Changing or removing a name changes what
 existing clients can call; the names live on the provider's page.
 
@@ -289,9 +290,10 @@ rejects unknown fields and trailing data, requires `base_url` for
 field, and validates the alias map (both sides non-empty).
 `tag` and `logo` are `custom-openai` fields: the tag is the provider's model
 identity (its models import as `<tag>/<model>`), it is fixed once the provider
-is created, and it must be unique among custom providers and never equal a
-fixed type's tag; the logo is a short plain text mark (max 32 characters, no
-control characters). `logo_image` is the stored file name of the uploaded
+is created, and it must be unique among custom providers, never equal a
+fixed type's tag, and never equal another provider's additional name; the
+logo is a short plain text mark (max 32 characters, no control characters).
+`logo_image` is the stored file name of the uploaded
 card image: server-written, a bare file name inside the data directory's
 `logos/` folder, never a client-chosen path. `tag_names` holds a provider's
 additional model-ID prefixes (any type): at most eight, each non-empty,

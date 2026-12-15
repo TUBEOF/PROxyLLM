@@ -177,15 +177,19 @@ func (a *AdminAPI) customSettings(ctx context.Context, row storage.Provider) cus
 }
 
 // ensureCustomTagFree reserves a tag for one provider group. A tag is a
-// model-identity namespace: the fixed provider types own theirs for good, and
-// two custom groups sharing a tag would merge into one card and collide their
-// model IDs.
+// model-identity namespace: the fixed provider types own theirs for good, two
+// custom groups sharing a tag would merge into one card and collide their
+// model IDs, and a tag equal to another provider's additional name would
+// shadow that spelling.
 func (a *AdminAPI) ensureCustomTagFree(ctx context.Context, tag string, exempt map[string]bool) error {
 	if tag == "" {
 		return nil
 	}
 	if _, fixed := provider.FixedTag(tag); fixed {
 		return fmt.Errorf("tag %q is reserved by the %s provider type", tag, tag)
+	}
+	if err := a.ensureTagNameFree(ctx, tag, exempt); err != nil {
+		return err
 	}
 	rows, err := a.store.ListProvidersByProviderType(ctx, ProviderTypeCustomOpenAI)
 	if err != nil {
@@ -197,6 +201,45 @@ func (a *AdminAPI) ensureCustomTagFree(ctx context.Context, tag string, exempt m
 		}
 		if providerConfigOf(row).Tag == tag {
 			return fmt.Errorf("tag %q is already used by another custom provider", tag)
+		}
+	}
+	return nil
+}
+
+// ensureTagNameFree refuses a tag that another provider already answers to as
+// an additional name: prefix and name would spell different model identities.
+// The addressed provider's own names (its exempt rows) stay allowed; its main
+// tag is the caller's concern.
+func (a *AdminAPI) ensureTagNameFree(ctx context.Context, tag string, exempt map[string]bool) error {
+	settings, err := a.store.GetProviderTypeSettings(ctx)
+	if err != nil {
+		return err
+	}
+	for typ, blob := range settings {
+		var cfg struct {
+			TagNames []string `json:"tag_names"`
+		}
+		if len(blob) == 0 || json.Unmarshal(blob, &cfg) != nil {
+			continue
+		}
+		for _, name := range cfg.TagNames {
+			if name == tag {
+				return fmt.Errorf("tag %q is already used as an additional name by the %s provider type", tag, typ)
+			}
+		}
+	}
+	rows, err := a.store.ListProvidersByProviderType(ctx, ProviderTypeCustomOpenAI)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if exempt[row.ID] {
+			continue
+		}
+		for _, name := range providerConfigOf(row).TagNames {
+			if name == tag {
+				return fmt.Errorf("tag %q is already used as an additional name by another custom provider", tag)
+			}
 		}
 	}
 	return nil

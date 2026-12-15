@@ -425,3 +425,45 @@ func TestCustomProvider_AdditionalKeySharesTheEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// A tag is a model-identity namespace in both directions: a new provider's
+// tag may not equal another provider's additional name (a fixed type's or
+// another custom provider's), or it would shadow that spelling.
+func TestCustomProvider_TagCollidesWithAdditionalName(t *testing.T) {
+	t.Setenv(OptOutEnv, "1") // the fixture endpoint must not resolve DNS
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	// A fixed type's additional name blocks a custom tag of the same spelling.
+	w := e.authedCall(t, http.MethodPut, "/api/admin/provider-types/ollama-cloud/tag-names",
+		`{"tag_names":["ax"]}`, s)
+	assertStatus(t, w, http.StatusOK, "save a fixed type's additional name")
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Ax","endpoint":"https://api.example.com/v1","tag":"ax"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "custom tag equal to a fixed type's additional name")
+	if !strings.Contains(w.Body.String(), "ax") {
+		t.Errorf("collision error = %q, want the offending tag", w.Body.String())
+	}
+
+	// A custom provider's additional name blocks it too.
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Bee","endpoint":"https://api.example.com/v1","tag":"bx"}`, s)
+	assertStatus(t, w, http.StatusOK, "create the provider that owns an additional name")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID+"/tag-names",
+		`{"tag_names":["cx"]}`, s)
+	assertStatus(t, w, http.StatusOK, "save a custom provider's additional name")
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Cee","endpoint":"https://api.example.com/v1","tag":"cx"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "custom tag equal to another custom provider's additional name")
+
+	// The provider's own names do not block an edit of its settings.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID,
+		`{"name":"Bee","endpoint":"https://api.example.com/v1"}`, s)
+	assertStatus(t, w, http.StatusOK, "edit keeps the provider's own tag despite its additional names")
+}
