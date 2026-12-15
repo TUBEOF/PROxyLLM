@@ -360,10 +360,13 @@ backend types below. With no account configured, a call is answered with
 the documented `unavailable` error result, so the model can tell the client
 it could not look the request up.
 
-A request that declares NO web tool engages none of this — every plain CLI
-(codex without `--search`) sends none — unless the model row's compat sets
-`inject_web_tools`, which appends the emulated family definitions
-pre-dispatch so emulation covers that case too
+A request that declares NO web tool — every plain CLI (codex without
+`--search`) sends none — still gets the missing families added pre-dispatch
+when the model's `server_tool_emulation` is `emulate-firecrawl`, an enabled
+web-tool account serves the family, and the request does not declare it: not
+as a server tool, not as a claimed client tool, and not as a client tool
+named `websearch`/`web_search`/`WebSearch` or `webfetch`/`web_fetch`/
+`WebFetch` (case-insensitive). Emulation covers that case too
 ([model compatibility](reference/model-compat.md#the-settings)).
 That conversion is also what keeps the request routable at all: an emulated
 request does not *require* native `web_search`/`web_fetch`, so the capability
