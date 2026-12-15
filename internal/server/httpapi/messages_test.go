@@ -271,6 +271,30 @@ func TestMessages_StreamRelay(t *testing.T) {
 	}
 }
 
+// A streaming turn routed to an upstream that names no message (native
+// Ollama's wire has no id field) must still open with a non-empty message id
+// on message_start.
+func TestMessages_StreamCarriesMessageID(t *testing.T) {
+	e := newClaudeEnv(t)
+	e.mock.Enqueue(mockSSE(t, upstreamStreamWithoutID(t)))
+
+	status, body := e.postStream(t, "/v1/messages", claudeStreamReq(t))
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+	var start struct {
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(sseEventData(body, "message_start")), &start); err != nil {
+		t.Fatalf("message_start data not JSON: %v (%s)", err, body)
+	}
+	if !strings.HasPrefix(start.Message.ID, "msg_") || start.Message.ID == "msg_" {
+		t.Errorf("message_start.message.id = %q, want a non-empty msg_ id", start.Message.ID)
+	}
+}
+
 // 4. Mid-stream upstream failure (failover discipline):
 // once streaming has begun, an upstream connection drop terminates with
 // a protocol-conform Anthropic error event — never a mid-stream provider

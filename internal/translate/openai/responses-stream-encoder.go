@@ -162,10 +162,17 @@ func (e *responsesStreamEncoder) Write(ctx context.Context, ev ir.StreamEvent) e
 	switch ev.Type {
 	case ir.Start:
 		if ev.Response != nil {
-			if !e.idFixed {
+			if !e.idFixed && ev.Response.ID != "" {
 				e.id = ev.Response.ID
 			}
 			e.model = ev.Response.Model
+		}
+		// An upstream that names no response (native Ollama's wire has no id
+		// field) still owes the client an addressable one — the HTTP history
+		// keys the turn by it. A transport-minted id (WebSocket, idFixed) and
+		// a set upstream id are relayed verbatim.
+		if !e.idFixed && e.id == "" {
+			e.id = translate.MintID("resp_")
 		}
 		if e.createdAt == 0 {
 			e.createdAt = time.Now().Unix()
