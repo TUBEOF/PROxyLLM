@@ -8,7 +8,11 @@ package httpapi
 // array: codex 0.153 rejects a catalog whose entries omit it. shell_type,
 // support_verbosity, truncation_policy and experimental_supported_tools are
 // likewise mandatory: ModelInfo gives them no default, so codex 0.177 rejects
-// an entry without them.
+// an entry without them. Every entry also needs model_messages.
+// instructions_template (or the deprecated top-level base_instructions):
+// deserialize_model_infos_with_legacy_base rejects the whole document for an
+// entry that carries neither. The proxy has no model instructions to state,
+// so the template is empty and the upstream's own defaults apply.
 
 import (
 	"encoding/json"
@@ -40,6 +44,7 @@ func (a *api) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
 			SupportVerbosity:           false,
 			TruncationPolicy:           truncationPolicy{Mode: "tokens", Limit: 10000},
 			ExperimentalSupportedTools: []string{},
+			ModelMessages:              &catalogModelMessages{InstructionsTemplate: ""},
 			SupportedReasoningLevels:   []any{},
 			InputModalities:            []string{"text"},
 			UseResponsesLite:           false,
@@ -61,21 +66,28 @@ func (a *api) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
 // catalogModel is one Codex catalog entry. Optional fields carry omitempty;
 // the fields every entry must state (see the file header) never do.
 type catalogModel struct {
-	Slug                       string           `json:"slug"`
-	DisplayName                string           `json:"display_name"`
-	Description                string           `json:"description,omitempty"`
-	SupportedInAPI             bool             `json:"supported_in_api"`
-	Visibility                 string           `json:"visibility"`
-	Priority                   int              `json:"priority"`
-	ContextWindow              int              `json:"context_window,omitempty"`
-	MaxContextWindow           int              `json:"max_context_window,omitempty"`
-	ShellType                  string           `json:"shell_type"`
-	SupportVerbosity           bool             `json:"support_verbosity"`
-	TruncationPolicy           truncationPolicy `json:"truncation_policy"`
-	ExperimentalSupportedTools []string         `json:"experimental_supported_tools"`
-	SupportedReasoningLevels   []any            `json:"supported_reasoning_levels"`
-	InputModalities            []string         `json:"input_modalities"`
-	UseResponsesLite           bool             `json:"use_responses_lite"`
+	Slug                       string                `json:"slug"`
+	DisplayName                string                `json:"display_name"`
+	Description                string                `json:"description,omitempty"`
+	SupportedInAPI             bool                  `json:"supported_in_api"`
+	Visibility                 string                `json:"visibility"`
+	Priority                   int                   `json:"priority"`
+	ContextWindow              int                   `json:"context_window,omitempty"`
+	MaxContextWindow           int                   `json:"max_context_window,omitempty"`
+	ShellType                  string                `json:"shell_type"`
+	SupportVerbosity           bool                  `json:"support_verbosity"`
+	TruncationPolicy           truncationPolicy      `json:"truncation_policy"`
+	ExperimentalSupportedTools []string              `json:"experimental_supported_tools"`
+	ModelMessages              *catalogModelMessages `json:"model_messages,omitempty"`
+	SupportedReasoningLevels   []any                 `json:"supported_reasoning_levels"`
+	InputModalities            []string              `json:"input_modalities"`
+	UseResponsesLite           bool                  `json:"use_responses_lite"`
+}
+
+// catalogModelMessages is codex-rs's ModelMessages, narrowed to the one field
+// the catalog decoder requires.
+type catalogModelMessages struct {
+	InstructionsTemplate string `json:"instructions_template"`
 }
 
 // truncationPolicy is codex-rs's TruncationPolicyConfig.
