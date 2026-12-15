@@ -102,6 +102,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Gate self-tests (negative controls)
         run: python3 -I .github/test-matrix/test_gates.py
+      - name: Version check self-tests
+        run: python3 -I .github/test-matrix/test_check_cli_versions.py
       - name: CLI matrix manifest gate
         run: python3 -I .github/test-matrix/check_cli_manifest.py
 
@@ -151,12 +153,6 @@ jobs:
       # The proxy writes request_logs here and the driver reads them back
       # through psql; each run creates and drops its own schema.
       DATABASE_URL: postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable
-      # The scheduled and explicit-latest runs are unpinned so a new CLI
-      # release is exercised before it can surprise a user; everything else
-      # stays on the versions the adapters pin.
-      CODEX_VERSION: ${{ (github.event_name == 'schedule' || github.event.inputs.cli_versions == 'latest') && 'latest' || '0.166.0' }}
-      CLAUDE_CODE_VERSION: ${{ (github.event_name == 'schedule' || github.event.inputs.cli_versions == 'latest') && 'latest' || '2.1.316' }}
-      OPENCODE_VERSION: ${{ (github.event_name == 'schedule' || github.event.inputs.cli_versions == 'latest') && 'latest' || '1.19.5' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -166,6 +162,29 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24.13.0
+      - name: Resolve CLI versions (the adapters pin the PR and push gate)
+        # The scheduled and explicit-latest runs are unpinned so a new CLI
+        # release is exercised before it can surprise a user; everything else
+        # installs the adapter's tested version.
+        env:
+          CLI_VERSIONS: ${{ (github.event_name == 'schedule' || github.event.inputs.cli_versions == 'latest') && 'latest' || 'pinned' }}
+        run: |
+          python3 -I - "$CLI_VERSIONS" >> "$GITHUB_ENV" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          adapters = Path(".github/test-matrix/adapters")
+          variables = {
+              "codex": "CODEX_VERSION",
+              "claude-code": "CLAUDE_CODE_VERSION",
+              "opencode": "OPENCODE_VERSION",
+          }
+          for client, variable in variables.items():
+              adapter = json.loads((adapters / f"{client}.json").read_text(encoding="utf-8"))
+              version = "latest" if sys.argv[1] == "latest" else adapter["tested"]
+              print(f"{variable}={version}")
+          PY
       - name: "Install CLIs (plain-start scope: codex, claude-code, opencode)"
         run: |
           npm install -g "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "opencode-ai@${OPENCODE_VERSION}"
