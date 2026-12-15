@@ -134,7 +134,7 @@ cell carries its reason. `check_cli_manifest.py` fails on a missing pair, a
 green scenario without a `SCENARIOS` function, a scenario function that is
 green nowhere, a green cell outside a shard, or a shard the workflow does not
 wire. `test_gates.py` is the gate's negative self-test. Today `answer`, `recall`,
-`fault_429`, `fault_529`, `fault_quota`, the
+`fault_429`, `fault_529`, `fault_quota`, `model_fallback`, the
 `fault_truncated`/`fault_malformed_sse` pair, `web_turn2`, `multi_turn` and
 `large_output` are green across the `basic`, `faults`, `faults_stream`, `web`
 and `long` shards; the remaining scenarios are skipped with their reason, so
@@ -197,7 +197,11 @@ OpenAI, 529 on Anthropic) without reaching the upstream again. `fault_429`
 accepts either recovery through a retry or an honest 429: a retry that
 misses the pinned matcher lands on a unique catch-all answer, and rendering
 that answer fails the cell; without recovery, the pane must show error
-evidence it did not carry before the turn. The two mid-stream fault cells
+evidence it did not carry before the turn. `model_fallback` links the cell's
+model to a second provider account through the model-fallback write: the
+routed account answers every same-provider attempt with a 429, the linked
+model answers the prompt, and the cell reads the `model_fallback` event out of
+the answered row's `route_trace`. The two mid-stream fault cells
 wait for the CLI's retry loop to drain, then require the same new pane
 evidence — an error line, or a warnings counter that grew — because the
 proxy's error row alone does not prove the client saw it.
