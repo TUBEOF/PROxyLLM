@@ -207,6 +207,68 @@ func TestCustomProvider_TagCannotChange(t *testing.T) {
 	}
 }
 
+// The generic provider upsert must not be a back door around tag
+// immutability: an existing custom-openai row keeps its stored tag.
+func TestPutProvider_CannotChangeCustomTag(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Fixed","endpoint":"https://api.openai.com/v1","tag":"original-tag"}`, s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+	path := "/api/admin/providers/" + created.Provider.ID
+
+	w = e.authedCall(t, http.MethodPut, path,
+		`{"type":"custom-openai","name":"Renamed",`+
+			`"config":{"base_url":"https://api.openai.com/v1","tag":"changed-tag"}}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "generic upsert with a changed tag")
+	if !strings.Contains(w.Body.String(), "tag") {
+		t.Errorf("tag-change error = %q, want a message naming the tag", w.Body.String())
+	}
+	row, err := e.st.GetProvider(ctx, created.Provider.ID)
+	if err != nil {
+		t.Fatalf("stored provider: %v", err)
+	}
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+	if err != nil {
+		t.Fatalf("stored config: %v", err)
+	}
+	if cfg.Tag != "original-tag" || row.Name != "Fixed" {
+		t.Errorf("stored after refused upsert = tag %q name %q, want original-tag/Fixed", cfg.Tag, row.Name)
+	}
+
+	// The same tag, a config without one and the empty blob still save.
+	for _, body := range []string{
+		`{"type":"custom-openai","name":"Renamed","config":{"base_url":"https://api.openai.com/v1","tag":"original-tag"}}`,
+		`{"type":"custom-openai","name":"Renamed","config":{"base_url":"https://api.openai.com/v1"}}`,
+		`{"type":"custom-openai","name":"Renamed","config":{}}`,
+	} {
+		w = e.authedCall(t, http.MethodPut, path, body, s)
+		assertStatus(t, w, http.StatusOK, "generic upsert keeping the tag")
+	}
+	row, err = e.st.GetProvider(ctx, created.Provider.ID)
+	if err != nil {
+		t.Fatalf("stored provider after saves: %v", err)
+	}
+	cfg, err = ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+	if err != nil {
+		t.Fatalf("stored config after saves: %v", err)
+	}
+	if row.Name != "Renamed" {
+		t.Errorf("stored name after saves = %q, want Renamed", row.Name)
+	}
+	if cfg.Tag != "original-tag" {
+		t.Errorf("stored tag after same-tag and empty-blob saves = %q, want original-tag", cfg.Tag)
+	}
+}
+
 func TestProviderCatalog_HasNoCustomOpenAIEntry(t *testing.T) {
 	e := newAdminEnv(t)
 	s := e.bootstrap(t, "admin")
