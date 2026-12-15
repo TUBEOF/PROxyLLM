@@ -203,7 +203,10 @@ entry over to the next entry — `rate_limit`, `server_error`,
 `client_abort`. Like a chain entry, a target passes the capability and health
 gates before dispatch and gets the same same-provider retry budget. Each
 switch is a `model_fallback` trace event from the source model to the target,
-and the response still echoes the model the client requested.
+and the response still echoes the model the client requested. That echo is all
+the client sees: the response carries no field naming the provider or account
+that served it. The request row and its trace are where the answering provider
+is visible.
 
 A linked target is tried only before the first streamed byte. In the
 multi-round web-tool emulation loop every round is a fresh dispatch, so a
