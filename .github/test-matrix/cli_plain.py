@@ -306,9 +306,16 @@ STRUCTURE_PINNED = {"opencode"}
 
 
 # CLIs whose ONLY upstream requests carrying tool definitions are their real
-# model turns (see STRUCTURE_PINNED): turn_requests skips the tool-less
-# utility calls whose last message is the prompt itself.
+# model turns (see STRUCTURE_PINNED): turn_requests skips the utility calls
+# whose last message is the prompt itself, tool-less on the wire and possibly
+# carrying only the families the proxy added.
 TOOLS_PINNED = {"opencode"}
+
+# The web families the proxy adds to a request that declares no web tool. A
+# TOOLS_PINNED client's utility call is tool-less on the wire, so after the
+# addition it carries exactly these names; a real model turn carries the
+# client's own tools beside them.
+INJECTED_WEB_FAMILIES = {"web_search", "web_fetch"}
 
 
 def pinned_matcher(cli: str, prompt: str, rank: int,
@@ -370,6 +377,10 @@ def turn_requests(reqs: list[dict], prompt: str, cli: str = "",
     title calls quote the conversation, so containment would count them).
     Runtime-metadata user messages some CLIs append after the prompt never
     carry it, so the cli's hint drops them from the LAST message check.
+    For a TOOLS_PINNED client the utility (title) call is still skipped once
+    the proxy has added the web families to it: a request whose only tools
+    are the added families carries no client tool, so it cannot be a model
+    turn; the real turn carries the client's own tools beside them.
     With tool_result, the turn after a tool call is the one
     whose last message is the tool result (OpenAI role=tool, Anthropic
     tool_result part) and whose body carries the prompt somewhere."""
@@ -378,8 +389,12 @@ def turn_requests(reqs: list[dict], prompt: str, cli: str = "",
         if r.get("path") != path:
             continue
         payload = (r.get("body") or {}).get("json") or {}
-        if cli in TOOLS_PINNED and not (payload.get("tools") or []):
-            continue  # a utility call without tools (opencode's title call)
+        if cli in TOOLS_PINNED:
+            names = set(_declared_tool_names(r))
+            if not names or names <= INJECTED_WEB_FAMILIES:
+                # opencode's title call, before or after the proxy added the
+                # families to the tool-free request.
+                continue
         msgs = payload.get("messages") or []
         hint = RUNTIME_HINTS.get(cli)
         if hint:
