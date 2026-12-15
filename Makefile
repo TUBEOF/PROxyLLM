@@ -65,10 +65,12 @@ clean:
 	rm -f $(BINARY) $(BINARY).exe
 
 # Development: build the image from source and run the deployment compose
-# file against it (IMAGE overrides the pinned registry image).
+# file against it (IMAGE overrides the pinned registry image). `--pull
+# missing` keeps the stack's pull_policy from trying to fetch the local
+# proxyllm:dev tag from a registry.
 docker:
 	docker build -f docker/Dockerfile -t proxyllm:dev .
-	IMAGE=proxyllm:dev docker compose -f docker/compose.yaml up
+	IMAGE=proxyllm:dev docker compose -f docker/compose.yaml up --pull missing
 
 # --- WebUI (dist is embedded via webui/embed.go) ----------------------
 

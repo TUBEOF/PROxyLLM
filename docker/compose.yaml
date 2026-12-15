@@ -1,10 +1,14 @@
-# PROxyLLM deployment — the proxy plus its PostgreSQL database.
+# PROxyLLM deployment — the proxy, its PostgreSQL database and Redis.
 #
-# Runs the published multi-arch image (amd64 + arm64) and a PostgreSQL 18
-# service. Copy it out of the checkout (or curl it from the repo) and adjust
-# to taste:
+# All three run published images, pull them on every start, and keep their
+# writable state in bind mounts beside this file. Credentials come from
+# docker/.env, which can also override the proxy image tag:
 #
-#   docker compose up -d
+#   cp docker/.env.example docker/.env    # then edit it
+#   docker compose -f docker/compose.yaml up -d
+#
+# Compose reads .env from this file's directory, not from the shell's
+# working directory.
 #
 # Development from a source checkout: point the image at a local build —
 #   IMAGE=proxyllm:dev make docker
@@ -12,7 +16,8 @@
 # override below; no second compose file exists).
 #
 # The `test` profile is a disposable PostgreSQL and Redis for local test
-# runs (`make test-e2e-container`):
+# runs (`make test-e2e-container`). It shares no variables or state with the
+# stack above and stays usable on its own:
 #   docker compose -p proxyllm-test --profile test up -d postgres-test redis-test
 
 name: proxyllm
@@ -20,28 +25,46 @@ name: proxyllm
 services:
   postgres:
     image: postgres:18
+    pull_policy: always
     environment:
-      # Local-development default. Change the password before exposing the
-      # stack and keep DATABASE_URL below in sync.
-      POSTGRES_USER: proxyllm
-      POSTGRES_PASSWORD: proxyllm
-      POSTGRES_DB: proxyllm
+      POSTGRES_USER: ${POSTGRES_USER:-proxyllm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-proxyllm}
     volumes:
-      # PostgreSQL 18 keeps its cluster under /var/lib/postgresql/<major>/docker
-      # and declares the volume there; mount the parent so the rows persist.
-      # Back this volume up together with ./data.
-      - pgdata:/var/lib/postgresql
+      # PostgreSQL 18 declares its volume at /var/lib/postgresql and keeps
+      # the cluster under <major>/docker there; mount the parent so the rows
+      # persist across container re-creates. Back this directory up together
+      # with ./data.
+      - ./pgdata:/var/lib/postgresql
+    # The size the official image's compose example requests; the 64 MB
+    # Docker default can be too small for parallel queries.
+    shm_size: 128mb
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U proxyllm -d proxyllm"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:8
+    pull_policy: always
+    volumes:
+      # Redis keeps its dataset and RDB snapshot in /data, the image's
+      # declared volume. Back this directory up with the other two.
+      - ./redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
     restart: unless-stopped
 
   proxyllm:
-    # Pin a release tag for reproducible deployments; :latest tracks the
-    # newest release. IMAGE overrides the default for local development.
-    image: ${IMAGE:-ghcr.io/tubeof/proxyllm:v2.1.0}
+    # PROXYLLM_TAG pins the release; :latest follows the newest one. IMAGE
+    # overrides the whole reference for a local development build.
+    image: ${IMAGE:-ghcr.io/tubeof/proxyllm:${PROXYLLM_TAG:-v2.1.0}}
+    pull_policy: always
     # Run as root: the bind-mounted ./data is owned by the invoking user
     # (or created by Docker as root), and a fixed non-root UID inside the
     # container cannot be made to match every host — root sidesteps the
@@ -54,13 +77,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
       # The proxy's writable state: envelope master key + uploaded logos.
-      # Back this directory up together with the pgdata volume.
+      # The master key stays a file here (data/master.key), never in .env.
       - ./data:/data
     environment:
       PROXYLLM_SERVER_ADDR: ":8080"
-      DATABASE_URL: "postgres://proxyllm:proxyllm@postgres:5432/proxyllm?sslmode=disable"
+      DATABASE_URL: "${DATABASE_URL:-postgres://proxyllm:change-me@postgres:5432/proxyllm?sslmode=disable}"
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
       # Optional overrides — see docs/configuration.md:
       # PROXYLLM_LOG_LEVEL: "info"
       # PROXYLLM_LOG_FORMAT: "json"
@@ -113,6 +139,3 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-
-volumes:
-  pgdata:
