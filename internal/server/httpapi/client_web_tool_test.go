@@ -116,8 +116,8 @@ func TestClientWebToolIsClaimedAndServedThroughTheProxy(t *testing.T) {
 	}
 }
 
-// chatClientWebToolRequest is a chat-surface client (OpenCode/Qwen shape): its
-// own web tool as an ordinary function, mapped to the family by the operator.
+// chatClientWebToolRequest is a chat-surface client request: its own web tool
+// as an ordinary function, mapped to the family by the operator.
 const chatClientWebToolRequest = `{
   "model": "ollama-cloud/m",
   "messages": [{"role": "user", "content": "fetch https://example.com and quote the title"}],

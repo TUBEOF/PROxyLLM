@@ -78,12 +78,14 @@ jobs:
         run: npx playwright install --with-deps chromium webkit
       - name: build fixture server
         run: go build -o webui/e2e/fixturesrv-bin ./webui/e2e/fixturesrv
-      # The whole seeded config, not just the screenshot spec: --update-snapshots
-      # is a no-op for assertion-only specs, and naming specs here would silently
-      # skip the baselines of any spec added later.
+      # Exactly the comparison run: baselines must be captured under the same
+      # conditions the comparison uses. A whole-config run lets the other specs
+      # mutate the seeded state (keys-page/connect-page create rows), so the
+      # keys/connect baselines would carry table rows the comparison never sees.
+      # `toHaveScreenshot` in the seeded config lives only in routes.spec.ts.
       - name: regenerate baselines (seeded)
         working-directory: webui
-        run: npx playwright test -c playwright.config.ts --update-snapshots
+        run: npx playwright test -c playwright.config.ts e2e/routes.spec.ts --update-snapshots
       - name: regenerate baselines (empty states)
         working-directory: webui
         run: npx playwright test -c playwright.empty.config.ts --update-snapshots
@@ -110,8 +112,7 @@ jobs:
           # in the same push — GitHub marks the whole push as a workflow
           # file issue).
           git commit -m "webui: regenerate visual regression baselines (CI)" \
-            -m "Baseline refresh via update-visual-baselines workflow (ADR-006 V-3/V-5): captured in CI on the pinned runner against the fixture server, never locally." \
-            -m "Co-Authored-By: Claude Code <noreply@anthropic.com>"
+            -m "Baseline refresh via update-visual-baselines workflow (ADR-006 V-3/V-5): captured in CI on the pinned runner against the fixture server, never locally."
           # Rebase onto whatever landed while the baselines were being
           # regenerated (a whole Playwright run is minutes, and any merge to the
           # branch in that window makes a plain push fail with

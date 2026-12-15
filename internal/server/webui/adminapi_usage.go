@@ -1,7 +1,7 @@
 // Admin usage endpoints (ADR-012, amendment 2026-10-17): the Quota page's
 // backend — cached account usage state and on-demand refresh against the
 // ollama.com settings page. The card shows the account's own limits only;
-// the local usage_daily aggregate no longer feeds it.
+// the local usage_daily aggregate does not feed it.
 package webui
 
 import (

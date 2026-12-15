@@ -4,9 +4,9 @@ package routing_test
 // request can still use the account.
 //
 // The regression this pins is the one the vision rescue walks straight into: a
-// conversation with a screenshot produces a capability_gap per turn, and those
-// used to count. Three of them opened the breaker for every model on the
-// account — the text-only ones included, which had done nothing wrong.
+// conversation with a screenshot produces a capability_gap per turn, and
+// counting those opens the breaker for every model on the account — the
+// text-only ones included, which had done nothing wrong.
 
 import (
 	"context"

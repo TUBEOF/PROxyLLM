@@ -9,7 +9,7 @@ const PORT = Number(process.env.PROXYLLM_E2E_PORT || 4174);
 
 export default defineConfig({
   testDir: './e2e/empty',
-  outputDir: './e2e/.artifacts-empty',
+  outputDir: './e2e/artifacts-empty',
   timeout: 30_000,
   expect: {
     toHaveScreenshot: {

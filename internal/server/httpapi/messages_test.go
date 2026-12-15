@@ -40,7 +40,7 @@ func claudeStreamReq(t *testing.T) string {
 	const anchor = `"stop_sequences": ["END"]`
 	raw := string(golden(t, "anthropic/message-request.json"))
 	if !strings.Contains(raw, anchor) {
-		t.Fatalf("golden anthropic/message-request.json no longer contains anchor %q", anchor)
+		t.Fatalf("golden anthropic/message-request.json does not contain anchor %q", anchor)
 	}
 	req := strings.Replace(raw, anchor, `"stop_sequences": ["END"], "stream": true`, 1)
 	if !strings.Contains(req, `"stream": true`) {

@@ -267,8 +267,8 @@ func TestEmulatorPool_NonEmptyAnswerStopsTheWalk(t *testing.T) {
 // observable (test-only, additive): NewEmulatorPool pins the lists it was
 // built with; SetSearch/SetFetch replace them atomically. This accessor
 // is how the server wiring test asserts the stored web_search/web_fetch
-// fallback lists are CONSUMED (ADR-010 decision 3 — previously stored and
-// validated but never read, pool order was registry insertion order).
+// fallback lists are CONSUMED (ADR-010 decision 3 — the stored lists, not
+// registry insertion order, define pool order).
 func TestEmulatorPool_OrderAccessor(t *testing.T) {
 	a, b := &poolEmulator{id: "a"}, &poolEmulator{id: "b"}
 	c, d := &poolEmulator{id: "c"}, &poolEmulator{id: "d"}

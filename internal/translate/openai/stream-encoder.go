@@ -59,8 +59,8 @@ type streamEncoder struct {
 	// toolOpen is true while a ToolCallPart block is the current block. The
 	// emulation loop also emits DeltaToolInput for ServerToolUsePart blocks
 	// (a family the chat wire cannot represent); without this gate those
-	// fragments reached the client as tool_calls deltas with no id/name and
-	// strict parsers (OpenCode, Cline) rejected the whole stream.
+	// fragments reach the client as tool_calls deltas with no id/name, and
+	// strict parsers reject the whole stream.
 	toolOpen bool
 
 	// pendingStop: a BlockStop was seen whose finish_reason chunk is not

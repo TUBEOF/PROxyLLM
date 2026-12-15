@@ -197,7 +197,7 @@ func TestChatStreamEncode_CommentRelay(t *testing.T) {
 
 // A ServerToolUsePart's input delta has no chat-wire channel: the encoder
 // emits no tool_calls fragment for it (a fragment without an anchor id/name
-// made OpenCode and Cline reject the whole stream), and the answer text after
+// makes strict parsers reject the whole stream), and the answer text after
 // the synthesized block still arrives.
 func TestChatStreamEncode_ServerToolInputDoesNotLeakAsToolCall(t *testing.T) {
 	evs := []ir.StreamEvent{

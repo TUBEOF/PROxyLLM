@@ -34,7 +34,7 @@ import (
 //     pins a 0.0.0 build placeholder).
 //   - `chatgpt-account-id` from the id_token's chatgpt_account_id JWT claim,
 //     alongside Bearer access_token.
-//   - OAI-Product-Sku is NO LONGER sent — must be absent.
+//   - OAI-Product-Sku must be absent.
 //   - refresh is lazy on demand (expired/near-expiry access tokens are
 //     refreshed before the request rides) with single-flight + atomic
 //     persistence.

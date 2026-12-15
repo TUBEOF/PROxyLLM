@@ -14,8 +14,8 @@ skill is the map, `docs/` is the truth.
 
 | I am touching… | Then |
 |---|---|
-| Wire shapes, codecs, streaming | `proxyllm-protocol`; code under `internal/translate/` |
-| Upstream providers, accounts, keys | `proxyllm-provider`; `internal/provider/`, `internal/storage/` |
+| Wire shapes, codecs, streaming | `proxyllm-foreign-behavior`; code under `internal/translate/` |
+| Upstream providers, accounts, keys | `proxyllm-foreign-behavior`; `internal/provider/`, `internal/storage/` |
 | Chains, fallbacks, health, emulated tools | `proxyllm-routing`; `internal/routing/` |
 | Console pages, React/TS | `proxyllm-webui` + `proxyllm-design`; `webui/` |
 | Gates, CI, releases, e2e | `proxyllm-ops` |

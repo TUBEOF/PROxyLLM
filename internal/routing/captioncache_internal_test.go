@@ -42,7 +42,7 @@ func TestCaptionCache_EvictsLeastRecentlyUsedAtTheBound(t *testing.T) {
 func TestCaptionCache_NonCanonicalBase64IsStillKeyedAndHit(t *testing.T) {
 	c := newCaptionCache(4)
 	// The OpenAI codec keeps a data URI's payload verbatim, invalid base64
-	// included; this is the shape that used to arrive.
+	// included; this is the shape it produces.
 	img := ir.ImagePart{Source: "base64", MediaType: "image/png", Data: "x"}
 	key := captionImageKey("", "v", "", img)
 

@@ -1368,7 +1368,7 @@ func (a *AdminAPI) putModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	// The SPA never sends compat anymore (the policy is
+	// The SPA does not send compat (the policy is
 	// derived server-side). An ABSENT field preserves the stored blob
 	// (the legacy read-only override must survive operator saves); an
 	// explicit field still replaces it. Presence, not value, is the signal.
