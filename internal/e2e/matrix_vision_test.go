@@ -138,7 +138,11 @@ func TestMatrix_Vision_BlindChainCaption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get model row: %v", err)
 	}
-	if !strings.Contains(string(row.Capabilities), `"vision":false`) {
+	var learned map[string]any
+	if err := json.Unmarshal(row.Capabilities, &learned); err != nil {
+		t.Fatalf("learned capabilities = %s: %v", row.Capabilities, err)
+	}
+	if got, ok := learned["vision"].(bool); !ok || got {
 		t.Fatalf("learned capability = %s, want vision:false on the blind row", row.Capabilities)
 	}
 }
