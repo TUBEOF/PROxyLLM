@@ -182,7 +182,7 @@ func (a *api) serveWSResponse(ctx context.Context, wc *wsConn, r *http.Request, 
 	}
 
 	chain, routerTrace, err := a.router.ResolveChainFor(req.Model,
-		requiredCapabilities(req), routing.WithKeyID(keyID), routing.WithRequestContext(ctx))
+		routing.RequiredCapabilities(req), routing.WithKeyID(keyID), routing.WithRequestContext(ctx))
 	if err != nil {
 		status, msg := a.writeRouteErrorWS(wc, err)
 		a.writeRequestLog(ctx, keyID, req.Model, "", status, 0,

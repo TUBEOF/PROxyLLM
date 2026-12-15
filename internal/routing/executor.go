@@ -148,6 +148,26 @@ type ExecutorConfig struct {
 	// the Retry-After/hourly behavior.
 	QuotaWindow func(providerID, window string) (time.Time, bool)
 
+	// ModelFallbackSource resolves the model a request names to the model ID
+	// the router routed it as (the context marker stripped, an additional
+	// provider name rewritten, an alias resolved). The per-model lists are
+	// stored on that row, so an aliased request finds its list. Nil reads the
+	// request's own model. The client keeps the name it typed.
+	ModelFallbackSource func(model string) string
+
+	// ModelFallbackTargets returns the model IDs linked as fallbacks to the
+	// source model, in the operator's stored order. The executor consults it
+	// only after the chain is exhausted — the links are not extra chain
+	// entries. The wiring binds the router's live per-model lists, so a saved
+	// edit applies without restart. Nil disables model fallbacks.
+	ModelFallbackTargets func(source string) []string
+
+	// ModelFallbackEntry resolves one linked target model ID to the chain
+	// entry that dispatches it: the target row's provider and the wire name
+	// the upstream expects. A target whose row no longer resolves is skipped
+	// and traced. Nil disables model fallbacks.
+	ModelFallbackEntry func(ctx context.Context, modelID string) (ChainEntry, bool)
+
 	// now stamps attempt latencies; injectable for tests.
 	now func() time.Time
 }
@@ -342,124 +362,50 @@ func (e *Executor) executeOnce(ctx context.Context, chain []ChainEntry, req ir.R
 // walkChain is executeOnce's core with the fallback gate: allowFallback
 // is false on the fallback models' own walk (no recursive fallback).
 func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, allowFallback bool) (ir.Response, error) {
-	var lastErr error
-	ex := &exhaustedError{}
-
-	// pendingBackoff is the delay before the next same-provider retry,
-	// computed from the failed attempt's Retry-After when present.
-	var pendingBackoff time.Duration
-
-	// Gap bookkeeping: a chain is gap-exhausted when every
-	// attempt failed with the capability_gap class — the model cannot
-	// serve the request, but another (fallback) model may.
-	gapOnly := true
-	attempted := 0
-
-	// Announced-wait bookkeeping: an account whose announced reset exceeds
-	// the retry budget is set aside and the walk moves on (below). When every
-	// attempt was such a rate-limit rejection and the chain ran out, the only
-	// remaining remedy is to wait out the shortest announced window once and
-	// ask that account again.
-	var announcedWaits []announcedWait
-	announcedOnly := true
+	st := &walkProgress{ex: &exhaustedError{}, gapOnly: true, announcedOnly: true}
 
 	for ci, entry := range chain {
 		if ci >= e.cfg.MaxProviders {
 			break
 		}
-		p, ok := e.cfg.Registry.Get(entry.ProviderID)
-		if !ok {
-			trace.Skip(entry.ProviderID, "provider not registered")
+		attempted := st.attempted
+		resp, err, stop := e.attemptEntry(ctx, entry, req, trace, st)
+		if stop {
+			if err != nil {
+				return ir.Response{}, err
+			}
+			return resp, nil
+		}
+		if st.attempted == attempted {
+			// The entry was skipped before dispatch (no provider): there is
+			// no failover transition to record.
 			continue
 		}
-
-		attempts := 1 + e.cfg.MaxRetriesPerProvider
-		for attempt := 0; attempt < attempts; attempt++ {
-			if attempt > 0 {
-				if e.defaultRetrySleeper {
-					// A client disconnect or SIGTERM must stop the backoff:
-					// time.Sleep leaves the handler goroutine parked.
-					timer := time.NewTimer(pendingBackoff)
-					select {
-					case <-timer.C:
-					case <-ctx.Done():
-						timer.Stop()
-						return ir.Response{}, ctx.Err()
-					}
-				} else {
-					e.cfg.RetrySleeper(pendingBackoff)
-				}
-			}
-			trace.Attempt(entry.ProviderID, entry.Model)
-			attempted++
-
-			started := e.cfg.now()
-			resp, err := p.Complete(ctx, withModel(req, entry.Model))
-			latency := e.cfg.now().Sub(started).Milliseconds()
-			if err == nil {
-				e.reportSuccess(entry.ProviderID)
-				return resp, nil
-			}
-			lastErr = err
-			c := ClassifyErrorFor(p, err, PreStream)
-			ex.record(c, err)
-			status, code, _ := AsUpstreamError(err)
-			trace.Failed(entry.ProviderID, c, status, code, latency)
-			e.reportFailureFor(entry.ProviderID, c, status)
-			e.reportQuota(p, entry.ProviderID, err, c)
-			if c.Class != ClassCapabilityGap {
-				gapOnly = false
-			}
-			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
-				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
-			}
-			reset := announcedReset(err)
-			if c.Class != ClassRateLimit || reset <= e.cfg.BackoffCeiling {
-				announcedOnly = false
-			}
-
-			switch c.Action {
-			case ActionTerminal:
-				return ir.Response{}, err
-			case ActionRetrySame:
-				// A retry is only worth making inside the time we are willing to
-				// wait. When the provider announces a window longer than that —
-				// a daily quota that replenishes tonight, not in a minute —
-				// retrying after our own ceiling would be a wasted round trip
-				// against an account we already know is out. Cool it for as long
-				// as it asked and move on.
-				if reset > e.cfg.BackoffCeiling {
-					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
-					trace.Retry(entry.ProviderID,
-						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
-					announcedWaits = append(announcedWaits, announcedWait{entry: entry, provider: p, wait: reset})
-					break
-				}
-				if attempt+1 < attempts {
-					pendingBackoff = e.retryDelay(err, attempt+1)
-					trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
-					continue
-				}
-				// Budget spent: fail over.
-			case ActionFailOver:
-				// Budget is irrelevant: move on immediately.
-			}
-			if ci+1 < len(chain) && ci+1 < e.cfg.MaxProviders {
-				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(c.Class))
-			}
-			break
+		if ci+1 < len(chain) && ci+1 < e.cfg.MaxProviders {
+			trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(st.lastClass))
 		}
 	}
 
+	// The image rescue's gate reads the CHAIN's own history: a linked
+	// target's failure says nothing about the routed model's ability to
+	// take images.
+	chainGapOnly, chainAttempted := st.gapOnly, st.attempted
+
+	// Linked model fallbacks: the chain is exhausted, so the source model's
+	// stored targets get their own walk, in the operator's order (below).
+	if resp, err, answered := e.walkModelFallbacks(ctx, req, trace, st, allowFallback); answered {
+		return resp, err
+	}
+
 	// Announced-wait pass: every account was set aside by a rate-limit reset
-	// beyond the retry budget, so the chain ran out with nothing else to blame.
-	// The upstreams did name when they will serve again: wait out the shortest
-	// window and ask that account once. The bypass is this request's only
-	// remaining answer; a window past the cap is not paid at all. The account
-	// stays set aside for the window it announced — the bypass does not reopen
-	// it for future requests.
-	if announcedOnly && len(announcedWaits) > 0 {
-		if w := shortestAnnouncedWait(announcedWaits); w.wait <= maxAnnouncedWait {
+	// beyond the retry budget, so the chain and its linked models ran out with
+	// nothing else to blame. The upstreams did name when they will serve again:
+	// wait out the shortest window and ask that account once. The bypass is
+	// this request's only remaining answer; a window past the cap is not paid
+	// at all. The account stays set aside for the window it announced — the
+	// bypass does not reopen it for future requests.
+	if st.announcedOnly && len(st.announcedWaits) > 0 {
+		if w := shortestAnnouncedWait(st.announcedWaits); w.wait <= maxAnnouncedWait {
 			if err := e.sleepAnnouncedWait(ctx, w.wait); err != nil {
 				return ir.Response{}, err
 			}
@@ -473,9 +419,9 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 				// not prove the account serves again before the window ends.
 				return resp, nil
 			}
-			lastErr = err
+			st.last = err
 			c := ClassifyErrorFor(w.provider, err, PreStream)
-			ex.record(c, err)
+			st.ex.record(c, err)
 			status, code, _ := AsUpstreamError(err)
 			trace.Failed(w.entry.ProviderID, c, status, code, latency)
 			e.reportFailureFor(w.entry.ProviderID, c, status)
@@ -494,15 +440,120 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 	// One pass only: the re-dispatch runs with the fallback disabled, so a
 	// model that rejects the transcript too ends the request rather than
 	// starting a second caption round.
-	if gapOnly && attempted > 0 && allowFallback {
+	if chainGapOnly && chainAttempted > 0 && allowFallback {
 		if described, captionUsage, ok := e.captionImages(ctx, req, trace, false); ok {
 			resp, err := e.walkChain(ctx, chain, described, trace, false)
 			resp.Usage = addUsage(resp.Usage, captionUsage)
 			return resp, err
 		}
 	}
-	ex.last = lastErr
-	return ir.Response{}, ex
+	st.ex.last = st.last
+	return ir.Response{}, st.ex
+}
+
+// walkProgress is the bookkeeping shared by the chain walk and the linked
+// fallback walk that follows an exhausted chain: how each attempt failed and
+// the state the announced-wait pass and the image rescue decide on.
+type walkProgress struct {
+	ex             *exhaustedError
+	last           error
+	lastClass      Class
+	gapOnly        bool
+	attempted      int
+	announcedWaits []announcedWait
+	announcedOnly  bool
+}
+
+// attemptEntry walks ONE resolved entry with the same-provider retry budget.
+// It reports stop=true with a nil error when the entry answered, stop=true
+// with an error when the failure is terminal at any provider, and stop=false
+// when the entry is spent and the walk continues with the next entry.
+func (e *Executor) attemptEntry(ctx context.Context, entry ChainEntry, req ir.Request, trace *Trace, st *walkProgress) (ir.Response, error, bool) {
+	p, ok := e.cfg.Registry.Get(entry.ProviderID)
+	if !ok {
+		trace.Skip(entry.ProviderID, "provider not registered")
+		return ir.Response{}, nil, false
+	}
+
+	// pendingBackoff is the delay before the next same-provider retry,
+	// computed from the failed attempt's Retry-After when present.
+	var pendingBackoff time.Duration
+
+	attempts := 1 + e.cfg.MaxRetriesPerProvider
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			if e.defaultRetrySleeper {
+				// A client disconnect or SIGTERM must stop the backoff:
+				// time.Sleep leaves the handler goroutine parked.
+				timer := time.NewTimer(pendingBackoff)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ir.Response{}, ctx.Err(), true
+				}
+			} else {
+				e.cfg.RetrySleeper(pendingBackoff)
+			}
+		}
+		trace.Attempt(entry.ProviderID, entry.Model)
+		st.attempted++
+
+		started := e.cfg.now()
+		resp, err := p.Complete(ctx, withModel(req, entry.Model))
+		latency := e.cfg.now().Sub(started).Milliseconds()
+		if err == nil {
+			e.reportSuccess(entry.ProviderID)
+			return resp, nil, true
+		}
+		st.last = err
+		c := ClassifyErrorFor(p, err, PreStream)
+		st.ex.record(c, err)
+		status, code, _ := AsUpstreamError(err)
+		trace.Failed(entry.ProviderID, c, status, code, latency)
+		e.reportFailureFor(entry.ProviderID, c, status)
+		e.reportQuota(p, entry.ProviderID, err, c)
+		if c.Class != ClassCapabilityGap {
+			st.gapOnly = false
+		}
+		if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
+			e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
+		}
+		reset := announcedReset(err)
+		if c.Class != ClassRateLimit || reset <= e.cfg.BackoffCeiling {
+			st.announcedOnly = false
+		}
+		st.lastClass = c.Class
+
+		switch c.Action {
+		case ActionTerminal:
+			return ir.Response{}, err, true
+		case ActionRetrySame:
+			// A retry is only worth making inside the time we are willing to
+			// wait. When the provider announces a window longer than that —
+			// a daily quota that replenishes tonight, not in a minute —
+			// retrying after our own ceiling would be a wasted round trip
+			// against an account we already know is out. Cool it for as long
+			// as it asked and move on.
+			if reset > e.cfg.BackoffCeiling {
+				e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
+				trace.Retry(entry.ProviderID,
+					"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
+				st.announcedWaits = append(st.announcedWaits, announcedWait{entry: entry, provider: p, wait: reset})
+				return ir.Response{}, nil, false
+			}
+			if attempt+1 < attempts {
+				pendingBackoff = e.retryDelay(err, attempt+1)
+				trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
+				continue
+			}
+			// Budget spent: fail over.
+		case ActionFailOver:
+			// Budget is irrelevant: move on immediately.
+		}
+		return ir.Response{}, nil, false
+	}
+	return ir.Response{}, nil, false
 }
 
 // SetCapabilityFallbacks atomically replaces the live capability fallback
@@ -1049,139 +1100,48 @@ func emitPartBlock(emit func(ir.StreamEvent) bool, index int, part ir.Part) bool
 // walkChainStream is ExecuteStream's core with the fallback gate:
 // allowFallback is false on the fallback models' own walk (no recursion).
 func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, allowFallback bool) (<-chan ir.StreamEvent, func(), error) {
-	var lastErr error
-	ex := &exhaustedError{}
-
-	// pendingBackoff is the delay before the next same-provider retry,
-	// computed from the failed attempt's Retry-After when present.
-	var pendingBackoff time.Duration
-
-	// Gap bookkeeping: same contract as the complete path —
-	// only an ALL-gap dispatch history consults the fallback models.
-	gapOnly := true
-	attempted := 0
-
-	// Announced-wait bookkeeping: same contract as the complete path — an
-	// all-announced-wait exhaustion pays the shortest window once and
-	// re-queries that account before the first byte.
-	var announcedWaits []announcedWait
-	announcedOnly := true
+	st := &walkProgress{ex: &exhaustedError{}, gapOnly: true, announcedOnly: true}
 
 	for ci, entry := range chain {
 		if ci >= e.cfg.MaxProviders {
 			break
 		}
-		p, ok := e.cfg.Registry.Get(entry.ProviderID)
-		if !ok {
-			trace.Skip(entry.ProviderID, "provider not registered")
+		attempted := st.attempted
+		ch, cancel, err, stop := e.attemptEntryStream(ctx, entry, req, trace, st)
+		if stop {
+			if err != nil {
+				return nil, func() {}, err
+			}
+			return ch, cancel, nil
+		}
+		if st.attempted == attempted {
+			// The entry was skipped before dispatch (no provider): there is
+			// no failover transition to record.
 			continue
 		}
-
-		attempts := 1 + e.cfg.MaxRetriesPerProvider
-		for attempt := 0; attempt < attempts; attempt++ {
-			if attempt > 0 {
-				if e.defaultRetrySleeper {
-					// A client disconnect or SIGTERM must stop the backoff:
-					// time.Sleep leaves the handler goroutine parked.
-					timer := time.NewTimer(pendingBackoff)
-					select {
-					case <-timer.C:
-					case <-ctx.Done():
-						timer.Stop()
-						return nil, func() {}, ctx.Err()
-					}
-				} else {
-					e.cfg.RetrySleeper(pendingBackoff)
-				}
-			}
-			trace.Attempt(entry.ProviderID, entry.Model)
-			attempted++
-			started := e.cfg.now()
-			ch, cancel, err := p.Stream(ctx, withModel(req, entry.Model))
-			latency := e.cfg.now().Sub(started).Milliseconds()
-			if err == nil {
-				// Dispatch succeeded: no failover from here.
-				// Health reports success once the stream terminates cleanly;
-				// a dispatch success with a later mid-stream failure still
-				// counts as one failure.
-				e.reportSuccess(entry.ProviderID)
-				return ch, cancel, nil
-			}
-			lastErr = err
-			c := ClassifyErrorFor(p, err, PreStream)
-			ex.record(c, err)
-			status, code, _ := AsUpstreamError(err)
-			trace.Failed(entry.ProviderID, c, status, code, latency)
-			e.reportFailureFor(entry.ProviderID, c, status)
-			e.reportQuota(p, entry.ProviderID, err, c)
-			if c.Class != ClassCapabilityGap {
-				gapOnly = false
-			}
-			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
-				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
-			}
-			reset := announcedReset(err)
-			if c.Class != ClassRateLimit || reset <= e.cfg.BackoffCeiling {
-				announcedOnly = false
-			}
-
-			switch c.Action {
-			case ActionTerminal:
-				if cancel != nil {
-					cancel()
-				}
-				return nil, func() {}, err
-			case ActionFailOver:
-				// Release the failed attempt's upstream resources before
-				// moving on: a dispatch error may still have opened a
-				// connection, and httpx hands out nil cancel only when it never
-				// started one.
-				if cancel != nil {
-					cancel()
-				}
-				// No same-provider retry for this class; on to the next
-				// chain entry (or terminal exhaustion below).
-			case ActionRetrySame:
-				// The failed dispatch delivered no event, so nothing reached
-				// the client: the same-provider retry rule of the complete
-				// path applies unchanged.
-				if cancel != nil {
-					cancel()
-				}
-				// A retry is only worth making inside the time we are willing to
-				// wait. When the provider announces a window longer than that —
-				// a daily quota that replenishes tonight, not in a minute —
-				// retrying after our own ceiling would be a wasted round trip
-				// against an account we already know is out. Cool it for as long
-				// as it asked and move on.
-				if reset > e.cfg.BackoffCeiling {
-					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
-					trace.Retry(entry.ProviderID,
-						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
-					announcedWaits = append(announcedWaits, announcedWait{entry: entry, provider: p, wait: reset})
-					break
-				}
-				if attempt+1 < attempts {
-					pendingBackoff = e.retryDelay(err, attempt+1)
-					trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
-					continue
-				}
-				// Budget spent: fail over.
-			}
-			if ci+1 < len(chain) && ci+1 < e.cfg.MaxProviders {
-				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(c.Class))
-			}
-			break
+		if ci+1 < len(chain) && ci+1 < e.cfg.MaxProviders {
+			trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(st.lastClass))
 		}
+	}
+
+	// The image rescue's gate reads the CHAIN's own dispatch history.
+	chainGapOnly, chainAttempted := st.gapOnly, st.attempted
+
+	// Linked model fallbacks: the same gate as the complete path. Every
+	// target dispatch that fails did so before any event reached the client,
+	// so the pre-first-byte rule is intact.
+	if ch, cancel, err, answered := e.walkModelFallbacksStream(ctx, req, trace, st, allowFallback); answered {
+		return ch, cancel, err
 	}
 
 	// Announced-wait pass (the complete path's rule, before the first byte):
 	// when nothing but announced resets beyond the retry budget set the chain
-	// aside, wait out the shortest window once and dispatch that account
-	// again. The failed dispatch delivered no event, so the client has seen
-	// nothing; the account stays set aside for the window it announced.
-	if announcedOnly && len(announcedWaits) > 0 {
-		if w := shortestAnnouncedWait(announcedWaits); w.wait <= maxAnnouncedWait {
+	// and its linked models aside, wait out the shortest window once and
+	// dispatch that account again. The failed dispatch delivered no event, so
+	// the client has seen nothing; the account stays set aside for the window
+	// it announced.
+	if st.announcedOnly && len(st.announcedWaits) > 0 {
+		if w := shortestAnnouncedWait(st.announcedWaits); w.wait <= maxAnnouncedWait {
 			if err := e.sleepAnnouncedWait(ctx, w.wait); err != nil {
 				return nil, func() {}, err
 			}
@@ -1199,9 +1159,9 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 			if cancel != nil {
 				cancel()
 			}
-			lastErr = err
+			st.last = err
 			c := ClassifyErrorFor(w.provider, err, PreStream)
-			ex.record(c, err)
+			st.ex.record(c, err)
 			status, code, _ := AsUpstreamError(err)
 			trace.Failed(w.entry.ProviderID, c, status, code, latency)
 			e.reportFailureFor(w.entry.ProviderID, c, status)
@@ -1214,7 +1174,7 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 	// stream discipline is untouched: nothing has been sent to the
 	// client yet, and the re-dispatch is a fresh dispatch that either streams
 	// or fails.
-	if gapOnly && attempted > 0 && allowFallback {
+	if chainGapOnly && chainAttempted > 0 && allowFallback {
 		if described, captionUsage, ok := e.captionImages(ctx, req, trace, false); ok {
 			ch, cancel, err := e.walkChainStream(ctx, chain, described, trace, false)
 			if err != nil {
@@ -1223,8 +1183,110 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 			return addUsageToStream(ctx, ch, captionUsage), cancel, nil
 		}
 	}
-	ex.last = lastErr
-	return nil, func() {}, ex
+	st.ex.last = st.last
+	return nil, func() {}, st.ex
+}
+
+// attemptEntryStream is the stream path's attemptEntry: one entry with the
+// same-provider retry budget. It reports stop=true with a nil error when the
+// dispatch succeeded (ch/cancel carry the stream), stop=true with an error
+// when the failure is terminal at any provider, and stop=false when the entry
+// is spent and the walk continues with the next entry.
+func (e *Executor) attemptEntryStream(ctx context.Context, entry ChainEntry, req ir.Request, trace *Trace, st *walkProgress) (<-chan ir.StreamEvent, func(), error, bool) {
+	p, ok := e.cfg.Registry.Get(entry.ProviderID)
+	if !ok {
+		trace.Skip(entry.ProviderID, "provider not registered")
+		return nil, func() {}, nil, false
+	}
+
+	// pendingBackoff is the delay before the next same-provider retry,
+	// computed from the failed attempt's Retry-After when present.
+	var pendingBackoff time.Duration
+
+	attempts := 1 + e.cfg.MaxRetriesPerProvider
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			if e.defaultRetrySleeper {
+				// A client disconnect or SIGTERM must stop the backoff:
+				// time.Sleep leaves the handler goroutine parked.
+				timer := time.NewTimer(pendingBackoff)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, func() {}, ctx.Err(), true
+				}
+			} else {
+				e.cfg.RetrySleeper(pendingBackoff)
+			}
+		}
+		trace.Attempt(entry.ProviderID, entry.Model)
+		st.attempted++
+		started := e.cfg.now()
+		ch, cancel, err := p.Stream(ctx, withModel(req, entry.Model))
+		latency := e.cfg.now().Sub(started).Milliseconds()
+		if err == nil {
+			// Dispatch succeeded: no failover from here.
+			// Health reports success once the stream terminates cleanly;
+			// a dispatch success with a later mid-stream failure still
+			// counts as one failure.
+			e.reportSuccess(entry.ProviderID)
+			return ch, cancel, nil, true
+		}
+		// Release the failed attempt's upstream resources before moving on: a
+		// dispatch error may still have opened a connection, and httpx hands
+		// out nil cancel only when it never started one.
+		if cancel != nil {
+			cancel()
+		}
+		st.last = err
+		c := ClassifyErrorFor(p, err, PreStream)
+		st.ex.record(c, err)
+		status, code, _ := AsUpstreamError(err)
+		trace.Failed(entry.ProviderID, c, status, code, latency)
+		e.reportFailureFor(entry.ProviderID, c, status)
+		e.reportQuota(p, entry.ProviderID, err, c)
+		if c.Class != ClassCapabilityGap {
+			st.gapOnly = false
+		}
+		if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
+			e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
+		}
+		reset := announcedReset(err)
+		if c.Class != ClassRateLimit || reset <= e.cfg.BackoffCeiling {
+			st.announcedOnly = false
+		}
+		st.lastClass = c.Class
+
+		switch c.Action {
+		case ActionTerminal:
+			return nil, func() {}, err, true
+		case ActionFailOver:
+			// No same-provider retry for this class; on to the next entry (or
+			// terminal exhaustion below).
+		case ActionRetrySame:
+			// The failed dispatch delivered no event, so nothing reached the
+			// client: the same-provider retry rule of the complete path
+			// applies unchanged. A retry is only worth making inside the time
+			// we are willing to wait; a longer announced window cools the
+			// account and moves on.
+			if reset > e.cfg.BackoffCeiling {
+				e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
+				trace.Retry(entry.ProviderID,
+					"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
+				st.announcedWaits = append(st.announcedWaits, announcedWait{entry: entry, provider: p, wait: reset})
+				return nil, func() {}, nil, false
+			}
+			if attempt+1 < attempts {
+				pendingBackoff = e.retryDelay(err, attempt+1)
+				trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
+				continue
+			}
+			// Budget spent: fail over.
+		}
+		return nil, func() {}, nil, false
+	}
+	return nil, func() {}, nil, false
 }
 
 // announcedWait is one chain entry an announced reset set aside: the provider
