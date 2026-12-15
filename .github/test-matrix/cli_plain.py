@@ -1328,6 +1328,13 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
     the proxy must claim that call too — serve the fetch through the web-tool
     account, re-dispatch with the page, and never hand a "WebFetch" tool_use
     back to a client that would then fetch on its own."""
+    if cli == "opencode":
+        # OpenCode declares its own `webfetch` tool and runs the page fetch
+        # itself, so the name rule keeps the proxy from adding web_fetch
+        # beside it and a `web_fetch` tool_use is foreign to the client. The
+        # claim path this cell exercises is Claude Code's (and codex's
+        # injected family); the manifest cell is skipped.
+        return
     marker = "ORIG-" + secrets.token_hex(4)
     page_text = f"FENCE{marker} readme content"
     t1 = "Hello there."
@@ -1342,8 +1349,8 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
     # tools, and only the request after that can call WebFetch under its
     # ORIGINAL name. The ToolSearch pin outprioritizes the fetch pin, so the
     # first turn-2 request drives the load and the follow-up request the
-    # original-name call. The other CLIs send no web tool at all — the model
-    # row's injected family (web_fetch) is what the call is named there.
+    # original-name call. Codex sends no web tool at all — the injected
+    # family (web_fetch) is what the call is named there.
     turns = [(t1, "Hello."), (t2, "")]
     if cli == "claude-code":
         toolsearch = {
@@ -1708,14 +1715,22 @@ def scenario_tool_loop_headless(cli: str, manifest: Path, home: Path, base_url: 
         }],
     }
     # Turn 1 is structurally pinned: a real model turn carries tool
-    # definitions (opencode's title call does not), and the headless clients
-    # wrap the prompt differently enough that content pinning does not hold.
+    # definitions, and the headless clients wrap the prompt differently enough
+    # that content pinning does not hold. The pin names the CLI's own tool the
+    # mock calls: the tool-less utility call now also carries the families the
+    # proxy added, so "has tools" no longer separates it from the real turn.
+    # Without the name, the utility call would consume the streamed one-shot
+    # pin and the real streamed turn would match the other mode's JSON body
+    # (the mode trap mock_mode_pinned documents).
     # The tool-result matchers below outrank these: a request carrying a
     # `tool` message can never be turn 1, so the ordering removes the race
     # where a follow-up that still carries tools + a user message matched the
     # turn-1 expectation again.
     for stream, priority in ((True, 230), (False, 229)):
-        matcher: dict = {"tools": [{"type": "function"}], "messages": [{"role": "user"}]}
+        matcher: dict = {
+            "tools": [{"type": "function", "function": {"name": seed["name"]}}],
+            "messages": [{"role": "user"}],
+        }
         if stream:
             matcher["stream"] = True
         _mock_expectation(mockserver, dict(tool_turn, streaming=stream), priority,
