@@ -1,6 +1,7 @@
 {
   "fixture": "codex_model_catalog.json",
-  "source": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs",
-  "accessed": "2026-11-26",
-  "notes": "Shape contract for GET /v1/model_catalog. supported_reasoning_levels is required per entry (codex 0.153 rejects its omission)."
+  "source": "https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/openai_models.rs",
+  "version": "0.177.1",
+  "accessed": "2026-12-15",
+  "notes": "Shape contract for GET /v1/model_catalog. supported_reasoning_levels (codex 0.153) and shell_type, support_verbosity, truncation_policy and experimental_supported_tools (codex 0.177) are required per entry: ModelInfo declares no serde default for them, so a catalog entry that omits one is rejected."
 }

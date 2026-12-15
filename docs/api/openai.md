@@ -88,12 +88,24 @@ The **Codex-native catalog** (ADR-023), not the OpenAI list shape: a
 top-level `models` array, each entry carrying `slug`, `display_name`,
 `description`, `supported_in_api`, `visibility`, `priority`,
 `context_window` / `max_context_window` (when the row declares one),
-`supported_reasoning_levels` (always an array — Codex 0.153 rejects a
-document whose entries omit it), `input_modalities` and `use_responses_lite`.
+`shell_type`, `support_verbosity`, `truncation_policy`,
+`experimental_supported_tools`, `supported_reasoning_levels` (always an
+array — Codex 0.153 rejects a document whose entries omit it),
+`input_modalities` and `use_responses_lite`.
+
+Codex's catalog decoder applies no default to `shell_type`,
+`support_verbosity`, `truncation_policy` or `experimental_supported_tools`,
+so an entry that omits one is rejected. The proxy states them on every
+entry: `shell_type` is `unified_exec`, `support_verbosity` is `false`,
+`truncation_policy` is `{"mode":"tokens","limit":10000}`, and
+`experimental_supported_tools` is empty.
 
 ```json
 {"models":[{"slug":"ollamacloud/glm-5.3","display_name":"glm-5.3",
             "supported_in_api":true,"visibility":"list","priority":0,
+            "shell_type":"unified_exec","support_verbosity":false,
+            "truncation_policy":{"mode":"tokens","limit":10000},
+            "experimental_supported_tools":[],
             "supported_reasoning_levels":[],"input_modalities":["text"]}]}
 ```
 
