@@ -15,6 +15,7 @@
     "fault_429",
     "fault_529",
     "fault_quota",
+    "model_fallback",
     "fault_truncated",
     "fault_malformed_sse",
     "cancel_resume",
@@ -42,7 +43,8 @@
     "faults": [
       "fault_429",
       "fault_529",
-      "fault_quota"
+      "fault_quota",
+      "model_fallback"
     ],
     "faults_stream": [
       "fault_truncated",
@@ -126,6 +128,11 @@
     {
       "client": "codex",
       "scenario": "fault_quota",
+      "status": "green"
+    },
+    {
+      "client": "codex",
+      "scenario": "model_fallback",
       "status": "green"
     },
     {
@@ -227,6 +234,11 @@
     },
     {
       "client": "claude-code",
+      "scenario": "model_fallback",
+      "status": "green"
+    },
+    {
+      "client": "claude-code",
       "scenario": "fault_truncated",
       "status": "green"
     },
@@ -319,6 +331,11 @@
     {
       "client": "opencode",
       "scenario": "fault_quota",
+      "status": "green"
+    },
+    {
+      "client": "opencode",
+      "scenario": "model_fallback",
       "status": "green"
     },
     {
