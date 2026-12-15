@@ -292,7 +292,8 @@
     {
       "client": "opencode",
       "scenario": "web_original_name",
-      "status": "green"
+      "status": "skipped",
+      "note": "OpenCode runs its own webfetch, so the proxy adds no web_fetch beside it and a web_fetch tool_use is foreign to the client; the claim path is covered by Claude Code"
     },
     {
       "client": "opencode",
