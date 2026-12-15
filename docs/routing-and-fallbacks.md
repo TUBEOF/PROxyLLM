@@ -26,6 +26,14 @@ asked for, and the wire name never appears in a response field
 ([client API](api/README.md#shared-request-conventions)); the resolution is
 recorded as a `model_resolved` trace event.
 
+A provider may answer to up to eight **additional names** — alternative
+prefixes of its model IDs. They are managed on the provider's page, kept in
+the fixed type's shared settings or in a custom provider's own row, and are
+independent of model aliases: they never appear in `/v1/models` or on the
+Models page. The rewrite happens after the key scope and before rule
+matching, so the request is routed by the main prefix's rules; it is traced
+as `tag_alias` and is one hop only.
+
 Aliases resolve before rule matching, so an aliased request is routed by its
 target's rules. The map is the `model_aliases` setting
 ([configuration](configuration.md#database-overrides-layer-4)); a key is an
@@ -46,12 +54,18 @@ whose message names the model ([errors](api/errors.md#model-not-found-404)).
 1. **Key scope** — the client key's allowed model patterns. A key with no
    entry is unrestricted; a request outside its key's patterns is rejected
    ([errors](api/errors.md#status-codes)).
-2. **Alias** — the requested name maps to its configured target, which is
+2. **Additional name** — a model ID whose prefix is one of a provider's
+   additional names resolves to the provider's main prefix (`ax/glm-5.3` →
+   `ollama-cloud/glm-5.3`) and continues exactly like it. The rewrite is a
+   `tag_alias` trace event and is one hop only. The key-scope step above
+   already accepts the model under either spelling. The response keeps the
+   name the client typed.
+3. **Alias** — the requested name maps to its configured target, which is
    what everything below matches on. The compatibility policy is keyed by the
    same landed name: the surface resolves it from the alias target's row, never
    from the client-typed name — which, for a Claude Code auxiliary ID, usually
    has no row at all ([model compatibility](reference/model-compat.md#where-the-policy-is-applied)).
-3. **Model match** — the model id against the enabled rules: exact matches
+4. **Model match** — the model id against the enabled rules: exact matches
    before wildcards, then priority (higher wins), then registration order. A
    wildcard `*` matches any run of characters, including none, and a pattern
    without `*` is exact-only — a plain name never matches as a substring.
@@ -63,14 +77,14 @@ whose message names the model ([errors](api/errors.md#model-not-found-404)).
    health gate — so it is skipped, filtered or cooled down exactly as an
    explicit chain entry would be
    ([ADR-011](adr/ADR-011-implicit-model-routes.md)).
-4. **Chain expansion** — the matched rule's ordered chain. An entry names a
+5. **Chain expansion** — the matched rule's ordered chain. An entry names a
    provider account ID, a `provider-id/model-id` pair, or a provider type. An
    exact account wins; a type entry expands at request time to every
    credentialed account of that type in stable registry order, so a newly
    added account joins the chain without a rule edit. Accounts without a
    credential (an abandoned OAuth draft) are excluded from the expansion and
    the exclusion is traced.
-5. **Strategy** — how requests spread across the expanded chain, per rule
+6. **Strategy** — how requests spread across the expanded chain, per rule
    with a global default (`routing_strategy`, default `round_robin`):
    - **Round robin** rotates the chain by one position per request, using a
      per-rule counter, before the capability and health filters — rotation
@@ -79,19 +93,19 @@ whose message names the model ([errors](api/errors.md#model-not-found-404)).
    - **Fill-first** keeps the chain order: the first entry serves everything
      until the health gate opens or a failure exhausts that provider's retry
      budget, and the next entry then takes over.
-6. **Capability filter** — the capabilities the request needs, derived from
+7. **Capability filter** — the capabilities the request needs, derived from
    its content, against what the candidate declares. A candidate missing a
    required capability is skipped with a traced reason. Vision is
    deliberately not gated here: static provider flags cannot know which
    *model* accepts images, so the request goes out and a real upstream
    rejection fails over (see the rescue below). The model row's learned
    vision fact is applied last, as a preference among the survivors.
-7. **Health gate** — a candidate whose account is in cooldown is skipped with
+8. **Health gate** — a candidate whose account is in cooldown is skipped with
    a traced reason. If *every* candidate was skipped for cooldown alone, the
    answer is the retryable all-providers-unavailable status rather than a
    404, because the model routed and the accounts are merely pausing
    ([errors](api/errors.md#all-providers-unavailable-retryable)).
-8. **Capability fallbacks** — when the whole chain has been attempted and
+9. **Capability fallbacks** — when the whole chain has been attempted and
    every attempt failed with `capability_gap`, the configured vision models
    get one walk of their own in the executor (see the rescue below). Every
    consultation is traced.

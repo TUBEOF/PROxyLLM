@@ -76,6 +76,9 @@ export interface ProviderTypeDetailResponse {
 export interface CustomProviderSettings {
   endpoint: string;
   tag: string;
+  // Alternative model-ID prefixes that route exactly like the tag (the
+  // dedicated tag-names route writes them; a settings save preserves them).
+  tag_names: string[] | null;
   logo: string;
   capabilities: Record<string, boolean>;
 }
