@@ -15,7 +15,9 @@ test.describe('interaction polish', () => {
     await page.goto('/models');
     // The page groups models into collapsible sections with only the first
     // open; open every group so the cards are visible wherever the fixture's
-    // models sit.
+    // models sit. Wait for the first group first: the models load after the
+    // navigation, and an eager evaluate would find none.
+    await page.locator('details.fieldset').first().waitFor();
     await page.locator('details.fieldset').evaluateAll((els) =>
       els.forEach((el) => { (el as HTMLDetailsElement).open = true; }),
     );
@@ -35,6 +37,7 @@ test.describe('interaction polish', () => {
 
   test('a destructive action asks first and Cancel keeps the object', async ({ page }) => {
     await page.goto('/models');
+    await page.locator('details.fieldset').first().waitFor();
     await page.locator('details.fieldset').evaluateAll((els) =>
       els.forEach((el) => { (el as HTMLDetailsElement).open = true; }),
     );
