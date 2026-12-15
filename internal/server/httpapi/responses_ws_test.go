@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -296,5 +297,52 @@ func TestResponsesWS_EmulatedRoundsArriveEarly(t *testing.T) {
 		if strings.Contains(f, `"delta":"done"`) {
 			t.Fatalf("the final answer arrived although the model still holds it: %s", f)
 		}
+	}
+}
+
+// TestWSConn_KeepalivePingFrame: the WebSocket transport has no comment
+// frame, so a keepalive comment (an executor liveness ping, or an upstream
+// SSE comment relayed downstream) goes out as the protocol's Ping frame.
+func TestWSConn_KeepalivePingFrame(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	serverErr := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer func() { _ = c.Close(websocket.StatusNormalClosure, "") }()
+		// Ping waits for the peer's Pong, which this side reads here.
+		c.CloseRead(context.Background())
+		serverErr <- (&wsConn{c: c}).Comment("")
+	}))
+	defer srv.Close()
+
+	pinged := make(chan struct{}, 1)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		OnPingReceived: func(context.Context, []byte) bool {
+			select {
+			case pinged <- struct{}{}:
+			default:
+			}
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+	conn.CloseRead(ctx)
+
+	select {
+	case <-pinged:
+	case err := <-serverErr:
+		t.Fatalf("no WebSocket Ping frame: Comment returned %v", err)
+	case <-ctx.Done():
+		t.Fatal("no WebSocket Ping frame within the deadline")
 	}
 }
