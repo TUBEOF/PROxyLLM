@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
@@ -95,6 +96,17 @@ const (
 // request that declares none, in wire order: search first (a fetch rides a URL
 // a search produced).
 var injectableWebFamilies = []string{"web_search", "web_fetch"}
+
+// clientWebToolFamilies maps a program's own web-tool name, lowercased, to the
+// family it runs itself. The name alone already declares the family, so the
+// injection step must not add the family's definition beside it — only the
+// client_web_tools mapping turns the tool into a proxy-served one.
+var clientWebToolFamilies = map[string]string{
+	"websearch":  "web_search",
+	"web_search": "web_search",
+	"webfetch":   "web_fetch",
+	"web_fetch":  "web_fetch",
+}
 
 // CacheControl values.
 const (
@@ -598,14 +610,18 @@ func applyEmulation(c Compat, req ir.Request, trace *Trace) ir.Request {
 
 // familyDeclared reports whether the tool set already carries the family: a
 // server-tool definition, an emulated definition an earlier compat step
-// produced, or a client tool the mapping claims for it. A declared family is
-// never added a second time.
+// produced, a client tool the mapping claims for it, or a client program's own
+// web tool named after the family (WebSearch/WebFetch and their spellings). A
+// declared family is never added a second time.
 func familyDeclared(tools []ir.Tool, family string, clientWebTools map[string]string) bool {
 	if presentFamilies(tools)[family] {
 		return true
 	}
 	for _, tool := range tools {
-		if tool.ServerToolName() == "" && !tool.Emulated && clientWebTools[tool.Name] == family {
+		if tool.ServerToolName() != "" || tool.Emulated {
+			continue
+		}
+		if clientWebTools[tool.Name] == family || clientWebToolFamilies[strings.ToLower(tool.Name)] == family {
 			return true
 		}
 	}

@@ -282,6 +282,73 @@ func TestCompat_WebToolsFollowFixedCriteria(t *testing.T) {
 	}
 }
 
+// TestCompat_RecognisesClientWebToolNames: a client program's own web-tool
+// name declares its family — websearch/web_search/WebSearch for web_search,
+// webfetch/web_fetch/WebFetch for web_fetch, compared without regard to case.
+// Such a tool rides untouched (only client_web_tools claims it for the proxy)
+// and the emulation policy must not add a second definition of the family
+// beside it; the other family is still added when the request lacks it.
+func TestCompat_RecognisesClientWebToolNames(t *testing.T) {
+	bothFamilies := map[string]bool{"web_search": true, "web_fetch": true}
+	schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`)
+
+	cases := []struct {
+		name   string
+		tool   string // the client program's tool name
+		family string // the family the name denotes
+		absent string // the family the request does not declare, still added
+	}{
+		{"websearch", "websearch", "web_search", "web_fetch"},
+		{"web_search", "web_search", "web_search", "web_fetch"},
+		{"WebSearch", "WebSearch", "web_search", "web_fetch"},
+		{"mixed-case search", "wEbSeArCh", "web_search", "web_fetch"},
+		{"webfetch", "webfetch", "web_fetch", "web_search"},
+		{"web_fetch", "web_fetch", "web_fetch", "web_search"},
+		{"WebFetch", "WebFetch", "web_fetch", "web_search"},
+		{"mixed-case fetch", "WEB_FETCH", "web_fetch", "web_search"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientTool := ir.Tool{Name: tc.tool, Description: "the client runs this itself", InputSchema: schema}
+			out, trace, err := routing.ApplyCompat(
+				routing.Compat{ServerToolEmulation: routing.EmulationEmulateFirecrawl, WebToolFamilies: bothFamilies},
+				ir.Request{Model: "m", Tools: []ir.Tool{clientTool}},
+			)
+			if err != nil {
+				t.Fatalf("ApplyCompat: %v", err)
+			}
+
+			var kept *ir.Tool
+			emulated := map[string]int{}
+			for i, tool := range out.Tools {
+				if tool.Emulated {
+					emulated[tool.Name]++
+					continue
+				}
+				if tool.Name == tc.tool {
+					kept = &out.Tools[i]
+				}
+			}
+			if kept == nil {
+				t.Fatalf("client tool %q missing from the final tools: %+v", tc.tool, out.Tools)
+			}
+			if kept.Description != clientTool.Description || string(kept.InputSchema) != string(schema) {
+				t.Errorf("client tool %q rewritten: %+v, want it untouched", tc.tool, *kept)
+			}
+			if got := emulated[tc.family]; got != 0 {
+				t.Errorf("emulated %q definitions = %d, want 0: the client tool already declares the family (final tools: %+v)",
+					tc.family, got, out.Tools)
+			}
+			if got := emulated[tc.absent]; got != 1 {
+				t.Errorf("emulated %q definitions = %d, want 1 (final tools: %+v)", tc.absent, got, out.Tools)
+			}
+			if !compatTraced(trace, "server_tool_emulation", "") {
+				t.Errorf("server_tool_emulation trace = false, want the added family traced (events: %+v)", trace.Events())
+			}
+		})
+	}
+}
+
 // Emulation off removes a server tool; a forced tool_choice naming either the
 // tool or its family must be reset to auto, or the upstream sees a dangling
 // name and answers a tool-not-found 400.
