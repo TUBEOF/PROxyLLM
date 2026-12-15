@@ -688,6 +688,19 @@ def wait_pane_optional(name: str, marker: str, timeout: float) -> bool:
     return False
 
 
+def wait_file(path: Path, marker: str, timeout: float, what: str) -> str:
+    """Wait until a client's own log file carries a marker; return the text."""
+    deadline = time.time() + timeout
+    text = ""
+    while time.time() < deadline:
+        if path.exists():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if marker in text:
+                return text
+        time.sleep(0.3)
+    raise AssertionError(f"{what}: {path.name} never showed {marker!r}; last text:\n{text[-2000:]}")
+
+
 def onboard(name: str, cli: str) -> None:
     """Walk the CLI's first-run dialogs; nothing to do when it starts clean."""
     for marker, keys in ONBOARDING.get(cli, ()):
@@ -999,7 +1012,120 @@ def scenario_recall(cli: str, manifest: Path, home: Path, base_url: str, key: st
         raise AssertionError("recall: the follow-up upstream request carries no history (4711 missing)")
 
 
-SCENARIOS = {"answer": scenario_answer, "recall": scenario_recall}
+# What the pinned Codex (0.166.0) reports when it cannot read a provider
+# model list: codex-rs/codex-api/src/endpoint/models.rs formats
+# "failed to decode models response: {error:?} at line/column (body bytes)",
+# and codex-rs/models-manager/src/manager.rs logs the failed refresh that
+# wraps it. A provider catalog that stays empty is fatal for the TUI
+# (codex-rs/tui/src/app_server_session.rs: "No models are available. Set
+# `model` explicitly or check your model catalog configuration.").
+CATALOG_FAILURES = (
+    "failed to decode models response",
+    "failed to refresh available models",
+    "No models are available",
+)
+
+# The entry fields every catalog entry must state (pinned schema:
+# internal/e2e/testdata/schemas/codex_model_catalog.json). shell_type,
+# support_verbosity, truncation_policy and experimental_supported_tools have
+# no serde default in ModelInfo; model_messages.instructions_template is what
+# the catalog decoder rejects the whole document without.
+CATALOG_REQUIRED = {
+    "shell_type": str,
+    "support_verbosity": bool,
+    "truncation_policy": dict,
+    "experimental_supported_tools": list,
+    "model_messages": dict,
+}
+
+
+def catalog_document(base_url: str, key: str) -> dict:
+    """GET the Codex catalog the way its provider does, with the client key."""
+    request = urllib.request.Request(
+        base_url + "/v1/model_catalog",
+        headers={"Authorization": "Bearer " + key})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        if response.status != 200:
+            raise AssertionError(f"model_catalog: catalog status {response.status}")
+        return json.loads(response.read().decode())
+
+
+def scenario_model_catalog(cli: str, manifest: Path, home: Path, base_url: str, key: str,
+                           mockserver: str, port: int, since: int) -> None:
+    """Codex starts with the proxy's model list and must not report it
+    unreadable.
+
+    The plain start carries the catalog config the installer writes
+    (`model_catalog_url` plus `[features] api_key_model_discovery`). Codex
+    lists models during TUI bootstrap, so the cell waits for its models
+    manager to run, then asserts from the client's own log and pane that
+    neither the decode failure nor the empty-catalog boot error appeared.
+    The proxy's half is asserted against the endpoint itself: the catalog
+    must be non-empty, name the cell's model, and state the fields the
+    pinned catalog schema requires — otherwise the absence above is vacuous.
+    No upstream call is expected; MockServer plays no part in this cell."""
+    run_dir = home / "clients" / cli / "model_catalog"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    env, cwd = prepare(manifest, run_dir, base_url, key, MODEL, env_extra={
+        # The client's default file filter drops the models-manager target,
+        # so the failure would never reach the log this cell reads.
+        "RUST_LOG": "codex_models_manager=info,codex_core=info,codex_tui=info",
+    })
+    config = run_dir / "config" / "codex" / "config.toml"
+    config.write_text(
+        f'log_dir = "{run_dir / "config" / "codex" / "logs"}"\n'
+        + config.read_text()
+        + f'model_catalog_url = "{base_url}/v1/model_catalog"\n\n'
+          "[features]\napi_key_model_discovery = true\n")
+    name = f"plain-{cli}-model_catalog"
+    tmux_spawn(name, cwd, env, [plain_command(manifest)], run_dir)
+    try:
+        onboard(name, cli)
+        wait_pane(name, READY_MARKERS.get(cli, cli), 45, "startup")
+        # Positive control: the bootstrap really listed models. Without it
+        # the absence assertions below would pass on a client that never ran
+        # discovery at all. The models manager runs in the app-server daemon,
+        # so its log is the daemon's stderr sink, not the TUI's own log.
+        log_path = run_dir / "config" / "codex" / "app-server-daemon" / "daemon.stderr.log"
+        wait_file(log_path, "models cache:", 45, "model catalog")
+        time.sleep(2)  # a failed refresh logs asynchronously, after the cache probe
+    finally:
+        finish_cell(name, run_dir)
+
+    logs = "\n".join(path.read_text(encoding="utf-8", errors="replace")
+                     for path in sorted((run_dir / "client-logs").glob("*.log")))
+    evidence = pane_stream(run_dir) + "\n" + logs
+    for message in CATALOG_FAILURES:
+        if message in evidence:
+            raise AssertionError(
+                f"model_catalog: Codex reported {message!r}:\n{evidence[-2000:]}")
+
+    catalog = catalog_document(base_url, key)
+    models = catalog.get("models")
+    if not isinstance(models, list) or not models:
+        raise AssertionError(f"model_catalog: catalog models = {models!r}, want a non-empty list")
+    slugs = [entry.get("slug") for entry in models]
+    if MODEL not in slugs:
+        raise AssertionError(f"model_catalog: catalog {slugs} does not carry {MODEL!r}")
+    for entry in models:
+        for field, kind in CATALOG_REQUIRED.items():
+            if field not in entry:
+                raise AssertionError(f"model_catalog: {entry.get('slug')} omits {field!r}")
+            if not isinstance(entry[field], kind):
+                raise AssertionError(
+                    f"model_catalog: {entry.get('slug')} {field} = {entry[field]!r}, want {kind.__name__}")
+        policy = entry["truncation_policy"]
+        if "mode" not in policy or "limit" not in policy:
+            raise AssertionError(
+                f"model_catalog: {entry.get('slug')} truncation_policy = {policy!r}")
+        if "instructions_template" not in entry["model_messages"]:
+            raise AssertionError(
+                f"model_catalog: {entry.get('slug')} model_messages carries no instructions_template")
+
+
+SCENARIOS = {"answer": scenario_answer, "recall": scenario_recall,
+             "model_catalog": scenario_model_catalog}
 
 
 # --- proxy-driven scenarios ---------------------------------------------------

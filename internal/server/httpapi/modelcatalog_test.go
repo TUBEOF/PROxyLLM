@@ -84,8 +84,9 @@ func TestModelCatalog_Shape(t *testing.T) {
 }
 
 // TestModelCatalog_CarriesCodexRequiredFields pins the entry fields Codex's
-// model-info decoder has no default for. A missing field is what the client
-// rejects, so absence is distinguished from a zero value.
+// model-info decoder has no default for, plus the instruction template its
+// catalog decoder rejects the whole document without. A missing field is what
+// the client rejects, so absence is distinguished from a zero value.
 func TestModelCatalog_CarriesCodexRequiredFields(t *testing.T) {
 	e := newEnv(t)
 	e.seedModel(t, "glm-5.3", nil)
@@ -111,6 +112,9 @@ func TestModelCatalog_CarriesCodexRequiredFields(t *testing.T) {
 				Limit int    `json:"limit"`
 			} `json:"truncation_policy"`
 			ExperimentalSupportedTools *[]string `json:"experimental_supported_tools"`
+			ModelMessages              *struct {
+				InstructionsTemplate *string `json:"instructions_template"`
+			} `json:"model_messages"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal([]byte(body), &catalog); err != nil {
@@ -133,6 +137,9 @@ func TestModelCatalog_CarriesCodexRequiredFields(t *testing.T) {
 			t.Errorf("%s: experimental_supported_tools missing, want []", m.Slug)
 		} else if len(*m.ExperimentalSupportedTools) != 0 {
 			t.Errorf("%s: experimental_supported_tools = %v, want []", m.Slug, *m.ExperimentalSupportedTools)
+		}
+		if m.ModelMessages == nil || m.ModelMessages.InstructionsTemplate == nil {
+			t.Errorf("%s: model_messages.instructions_template missing (the catalog decoder rejects the document)", m.Slug)
 		}
 	}
 }
