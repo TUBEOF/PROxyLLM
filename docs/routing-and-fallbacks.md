@@ -507,6 +507,32 @@ search-only client (Codex has no `web_fetch`) receives titles and cannot
 answer anything that needs page content; a `web_fetch` client reads the page
 instead.
 
+### Cached results across turns
+
+The client wire does not carry everything the tool answered. A
+`web_search_result` block has no excerpt field, and a `web_fetch` result
+block reaching the next request as history carries the address, title and
+retrieval date but not the page content — so a model resuming the
+conversation would only see that much.
+
+The proxy therefore stores every answered web-tool result in full (search
+excerpts and the fetched page) and restores it before the next dispatch:
+
+- The key is the client key's row id plus the tool call's ID. Tool call IDs
+  are unique per conversation, so a result is only read back inside the
+  conversation that produced it, and never for another client key.
+- An entry expires 24 hours after the tool call, and one result above
+  256 KiB is answered but not cached. The instance is bounded separately
+  ([configuration](configuration.md#tool-result-cache),
+  [deployment](deployment.md#the-compose-stack)).
+- On the next request, every `ServerToolResultPart` in the history whose
+  tool call ID has a cached entry gets the cached `web_search` results or
+  the fetched document back before anything is dispatched.
+- With no cache — `REDIS_URL` unset or Redis unreachable — the history
+  rides exactly as the client sent it, and the model sees the address,
+  title and date. A Redis outage is logged once and never fails a request
+  ([configuration](configuration.md#tool-result-cache)).
+
 ### Streaming requests with emulated tools
 
 A streaming request whose tools include emulated definitions — claimed web

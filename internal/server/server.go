@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/auth"
+	"github.com/tubeof/proxyllm/internal/cache"
 	"github.com/tubeof/proxyllm/internal/config"
 	"github.com/tubeof/proxyllm/internal/modelsync"
+	"github.com/tubeof/proxyllm/internal/observability"
 	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/reqlog"
 	"github.com/tubeof/proxyllm/internal/routing"
@@ -223,10 +225,18 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 		logger.Warn("PROxyLLM: no web-tool backend is configured in this process (WebUI Providers → Firecrawl or Ollama Cloud (Web Tools), or PROXYLLM_FIRECRAWL_API_KEY); web_search/web_fetch definitions are still emulated, but every call is answered with the documented \"unavailable\" error result")
 	}
 
+	// The tool-result cache is optional: an unset REDIS_URL serves without
+	// it, and a URL that cannot be used is logged and disabled rather than
+	// failing startup. A cache that is reachable at startup can still go
+	// down later; the cache client reports that outage and every request
+	// continues without cached content.
+	toolCache := buildToolResultCache(cfg, logger)
+
 	exec := routing.NewExecutor(routing.ExecutorConfig{
 		Registry:            reg,
 		Health:              health,
 		Emulator:            emulatorPool,
+		Cache:               toolCache,
 		CapabilityFallbacks: capabilityFallbacks,
 		Caption:             resolveCaptionConfig(context.Background(), store),
 		OnCapabilityGap:     s.learnCapabilityGap,
@@ -461,6 +471,24 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 	}
 
 	return s, nil
+}
+
+// buildToolResultCache constructs the Redis-backed cache that keeps
+// web-tool results across turns. REDIS_URL unset disables it; a URL that
+// cannot be used is logged through the redactor and disabled — the proxy
+// serves without cached content in both cases, never failing startup for a
+// cache.
+func buildToolResultCache(cfg *config.Config, logger *slog.Logger) *cache.Cache {
+	if cfg.Cache.URL == "" {
+		return nil
+	}
+	c, err := cache.New(cfg.Cache.URL, logger)
+	if err != nil {
+		logger.Warn("tool-result cache disabled — the request path continues without it",
+			"error", observability.NewRedactor().Redact(err.Error()))
+		return nil
+	}
+	return c
 }
 
 // buildEmulatorPool assembles the executor's web-tool emulator (ADR-010):
