@@ -23,6 +23,7 @@ type onboardingCountsDTO struct {
 
 type onboardingResponseDTO struct {
 	NeedsSetup bool                    `json:"needs_setup"`
+	HasState   bool                    `json:"has_state"`
 	State      storage.OnboardingState `json:"state"`
 	Counts     onboardingCountsDTO     `json:"counts"`
 }
@@ -91,6 +92,7 @@ func (a *AdminAPI) getOnboarding(w http.ResponseWriter, r *http.Request) {
 		(counts.LLMProviders == 0 || counts.Models == 0 || counts.ClientKeys == 0)
 	writeJSON(w, http.StatusOK, onboardingResponseDTO{
 		NeedsSetup: needsSetup,
+		HasState:   ok,
 		State:      state,
 		Counts:     counts,
 	})
