@@ -96,6 +96,17 @@ menusay() {
   fi
 }
 
+# menuraw writes one menu fragment — text or a control sequence — to the
+# same place menusay draws, byte for byte. Cursor movement must never go
+# through a pipeline or command substitution: those consume or re-quote the
+# escape bytes before they reach the terminal.
+menuraw() {
+  local out="${KEY_FD:-$TTY_FD}"
+  if ! { printf '%s' "$1" >&"$out"; } 2>/dev/null; then
+    printf '%s' "$1" >&2
+  fi
+}
+
 # menu_choose [-m] QUESTION ITEM… — draws an interactive list on the key fd.
 #   single: arrows move, Enter picks (printed on stdout), Escape exits 9 and
 #           the caller answers from the environment (non-interactive path).
@@ -112,7 +123,8 @@ menu_choose() {
   local n=${#items[@]}
   local sel=${MENU_START:-0}
   [ "$sel" -ge "$n" ] && sel=0
-  local i key marks="" redraw=$(( n + 1 ))
+  local i key marks="" drawn=0 erase
+  local hide=$'\033[?25l' show=$'\033[?25h'
   if [ "$multi" = 1 ] && [ -n "${MENU_PRE:-}" ]; then
     # MENU_PRE (csv of item values) preselects the multi marks; unknown
     # values are ignored. A single menu never preselects.
@@ -135,19 +147,26 @@ menu_choose() {
     while (( ${#marks} < n )); do marks+="0"; done
   fi
   while (( ${#marks} < n )); do marks+="0"; done
+  menuraw "$hide"
   while :; do
-    printf '\033[%dA\033[J' "$redraw" 2>/dev/null | menusay ""
-    redraw=$n
-    menusay "$question"
+    # Move back over the lines the previous frame drew (question plus one
+    # per item) and erase them before drawing again; the first frame has
+    # nothing above it.
+    if [ "$drawn" -gt 0 ]; then
+      printf -v erase '\033[%dA\033[J' "$drawn"
+      menuraw "$erase"
+    fi
+    menuraw "$question"$'\n'
+    drawn=$(( n + 1 ))
     for i in "${!items[@]}"; do
       local m=""
       if [ "$multi" = 1 ]; then
         if [ "${marks:i:1}" = "1" ]; then m='[x] '; else m='[ ] '; fi
       fi
       if [ "$i" = "$sel" ]; then
-        menusay "\033[7m> $m${items[i]}\033[0m"
+        menuraw $'\033[7m'"  > $m${items[i]}"$'\033[0m\n'
       else
-        menusay "  $m${items[i]}"
+        menuraw "  $m${items[i]}"$'\n'
       fi
     done
     key="$(read_key)"
@@ -160,6 +179,7 @@ menu_choose() {
         fi ;;
       enter)
         if [ "$multi" = 0 ]; then
+          menuraw "$show"
           printf '%s\n' "${items[$sel]}"
           return 0
         fi
@@ -170,10 +190,13 @@ menu_choose() {
             sep=", "
           fi
         done
+        menuraw "$show"
         [ -z "$out" ] && return 9
         printf '%s\n' "$out"
         return 0 ;;
-      esc) return 9 ;;
+      esc)
+        menuraw "$show"
+        return 9 ;;
     esac
   done
 }
