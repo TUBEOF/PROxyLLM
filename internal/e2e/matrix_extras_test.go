@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -354,6 +355,122 @@ func TestMatrix_WebEmulation_ChatClient_Search(t *testing.T) {
 	}
 	if searchReq["query"] != "weather in Cologne" {
 		t.Errorf("web-tool query = %v, want the model's query", searchReq["query"])
+	}
+}
+
+// TestMatrix_WebEmulation_ClientWebToolNameDeclaresFamily covers the two
+// sides of the addition rule on the chat surface a plain CLI speaks. A
+// tool-free request gets both served families added: the model emulates and
+// one web-tool account serves both. A request carrying OpenCode's own
+// `websearch` function tool keeps it untouched and gets no second web_search
+// definition — the name already declares the search family — while the
+// missing web_fetch family is still added: the rule skips only a family the
+// request declares.
+func TestMatrix_WebEmulation_ClientWebToolNameDeclaresFamily(t *testing.T) {
+	ctx := context.Background()
+	up := upstream{ID: "opencode-own-tools", Type: "custom-openai"}
+	e := newMatrixEnvEmulated(t, up)
+	if err := e.store.PutModel(ctx, storage.Model{
+		ID: up.ID, ProviderID: up.ID, Name: up.ID,
+	}); err != nil {
+		t.Fatalf("seed model row: %v", err)
+	}
+
+	// One plain answer per dispatch: this cell asserts the tools the upstream
+	// is offered, not the emulation loop.
+	e.ms.Upsert(t, map[string]any{
+		"httpRequest": map[string]any{"method": "POST", "path": "/v1/chat/completions"},
+		"httpLlmResponse": map[string]any{
+			"provider":   "OPENAI",
+			"model":      up.ID,
+			"completion": map[string]any{"text": "ok"},
+		},
+	})
+
+	ask := func(tools []openaiclient.ChatCompletionToolUnionParam) {
+		t.Helper()
+		resp, err := e.openai.Chat.Completions.New(ctx, openaiclient.ChatCompletionNewParams{
+			Model:    up.ID,
+			Messages: []openaiclient.ChatCompletionMessageParamUnion{openaiclient.UserMessage("weather in Cologne tomorrow?")},
+			Tools:    tools,
+		})
+		if err != nil {
+			t.Fatalf("chat completion: %v", err)
+		}
+		if len(resp.Choices) == 0 {
+			t.Fatal("client answer carries no choices")
+		}
+	}
+
+	// Request 1: the plain-CLI case — no tools at all.
+	ask(nil)
+
+	// Request 2: OpenCode's own search tool, an ordinary function tool.
+	const description = "Search the web; the client runs this tool itself"
+	parameters := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query":      map[string]any{"type": "string"},
+			"numResults": map[string]any{"type": "integer"},
+		},
+		"required": []any{"query"},
+	}
+	ask([]openaiclient.ChatCompletionToolUnionParam{{
+		OfFunction: &openaiclient.ChatCompletionFunctionToolParam{
+			Function: openaiclient.FunctionDefinitionParam{
+				Name:        "websearch",
+				Description: openaiclient.String(description),
+				Parameters:  openaiclient.FunctionParameters(parameters),
+			},
+		},
+	}})
+
+	// Both dispatches in order; each client call is one upstream round.
+	var rounds []map[string]any
+	for _, r := range e.ms.Requests(t) {
+		if r.Path == "/v1/chat/completions" {
+			rounds = append(rounds, upstreamJSON(t, r))
+		}
+	}
+	if len(rounds) != 2 {
+		t.Fatalf("upstream /v1/chat/completions requests = %d, want 2", len(rounds))
+	}
+
+	declared := func(round map[string]any) (names []string, byName map[string]map[string]any) {
+		byName = map[string]map[string]any{}
+		tools, _ := round["tools"].([]any)
+		for _, raw := range tools {
+			tool, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			fn, _ := tool["function"].(map[string]any)
+			name, _ := fn["name"].(string)
+			names = append(names, name)
+			byName[name] = fn
+		}
+		return names, byName
+	}
+
+	// Round 1: both served families added, in the documented wire order
+	// (search first: a fetch rides a URL a search produced).
+	names, _ := declared(rounds[0])
+	if want := []string{"web_search", "web_fetch"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("tool-free request declares tools %v, want %v", names, want)
+	}
+
+	// Round 2: no second definition of the declared search family, the
+	// undeclared fetch family still added, the client's tool untouched.
+	names, byName := declared(rounds[1])
+	if want := []string{"websearch", "web_fetch"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("websearch-carrying request declares tools %v, want %v", names, want)
+	}
+	kept := byName["websearch"]
+	if got, _ := kept["description"].(string); got != description {
+		t.Errorf("client tool description = %q, want the client's own %q", got, description)
+	}
+	if got, _ := kept["parameters"].(map[string]any); !reflect.DeepEqual(got, parameters) {
+		t.Errorf("client tool parameters = %#v, want the client's own %#v", got, parameters)
 	}
 }
 
