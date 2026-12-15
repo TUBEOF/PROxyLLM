@@ -266,9 +266,11 @@ export default function CustomProviderPage() {
                     className="input mono"
                     type="text"
                     value={form.tag}
-                    onChange={(e) => setForm((f) => ({ ...f, tag: e.target.value }))}
+                    readOnly
                   />
-                  <span className="hint">The model-ID prefix and the group its keys share.</span>
+                  <span className="hint">
+                    The model-ID prefix and the group its keys share. Fixed once the provider is created.
+                  </span>
                 </div>
               </div>
               <fieldset className="fieldset">

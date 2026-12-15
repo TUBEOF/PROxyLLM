@@ -81,18 +81,18 @@ same provider — the first is its display row, the rest are its keys.
 
 | Route | Notes |
 |---|---|
-| `POST /custom-providers` | `{"name","endpoint","api_key","logo","tag","capabilities"}`; the server mints the provider ID. `name` and `endpoint` are required; an empty `tag` is derived from the name (lowercase letters, digits and hyphens). `api_key` is optional and lands in the encrypted token store as kind `access_token`, never in the config. A tag already used by another custom provider is `400`, as is an endpoint the private-address guard refuses. Answers `{"provider":{…}}`. |
+| `POST /custom-providers` | `{"name","endpoint","api_key","logo","tag","capabilities"}`; the server mints the provider ID. `name` and `endpoint` are required; an empty `tag` is derived from the name (lowercase letters, digits and hyphens). `api_key` is optional and lands in the encrypted token store as kind `access_token`, never in the config. A tag already used by another custom provider or reserved by a fixed provider type is `400`, as is an endpoint the private-address guard refuses. Answers `{"provider":{…}}`. |
 | `GET /custom-providers/{id}` | `{"provider":{…},"settings":{"endpoint","tag","logo","capabilities"},"accounts":[…]}`. `accounts` lists every key of the provider (the rows sharing its tag) with `has_credential` and `enabled`. A row whose own config has no endpoint displays the shared type settings endpoint here. A missing or non-custom row is `404`. |
-| `PUT /custom-providers/{id}` | `{"name","endpoint","tag","logo","capabilities","api_key"}` — the same validation as create, applied to every key of the provider; the addressed row takes the new name. A non-empty `api_key` rotates that row's credential. |
+| `PUT /custom-providers/{id}` | `{"name","endpoint","tag","logo","capabilities","api_key"}` — the same validation as create, applied to every key of the provider; the addressed row takes the new name. The tag is fixed at creation: a different one is `400`, an absent one keeps the stored tag. A non-empty `api_key` rotates that row's credential. |
 | `POST /custom-providers/{id}/accounts` | `{"name","api_key"}` — adds one key: a new provider row carrying the provider's config and its own encrypted credential. An empty name uses the provider's name. Answers `{"account":{…}}`. |
 
 ## Provider types
 
 | Route | Notes |
 |---|---|
-| `GET /provider-types` | The catalogue: type, label, description, kind (`llm` / `web_tool`), auth kind, the OAuth flow (`device` / `paste`) for OAuth types, `risk_notice` + `risk_notice_version` + the computed `risk_acknowledged`, form field descriptors, and the type's default capability pins. A `web_tool` type is a web-tool backend, not a chat provider. `custom-openai` is deliberately absent: custom providers are created per endpoint through [their own routes](#custom-providers). |
+| `GET /provider-types` | The catalogue: type, tag, label, description, kind (`llm` / `web_tool`), auth kind, the OAuth flow (`device` / `paste`) for OAuth types, `risk_notice` + `risk_notice_version` + the computed `risk_acknowledged`, form field descriptors, and the type's default capability pins. `tag` is the type's fixed model-identity prefix (its synced models import as `<tag>/<model>`). A `web_tool` type is a web-tool backend, not a chat provider. `custom-openai` is deliberately absent: custom providers are created per endpoint through [their own routes](#custom-providers). |
 | `GET /provider-types/{type}` | `{"settings": <blob or null>, "accounts":[…]}`. Each account carries `has_credential` (a presence probe — the secret itself never leaves the store), `enabled` (the pool switch) and, for the ollama.com types, `has_usage_cookie`. An unknown type is `404`, never an empty form. |
-| `PUT /provider-types/{type}/settings` | `{"settings": {…}}` — the type-wide shared settings every account of that type inherits (account fields win per key). Validated like an account config, plus a `model_prefix` uniqueness check across LLM types. Reloads providers *and* settings, because type settings may carry aliases. |
+| `PUT /provider-types/{type}/settings` | `{"settings": {…}}` — the type-wide shared settings every account of that type inherits (account fields win per key). Validated like an account config. Reloads providers *and* settings, because type settings may carry aliases. |
 | `POST /provider-types/{type}/accounts` | `{"name","api_key","config","usage_cookie"}`; the server mints the account ID. The name is required; an OAuth type refuses an API key and an API-key type requires one (an explicit empty `config` object is legal for a keyless local endpoint). `usage_cookie` is stored under its own token kind so rotating the API key never touches the scrape credential. Answers `{"account":{…}}`. |
 
 ## Models
@@ -262,12 +262,12 @@ Every route that writes a provider config (account upsert, type settings,
 account creation, custom-provider create/edit) runs the same validator. It
 rejects unknown fields and trailing data, requires `base_url` for
 `custom-openai` and `issuer` for `codex-oauth`, refuses the other type's URL
-field, and validates `model_prefix` (lowercase letters, digits and hyphens,
-at most 64 characters) and the alias map (both sides non-empty).
+field, and validates the alias map (both sides non-empty).
 `tag` and `logo` are `custom-openai` fields: the tag is the provider's model
-prefix (its models import as `<tag>/<model>`) and must be unique among custom
-providers, the logo is a short plain text mark (max 32 characters, no control
-characters).
+identity (its models import as `<tag>/<model>`), it is fixed once the provider
+is created, and it must be unique among custom providers and never equal a
+fixed type's tag; the logo is a short plain text mark (max 32 characters, no
+control characters).
 
 Capability pins are limited to the seven known names — `streaming`, `tools`,
 `vision`, `web_search`, `web_fetch`, `code_execution`, `thinking` — and
