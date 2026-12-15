@@ -85,6 +85,12 @@ func (e *streamEncoder) Write(ctx context.Context, ev ir.StreamEvent) error {
 			e.id = ev.Response.ID
 			e.model = ev.Response.Model
 		}
+		// An upstream that names no message (native Ollama's wire has no id
+		// field) still owes the client an addressable chunk id; a set id is
+		// relayed verbatim.
+		if e.id == "" {
+			e.id = translate.MintID("chatcmpl-")
+		}
 		return e.emit(e.chunk([]encChoice{{
 			Index: 0,
 			Delta: &encDelta{Role: "assistant", Content: ptrString("")},

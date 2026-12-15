@@ -76,6 +76,40 @@ func TestOllamaChat_StreamingNDJSON(t *testing.T) {
 	}
 }
 
+// The native /api/chat wire defines no message id member, so an id-less
+// upstream turn needs no mint: every line carries the model (the identity
+// the wire defines) and no id member appears.
+func TestOllamaChat_StreamCarriesModelNotID(t *testing.T) {
+	e := newEnv(t)
+	e.mock.Enqueue(mockSSE(t, upstreamStreamWithoutID(t)))
+
+	status, body := e.postStream(t, "/api/chat",
+		`{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"stream":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+	var sawLine bool
+	for _, line := range strings.Split(strings.TrimSpace(body), "\n") {
+		if line == "" {
+			continue
+		}
+		sawLine = true
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+			t.Fatalf("NDJSON line not JSON: %v (%s)", err, line)
+		}
+		if _, ok := obj["id"]; ok {
+			t.Errorf("line carries an id member the native wire does not define: %s", line)
+		}
+		if _, ok := obj["model"]; !ok {
+			t.Errorf("line misses the model the wire identifies the turn by: %s", line)
+		}
+	}
+	if !sawLine {
+		t.Fatalf("stream carries no NDJSON line: %q", body)
+	}
+}
+
 func TestOllamaTags_ListsModels(t *testing.T) {
 	e := newEnv(t)
 	e.seedModel(t, "gpt-5", nil)

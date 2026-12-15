@@ -224,6 +224,95 @@ func TestResponses_StreamRelay(t *testing.T) {
 	}
 }
 
+// responsesStreamID returns the id carried by the stream's response.created
+// event, failing the test when the event is missing or its payload is not
+// JSON.
+func responsesStreamID(t *testing.T, body string) string {
+	t.Helper()
+	for _, ev := range parseSSEEvents(body) {
+		if ev.name != "response.created" {
+			continue
+		}
+		var d struct {
+			Response struct {
+				ID string `json:"id"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(ev.data), &d); err != nil {
+			t.Fatalf("response.created data not JSON: %v (%s)", err, ev.data)
+		}
+		return d.Response.ID
+	}
+	t.Fatalf("stream missing response.created: %s", body)
+	return ""
+}
+
+// A streaming turn routed to an upstream that names no response (native
+// Ollama's wire has no id field) must still reach the client under a
+// non-empty resp_ id, the same one on the terminal snapshot.
+func TestResponses_StreamCarriesResponseID(t *testing.T) {
+	e := newEnv(t)
+	e.mock.Enqueue(mockSSE(t, upstreamStreamWithoutID(t)))
+	req := strings.Replace(string(golden(t, "openai/responses-request.json")), `"stream": false`, `"stream": true`, 1)
+
+	status, body := e.postStream(t, "/v1/responses", req)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+	id := responsesStreamID(t, body)
+	if !strings.HasPrefix(id, "resp_") || id == "resp_" {
+		t.Errorf("response.created.response.id = %q, want a non-empty resp_ id", id)
+	}
+	for _, ev := range parseSSEEvents(body) {
+		if ev.name != "response.completed" {
+			continue
+		}
+		var d struct {
+			Response struct {
+				ID string `json:"id"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(ev.data), &d); err != nil {
+			t.Fatalf("response.completed data not JSON: %v (%s)", err, ev.data)
+		}
+		if d.Response.ID != id {
+			t.Errorf("response.completed.response.id = %q, want the created id %q", d.Response.ID, id)
+		}
+	}
+}
+
+// A turn answered by a simulated upstream that names no response (the
+// native Ollama shape) is stored under the id it sent on the wire, so the
+// next request chains by previous_response_id instead of losing the turn.
+func TestResponses_EmulatedTurnChainsByPreviousResponseID(t *testing.T) {
+	e := newEnv(t)
+	e.mock.Enqueue(mockSSE(t, upstreamStreamWithoutID(t)))
+	e.mock.Enqueue(mockSSE(t, upstreamStreamWithoutID(t)))
+
+	status, body := e.postStream(t, "/v1/responses",
+		`{"model":"gpt-5","input":"My name is Zebra.","stream":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("first turn status = %d, want 200 (body %s)", status, body)
+	}
+	id := responsesStreamID(t, body)
+	if id == "" {
+		t.Fatalf("first turn sent an empty response id, so there is nothing to chain by: %s", body)
+	}
+
+	status, body = e.postStream(t, "/v1/responses",
+		`{"model":"gpt-5","previous_response_id":"`+id+`","input":"What is my name?","stream":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("chained turn status = %d, want 200 — the turn stored under the wire id was not found (body %s)", status, body)
+	}
+	reqs := e.mock.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("upstream requests = %d, want 2", len(reqs))
+	}
+	if !strings.Contains(reqs[1].Body, "My name is Zebra.") {
+		t.Errorf("chained request lost the earlier turn: %s", reqs[1].Body)
+	}
+}
+
 // 4. Tool-call stream: upstream chat tool_calls deltas translate to
 // Responses function_call items with function-call argument deltas.
 func TestResponses_ToolCallStream(t *testing.T) {

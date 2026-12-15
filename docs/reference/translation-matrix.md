@@ -139,6 +139,14 @@ fix lands with its fixture, matrix row, test and this entry's update.
     the minted id as `tool_call_id` / `tool_use_id` and the loop stays closed.
     The canonical Anthropic `content_block_start` stream block already carried
     an explicit `"id"` member, so streaming needs no mint.
+14. **Message/response ids on a stream with no upstream id** — native
+    Ollama's stream carries no message id. Each client-facing writer mints
+    one with its own prefix (`chatcmpl-`, `resp_`, `msg_`) from 12 random
+    bytes, keeps it on every following event and terminal snapshot, and
+    relays a set id (an upstream's, or the executor's emulated-stream id)
+    verbatim; the Responses HTTP surface stores the turn under the id it put
+    on the wire, so `previous_response_id` resolves. The native Ollama
+    response object defines no id member, so nothing is minted there.
 
 ## Request-side mapping
 
