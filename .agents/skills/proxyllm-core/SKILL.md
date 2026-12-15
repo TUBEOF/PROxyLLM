@@ -22,7 +22,7 @@ skill is the map, `docs/` is the truth.
 
 Layout: `internal/translate/ir` is the hub (every protocol is one codec pair);
 `internal/routing` resolves ordered chains and records `route_trace`;
-`internal/storage` is CGO-free SQLite with append-only migrations;
+`internal/storage` is PostgreSQL via pgx with append-only migrations;
 `internal/server/{httpapi,webui}` are the API surfaces; `testdata/golden/`
 holds the wire fixtures; `design/` holds the console design system.
 

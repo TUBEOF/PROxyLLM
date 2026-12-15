@@ -32,7 +32,7 @@ func TestRequestLog_InsertAndFetch(t *testing.T) {
 		t.Fatalf("InsertRequestLog: %v", err)
 	}
 	if id <= 0 {
-		t.Errorf("log id = %d, want a positive autoincrement id", id)
+		t.Errorf("log id = %d, want a positive generated id", id)
 	}
 
 	logs, err := s.ListRequestLogs(ctx, 10)
@@ -179,7 +179,7 @@ func TestRequestLog_FeaturesDefaultsToEmptyObject(t *testing.T) {
 }
 
 func TestStore_MigrateReopenIsNoop(t *testing.T) {
-	// A second store opened on the same DB file must re-run migrate as a
+	// A second store opened on the same database must re-run migrate as a
 	// no-op (append-only invariant) — new columns stay readable.
 	cfg := testCfg(t)
 	s1, err := Open(cfg)

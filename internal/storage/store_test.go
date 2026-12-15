@@ -111,12 +111,9 @@ func TestOpen_PostgresColumnTypes(t *testing.T) {
 	}
 }
 
-// TestOpen_ConnectionPoolHandlesConcurrency (ADR-016): the single
-// connection ADR-003 chose was a SQLITE_BUSY mitigation. ADR-016 replaced it with
-// a small pool plus the pragmas that make a pool safe, so the property to pin is
-// not the number but the behaviour — concurrent readers and writers must all
-// succeed, which is exactly what a mis-sized pool or a missing busy timeout would
-// break.
+// TestOpen_ConnectionPoolHandlesConcurrency (ADR-016): the property to pin is
+// not the pool size but the behaviour — concurrent readers and writers must all
+// succeed, which a mis-sized pool would break.
 func TestOpen_ConnectionPoolHandlesConcurrency(t *testing.T) {
 	s, err := Open(testCfg(t))
 	if err != nil {

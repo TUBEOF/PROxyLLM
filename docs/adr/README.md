@@ -11,7 +11,7 @@ its identifier and its history stay.
 |---|---|---|
 | [ADR-001](ADR-001-go-stdlib.md) | Backend: Go + stdlib net/http | Accepted |
 | [ADR-002](ADR-002-react-vite-embed.md) | WebUI: React 18 + Vite + TS, embedded via go:embed | Accepted |
-| [ADR-003](ADR-003-sqlite-modernc.md) | Persistence: SQLite via modernc.org/sqlite | Accepted |
+| [ADR-003](ADR-003-postgresql.md) | Persistence: PostgreSQL via pgx | Accepted |
 | [ADR-004](ADR-004-ir-hub-and-spoke.md) | Translation: canonical IR hub-and-spoke | Accepted |
 | [ADR-005](ADR-005-routing-rule-model.md) | Routing: deterministic rule model | Accepted |
 | [ADR-006](ADR-006-test-strategy.md) | Testing: spec-derived golden fixtures, RED-GREEN | Accepted |
@@ -24,7 +24,7 @@ its identifier and its history stay.
 | [ADR-013](ADR-013-context-window-aware-fallbacks.md) | Context-window-aware fallbacks: `context_window_exceeded` class + pre-dispatch gate on the fallback walk | Accepted (gate superseded by ADR-014) |
 | [ADR-014](ADR-014-image-to-text-vision-fallback.md) | Image-to-text vision fallback: vision models describe the image, the routed model answers | Accepted |
 | [ADR-015](ADR-015-web-tool-emulation-resilience.md) | Web-tool emulation resilience: ordered account walk, bounded time, honest empty answers, per-account tracing | Accepted |
-| [ADR-016](ADR-016-scalability-and-concurrency.md) | Scalability and concurrency: SQLite pool, key-hash caching, lock splitting, emulation budgets | Accepted |
+| [ADR-016](ADR-016-scalability-and-concurrency.md) | Scalability and concurrency: PostgreSQL pool, key-hash caching, lock splitting, emulation budgets | Accepted |
 | [ADR-017](ADR-017-decision-models.md) | Decision models: a second IR operation class (System One / Jev, the OpenAI Decisions API) | Accepted (superseded by ADR-021) |
 | [ADR-018](ADR-018-vision-passthrough-and-analyze-image.md) | Vision pass-through + the `analyze_image` tool: blind-chain images substitute pre-dispatch; the model sends the image with its own prompt to a vision model | Accepted |
 | [ADR-019](ADR-019-trusted-proxy-forwarded-headers.md) | Trusted-proxy forwarded headers: the console's origin check honors `X-Forwarded-*` only from configured proxy CIDRs (`server.trusted_proxies`) | Accepted |
@@ -63,7 +63,7 @@ client ──▶ surface handler ──▶ router ──▶ executor ──▶ c
 | `internal/translate/ir` | The canonical request/response/event types every protocol translates through (one chat operation pair, ADR-021) |
 | `internal/translate/{anthropic,openai,ollama}` | One codec pair per protocol plus one streaming state machine per direction; `sse` is the shared event-stream reader and writer |
 | `internal/routing` | Chain resolution, strategies, health/cooldown, failure classification, the emulation loop, the trace |
-| `internal/storage` | SQLite schema, migrations, typed accessors, the settings KV |
+| `internal/storage` | PostgreSQL schema, migrations, typed accessors, the settings KV |
 | `internal/provider`, `internal/tools` | The provider contract and registry, its implementations, and the web-tool backends |
 | `internal/server`, `.../httpapi`, `.../webui` | Wiring, the client surfaces, the admin API and the embedded console |
 | `internal/reqlog`, `internal/observability` | The in-flight/broadcast log hub and the redaction layer every log call goes through |

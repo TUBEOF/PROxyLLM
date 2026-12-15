@@ -221,7 +221,7 @@ with the indexes the schema ships:
 | Read | Plan | Time |
 |---|---|---|
 | The unfiltered first page (what the poll runs) | index walk, stops at the limit | 0.02 ms |
-| The live-tail cursor feed | rowid seek | — |
+| The live-tail cursor feed | primary-key seek | — |
 | Filtered by model | index seek, then a sort of every match | 7 ms |
 | Filtered by provider and status | index seek, then a sort of every match | 16 ms |
 
