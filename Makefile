@@ -24,9 +24,18 @@ test-race:
 	go test -race $(GO_PKGS)
 
 # Conformance matrix against a MockServer started by testcontainers (needs
-# Docker; MOCKSERVER_URL/JAR are not consulted). ADR-027d.
+# Docker; MOCKSERVER_URL/JAR are not consulted). The disposable PostgreSQL and
+# Redis come from the compose `test` profile on ports that do not collide with
+# a development instance. ADR-027d.
+TEST_COMPOSE := docker compose -p proxyllm-test -f docker/compose.yaml --profile test
+TEST_DATABASE_URL := postgres://proxyllm:proxyllm@127.0.0.1:55432/proxyllm?sslmode=disable
+TEST_REDIS_URL := redis://127.0.0.1:56379/0
+
 test-e2e-container:
-	MOCKSERVER_CONTAINER=1 go test -race ./internal/e2e -run 'TestMatrix' -count=1
+	$(TEST_COMPOSE) up -d --wait postgres-test redis-test
+	@trap '$(TEST_COMPOSE) down -v --remove-orphans' EXIT; \
+		DATABASE_URL='$(TEST_DATABASE_URL)' REDIS_URL='$(TEST_REDIS_URL)' \
+		MOCKSERVER_CONTAINER=1 go test -race ./internal/e2e -run 'TestMatrix' -count=1
 
 # Installs the pinned linter into $(go env GOPATH)/bin. Needed once per machine
 # (and after every GOLANGCI_VERSION bump); `make lint` then works.
