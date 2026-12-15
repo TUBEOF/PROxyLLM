@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/provider/custom"
 	"github.com/tubeof/proxyllm/internal/storage"
@@ -88,8 +89,7 @@ func (r *fakeRegistry) Register(p provider.Provider) {
 // openStore opens a temp store with seeded provider rows.
 func openStore(t *testing.T, providerIDs ...string) *storage.Store {
 	t.Helper()
-	dir := t.TempDir()
-	s, err := storage.Open(config.StorageConfig{Path: dir + "/test.db"})
+	s, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("storage.Open: %v", err)
 	}
@@ -166,9 +166,11 @@ func TestSync_PreservesOperatorEdits(t *testing.T) {
 	}
 
 	m := mustGet(t, s, "custom-openai/model-x")
-	if string(m.Capabilities) != `{"vision":true}` || string(m.Compat) != `{"thinking_handling":"block"}` || m.Priority != 9 {
-		t.Errorf("operator edits were clobbered: %+v (caps=%s compat=%s)", m, m.Capabilities, m.Compat)
+	if m.Priority != 9 {
+		t.Errorf("operator priority was clobbered: %+v", m)
 	}
+	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"thinking_handling": "block"})
 	if state, err := s.GetModelSyncState(context.Background()); err != nil || state.Providers[0].Updated != 0 {
 		t.Errorf("no-op refresh counted as update: state=%+v err=%v", state, err)
 	}
@@ -453,12 +455,10 @@ func TestSync_OperatorContextWindowPinSurvives(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	m := mustGet(t, s, "custom-openai/glm-5.3-flash")
-	if string(m.Compat) != `{"thinking_handling":"block","context_window":131072}` {
-		t.Errorf("operator context pin was overwritten: %s", m.Compat)
-	}
-	if string(m.Capabilities) != `{"vision":true}` {
-		t.Errorf("operator capabilities blob was overwritten: %s", m.Capabilities)
-	}
+	assertBlob(t, "compat", string(m.Compat), map[string]any{
+		"thinking_handling": "block", "context_window": 131072,
+	})
+	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
 }
 
 // Review Focus 4: a manual-origin row with the same ID must never be
@@ -480,9 +480,8 @@ func TestSync_ManualRowNeverMerged(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	m := mustGet(t, s, "custom-openai/glm-5.3-flash")
-	if string(m.Compat) != `{"thinking_handling":"block"}` || string(m.Capabilities) != `{"tools":false}` {
-		t.Errorf("manual row was touched by detection: caps=%s compat=%s", m.Capabilities, m.Compat)
-	}
+	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"tools": false})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"thinking_handling": "block"})
 }
 
 // An existing synced row whose compat blob carries other keys but no
@@ -508,9 +507,7 @@ func TestSync_MergesContextWindowIntoPopulatedCompat(t *testing.T) {
 	assertBlob(t, "compat", string(m.Compat), map[string]any{
 		"thinking_handling": "block", "context_window": 1048576,
 	})
-	if string(m.Capabilities) != `{"vision":true}` {
-		t.Errorf("non-empty capabilities blob must not merge: %s", m.Capabilities)
-	}
+	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
 }
 
 // Repeated runs are idempotent: after detection has been persisted, the

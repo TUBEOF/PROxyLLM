@@ -104,46 +104,56 @@ func TestAdmins_UpdatePassword(t *testing.T) {
 
 // TestAdmins_EnsureFirstAdminParallelBootstrap: the count-then-insert race:
 // two concurrent first-admin bootstraps race the count-then-insert window —
-// SQLite serializes writers, but only inside ONE transaction. Exactly one
-// racer must win; the loser gets a conflict error, never a silent second
-// admin row.
+// READ COMMITTED alone would let both count zero, so the transaction locks
+// the table. Exactly one racer must win; the loser gets a conflict error,
+// never a silent second admin row.
 func TestAdmins_EnsureFirstAdminParallelBootstrap(t *testing.T) {
 	s := openTokenStore(t)
 	ctx := context.Background()
 
-	const racers = 2
-	errs := make([]error, racers)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := range racers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			errs[i] = s.EnsureFirstAdmin(ctx, fmt.Sprintf("admin-%d", i), fmt.Sprintf("operator-%d", i), "h")
-		}()
-	}
-	close(start)
-	wg.Wait()
-
-	wins := 0
-	for _, err := range errs {
-		if err == nil {
-			wins++
+	// Repeat the race: a single round can finish sequentially on a fast
+	// machine, which never enters the count-then-insert window. Each round
+	// starts all racers from one barrier and truncates the table in between.
+	const rounds, racers = 5, 8
+	for round := 0; round < rounds; round++ {
+		if _, err := s.db.ExecContext(ctx, `TRUNCATE webui_admins CASCADE`); err != nil {
+			t.Fatalf("round %d: reset admins: %v", round, err)
 		}
-	}
-	if wins != 1 {
-		t.Errorf("concurrent bootstrap: %d winners, want exactly 1 (errs: %v)", wins, errs)
-	}
+		errs := make([]error, racers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range racers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[i] = s.EnsureFirstAdmin(ctx,
+					fmt.Sprintf("admin-%d-%d", round, i),
+					fmt.Sprintf("operator-%d-%d", round, i), "h")
+			}()
+		}
+		close(start)
+		wg.Wait()
 
-	// The winner's row is the only row — the zero-admin window closed
-	// atomically.
-	n, err := s.CountAdmins(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Errorf("admin rows = %d, want exactly 1", n)
+		wins := 0
+		for _, err := range errs {
+			if err == nil {
+				wins++
+			}
+		}
+		if wins != 1 {
+			t.Fatalf("round %d: %d winners, want exactly 1 (errs: %v)", round, wins, errs)
+		}
+
+		// The winner's row is the only row — the zero-admin window closed
+		// atomically.
+		n, err := s.CountAdmins(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("round %d: admin rows = %d, want exactly 1", round, n)
+		}
 	}
 }
 

@@ -2,7 +2,7 @@
 // Playwright visual regression suite.
 //
 // It is a REAL assembly — no network mocking: the embedded SPA, the real
-// admin API, a real SQLite store seeded through the public storage APIs,
+// admin API, a real PostgreSQL store seeded through the public storage APIs,
 // and the real session/CSRF auth. The tests exercise the same code path a
 // browser operator sees.
 //
@@ -13,14 +13,18 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/routing"
 	"github.com/tubeof/proxyllm/internal/server"
 	"github.com/tubeof/proxyllm/internal/server/httpapi"
@@ -39,27 +43,38 @@ func pctPtr(v float64) *float64 { return &v }
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:4173", "listen address")
-	dbPath := flag.String("db", "", "SQLite path (default: temp dir, fresh seed per run)")
+	dbURL := flag.String("db", "", "PostgreSQL DSN (default: DATABASE_URL, else the local development instance)")
 	seedData := flag.Bool("seed", true, "seed representative data (false = empty-state store, only the admin account)")
 	flag.Parse()
 
-	if err := run(*addr, *dbPath, *seedData); err != nil {
+	if err := run(*addr, *dbURL, *seedData); err != nil {
 		fmt.Fprintln(os.Stderr, "fixturesrv:", err)
 		os.Exit(1)
 	}
 }
 
-func run(addr, dbPath string, seedData bool) error {
-	if dbPath == "" {
-		tmp, err := os.MkdirTemp("", "proxyllm-fixturesrv-*")
-		if err != nil {
-			return err
-		}
-		dbPath = tmp + "/fixture.db"
+func run(addr, dbURL string, seedData bool) error {
+	if dbURL == "" {
+		dbURL = pgtest.BaseURL()
 	}
+	// Every run seeds a brand-new schema: the fixture asserts on exact rows,
+	// so it must never inherit a previous run's state.
+	schema, dsn, err := pgtest.NewSchema(dbURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pgtest.DropSchema(dbURL, schema) }()
+
+	dataDir, err := os.MkdirTemp("", "proxyllm-fixturesrv-data-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dataDir) }()
 
 	cfg := config.Default()
 	cfg.Server.Addr = addr
+	cfg.Storage.URL = dsn
+	cfg.Storage.DataDir = dataDir
 
 	// Fixed master key: the fixture store is disposable and local-only, so
 	// a deterministic 32-byte key keeps runs reproducible (the same seed
@@ -69,7 +84,7 @@ func run(addr, dbPath string, seedData bool) error {
 		masterKey[i] = byte(i + 1)
 	}
 
-	store, err := storage.Open(config.StorageConfig{Path: dbPath})
+	store, err := storage.Open(cfg.Storage)
 	if err != nil {
 		return err
 	}
@@ -102,9 +117,22 @@ func run(addr, dbPath string, seedData bool) error {
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// Shut down cleanly so the deferred schema drop runs even when the
+	// Playwright runner terminates the process with SIGTERM.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+	}()
 	fmt.Fprintf(os.Stderr, "fixturesrv: listening on http://%s (admin %q / %q)\n",
 		addr, seedAdminUser, seedAdminPass)
-	return httpSrv.ListenAndServe()
+	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 // seed fills the store: the admin account always (login must work), and —

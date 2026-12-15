@@ -2,16 +2,17 @@
 
 PROxyLLM is one binary serving three client surfaces — OpenAI-compatible,
 Anthropic-compatible and native Ollama — with translation and routing in
-between, plus the operator console on the same port. All state lives in one
-data directory.
+between, plus the operator console on the same port. Rows live in
+PostgreSQL; a small data directory holds the envelope master key and
+uploaded logos.
 
 ## What you need
 
 | Path | Requirements |
 |---|---|
-| Container (recommended) | Docker with Compose v2 — no checkout, no toolchain |
-| From source | Go 1.27 or newer, and Node 26 or newer to build the console |
-| Prebuilt binary | A release archive for your OS/arch, see [deployment](deployment.md#binary-archives) |
+| Container (recommended) | Docker with Compose v2 — no checkout, no toolchain; the compose file includes PostgreSQL |
+| From source | Go 1.27 or newer, Node 26 or newer to build the console, and a reachable PostgreSQL 18 database |
+| Prebuilt binary | A release archive for your OS/arch, plus PostgreSQL, see [deployment](deployment.md#binary-archives) |
 
 ## Run it
 
@@ -66,12 +67,14 @@ first request through.
 On first start the process creates its data directory under the working
 directory it was started from (in the container, inside the bind mount):
 
-- `data/proxyllm.db` — the SQLite database, journal mode WAL, so
-  `-wal` and `-shm` sidecar files may appear next to it;
-- `data/master.key` — the envelope master key, generated with mode 0600.
+- `data/master.key` — the envelope master key, generated with mode 0600;
+- `data/logos/` — uploaded provider logos, once the operator adds them.
 
-Both paths are configuration (see [configuration](configuration.md)); both
-belong in the backup.
+The database schema is created and migrated at startup; there is no SQL
+file to import. The database itself is configured with `DATABASE_URL`
+(`postgres://user:pass@host:5432/proxyllm?sslmode=disable`); the compose
+file wires it to the PostgreSQL service it starts. Both the master key and
+the database belong in the backup — one without the other is not a restore.
 
 ## Create an API key
 
@@ -165,9 +168,11 @@ editing and testing accounts is covered in
 
 - **Keep the master key.** It seals provider credentials at rest, signs
   console sessions and derives the client-key MAC, so it must survive every
-  upgrade and it is immutable in this release. Back up the data directory
-  and the key together — one without the other is not a restore. See
-  [the master key](configuration.md#master-key).
+  upgrade and it is immutable in this release. Back up the PostgreSQL
+  database and the data directory holding the key together — one without
+  the other is not a restore. See
+  [the master key](configuration.md#master-key) and
+  [deployment](deployment.md#operations).
 - **Web-tool emulation needs an account.** `web_search`/`web_fetch`
   emulation is inactive until a web-tool account exists in the console or
   `PROXYLLM_FIRECRAWL_API_KEY` is set; without either, emulated tool

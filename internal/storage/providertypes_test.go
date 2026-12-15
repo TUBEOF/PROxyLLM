@@ -5,11 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"path/filepath"
 	"testing"
-
-	_ "modernc.org/sqlite" // fixture opens the raw sqlite driver for the v2 database
 )
 
 // Spec: ADR-009 — routing rules carry a per-rule strategy ("" = inherit the
@@ -112,23 +108,22 @@ func TestRoutingRule_InvalidStrategyRejected(t *testing.T) {
 }
 
 func TestRoutingRules_MigrationFromV2(t *testing.T) {
-	// A v2 database (pre-strategy) must upgrade in place: opening the store
-	// runs migration v3, existing rules survive with strategy "" (inherit).
-	// The fixture builds a REAL v2 database by applying migrations v1+v2
-	// only (the in-package migrations list is the shipped sequence; v3 is
-	// the last entry) and inserting a rule directly — no synthetic DDL that
-	// could drift from the shipped schema.
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "test.db")
+	// A database that predates the newest migration must upgrade in place:
+	// opening the store applies the last entry, existing rules survive with
+	// strategy "" (inherit). The fixture builds the database by applying the
+	// shipped migrations except the last one (the in-package list is the
+	// sequence) and inserting a rule directly — no synthetic DDL that could
+	// drift from the shipped schema.
+	cfg := testCfg(t)
 
-	raw, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)", dbPath))
+	raw, err := sql.Open("pgx", cfg.URL)
 	if err != nil {
 		t.Fatalf("fixture: open raw db: %v", err)
 	}
 	if err := raw.Ping(); err != nil {
 		t.Fatalf("fixture: ping: %v", err)
 	}
-	for _, m := range migrations[:len(migrations)-1] { // v1 + v2, NOT v3
+	for _, m := range migrations[:len(migrations)-1] {
 		if _, err := raw.Exec(m); err != nil {
 			t.Fatalf("fixture: apply migration: %v", err)
 		}
@@ -137,27 +132,27 @@ func TestRoutingRules_MigrationFromV2(t *testing.T) {
 	// the fixture must mirror that exact bootstrap.
 	if _, err := raw.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    INTEGER PRIMARY KEY,
-		applied_at INTEGER NOT NULL)`); err != nil {
+		applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
 		t.Fatalf("fixture: create schema_migrations: %v", err)
 	}
 	for v := 1; v <= len(migrations)-1; v++ {
-		if _, err := raw.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, 0)`, v); err != nil {
+		if _, err := raw.Exec(`INSERT INTO schema_migrations (version) VALUES ($1)`, v); err != nil {
 			t.Fatalf("fixture: record version %d: %v", v, err)
 		}
 	}
 	if _, err := raw.Exec(`INSERT INTO routing_rules (id, match_model, match_capabilities, chain, priority, enabled)
-		VALUES ('rule-pre', 'claude-*', '{}', '["codex-1","ollama-1"]', 0, 1)`); err != nil {
-		t.Fatalf("fixture: seed pre-v3 rule: %v", err)
+		VALUES ('rule-pre', 'claude-*', '{}', '["codex-1","ollama-1"]', 0, TRUE)`); err != nil {
+		t.Fatalf("fixture: seed pre-migration rule: %v", err)
 	}
 	if err := raw.Close(); err != nil {
 		t.Fatalf("fixture: close raw db: %v", err)
 	}
 
-	// Reopen through the store: migrate() must apply v3 to the populated
-	// table without touching existing rows.
-	s, err := Open(testCfg(dbPath))
+	// Reopen through the store: migrate() must apply the pending entry to the
+	// populated table without touching existing rows.
+	s, err := Open(cfg)
 	if err != nil {
-		t.Fatalf("Open on v2 database: %v (migration v3 must apply cleanly)", err)
+		t.Fatalf("Open on the older database: %v (the pending migration must apply cleanly)", err)
 	}
 	defer func() { _ = s.Close() }()
 

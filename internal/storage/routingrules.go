@@ -52,13 +52,9 @@ func (s *Store) PutRoutingRule(ctx context.Context, r RoutingRule) error {
 	if err != nil {
 		return fmt.Errorf("storage: encode chain: %w", err)
 	}
-	enabled := 0
-	if r.Enabled {
-		enabled = 1
-	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO routing_rules (id, match_model, match_capabilities, chain, priority, enabled, strategy)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT(id) DO UPDATE SET
 			match_model        = excluded.match_model,
 			match_capabilities = excluded.match_capabilities,
@@ -66,14 +62,14 @@ func (s *Store) PutRoutingRule(ctx context.Context, r RoutingRule) error {
 			priority           = excluded.priority,
 			enabled            = excluded.enabled,
 			strategy           = excluded.strategy`,
-		r.ID, r.MatchModel, string(r.MatchCapabilities), string(chain), r.Priority, enabled, r.Strategy)
+		r.ID, r.MatchModel, string(r.MatchCapabilities), string(chain), r.Priority, r.Enabled, r.Strategy)
 	return err
 }
 
 // ListRoutingRules returns all rules in deterministic order: priority
 // descending, ID ascending as the tie-break. The router depends on this
 // stability — equal-priority rules must never resolve in insertion-order
-// accidents (SQLite's physical row order is not a contract).
+// accidents (a table's physical row order is not a contract).
 func (s *Store) ListRoutingRules(ctx context.Context) ([]RoutingRule, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, match_model, match_capabilities, chain, priority, enabled, strategy
@@ -88,15 +84,13 @@ func (s *Store) ListRoutingRules(ctx context.Context) ([]RoutingRule, error) {
 	for rows.Next() {
 		var r RoutingRule
 		var caps, chain string
-		var enabled int
 		var matchModel, strategy sql.NullString
-		if err := rows.Scan(&r.ID, &matchModel, &caps, &chain, &r.Priority, &enabled, &strategy); err != nil {
+		if err := rows.Scan(&r.ID, &matchModel, &caps, &chain, &r.Priority, &r.Enabled, &strategy); err != nil {
 			return nil, err
 		}
 		r.MatchModel = matchModel.String
 		r.Strategy = strategy.String
 		r.MatchCapabilities = json.RawMessage(caps)
-		r.Enabled = enabled != 0
 		if err := json.Unmarshal([]byte(chain), &r.Chain); err != nil {
 			return nil, fmt.Errorf("storage: decode chain of rule %s: %w", r.ID, err)
 		}
@@ -107,7 +101,7 @@ func (s *Store) ListRoutingRules(ctx context.Context) ([]RoutingRule, error) {
 
 // DeleteRoutingRule removes one rule. Missing rows are ErrNotFound.
 func (s *Store) DeleteRoutingRule(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM routing_rules WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM routing_rules WHERE id = $1`, id)
 	if err != nil {
 		return err
 	}

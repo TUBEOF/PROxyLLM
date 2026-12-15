@@ -153,7 +153,7 @@ func run() error {
 				"provider tokens and client keys from before do not decrypt. Restore the previous "+
 				"key file (PROXYLLM_MASTER_KEY works too), delete the stale credentials in the "+
 				"console, or reset the database.",
-				"store", cfg.Storage.Path)
+				"data_dir", cfg.Storage.DataDir)
 		}
 	}
 	envelope, err := storage.NewEnvelope(masterKey)

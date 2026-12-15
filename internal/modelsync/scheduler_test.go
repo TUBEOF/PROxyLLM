@@ -7,14 +7,14 @@ import (
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/storage"
 )
 
 func schedulerStore(t *testing.T) *storage.Store {
 	t.Helper()
-	dir := t.TempDir()
-	st, err := storage.Open(config.StorageConfig{Path: dir + "/sched.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("storage.Open: %v", err)
 	}

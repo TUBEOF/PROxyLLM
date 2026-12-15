@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/server/webui"
 	"github.com/tubeof/proxyllm/internal/storage"
 )
@@ -30,7 +31,7 @@ func TestFirecrawlUsageProbe_UsesTheTypeSettingsBaseURL(t *testing.T) {
 	}))
 	defer fc.Close()
 
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

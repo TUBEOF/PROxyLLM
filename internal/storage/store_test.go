@@ -2,22 +2,23 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 )
 
-// Spec: ADR-003 — SQLite via modernc.org/sqlite, WAL journal mode, foreign
+// Spec: PostgreSQL via pgx, timestamptz/jsonb/boolean column types, foreign
 // keys ON; migrations are ordered, append-only, and run exactly once (tracked
-// in schema_migrations). ADR-016 replaced ADR-003's single connection with a
-// small pool (see TestOpen_ConnectionPoolHandlesConcurrency).
+// in schema_migrations). ADR-016 sizes the connection pool (see
+// TestOpen_ConnectionPoolHandlesConcurrency).
 
 func TestOpen_MigrationsApplied(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(testCfg(filepath.Join(dir, "test.db")))
+	s, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -44,8 +45,7 @@ func TestOpen_MigrationsApplied(t *testing.T) {
 }
 
 func TestOpen_MigrationsRunExactlyOnce(t *testing.T) {
-	dir := t.TempDir()
-	cfg := testCfg(filepath.Join(dir, "test.db"))
+	cfg := testCfg(t)
 	s, err := Open(cfg)
 	if err != nil {
 		t.Fatalf("first Open: %v", err)
@@ -70,28 +70,44 @@ func TestOpen_MigrationsRunExactlyOnce(t *testing.T) {
 	}
 }
 
-func TestOpen_WALAndForeignKeys(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(testCfg(filepath.Join(dir, "test.db")))
+// TestOpen_PostgresColumnTypes pins the schema mapping: unix-second fields
+// arrive as timestamptz, JSON blobs as jsonb, flags as boolean, and identity
+// columns as bigint. A future port that quietly stores strings again would
+// lose ordering, range filtering and JSON validation.
+func TestOpen_PostgresColumnTypes(t *testing.T) {
+	s, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer func() { _ = s.Close() }()
 
-	var journalMode string
-	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&journalMode); err != nil {
-		t.Fatal(err)
+	columns := []struct{ table, column, want string }{
+		{"request_logs", "ts", "timestamp with time zone"},
+		{"request_logs", "id", "bigint"},
+		{"request_logs", "usage", "jsonb"},
+		{"request_child_logs", "ts", "timestamp with time zone"},
+		{"request_payloads", "ts", "timestamp with time zone"},
+		{"webui_sessions", "last_seen_at", "timestamp with time zone"},
+		{"providers", "enabled", "boolean"},
+		{"providers", "config", "jsonb"},
+		{"client_keys", "revoked", "boolean"},
+		{"routing_rules", "enabled", "boolean"},
+		{"routing_rules", "chain", "jsonb"},
+		{"usage_daily", "requests", "bigint"},
 	}
-	if journalMode != "wal" {
-		t.Errorf("journal mode: got %q want wal", journalMode)
-	}
-
-	var fk int
-	if err := s.db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil {
-		t.Fatal(err)
-	}
-	if fk != 1 {
-		t.Errorf("foreign_keys: got %d want 1", fk)
+	for _, c := range columns {
+		var got string
+		if err := s.db.QueryRow(`
+			SELECT data_type FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			  AND table_name = $1 AND column_name = $2`,
+			c.table, c.column).Scan(&got); err != nil {
+			t.Errorf("%s.%s: %v", c.table, c.column, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("%s.%s type = %q, want %q", c.table, c.column, got, c.want)
+		}
 	}
 }
 
@@ -102,8 +118,7 @@ func TestOpen_WALAndForeignKeys(t *testing.T) {
 // succeed, which is exactly what a mis-sized pool or a missing busy timeout would
 // break.
 func TestOpen_ConnectionPoolHandlesConcurrency(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(testCfg(filepath.Join(dir, "test.db")))
+	s, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -152,7 +167,7 @@ func TestOpen_ConnectionPoolHandlesConcurrency(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		t.Errorf("concurrent access failed (a SQLITE_BUSY or a too-small pool would surface here): %v", err)
+		t.Errorf("concurrent access failed (a too-small pool would surface here): %v", err)
 	}
 
 	rows, err := s.ListRequestLogs(ctx, writers*each+1)
@@ -165,8 +180,7 @@ func TestOpen_ConnectionPoolHandlesConcurrency(t *testing.T) {
 }
 
 func TestCRUD_ProviderAndModel(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(testCfg(filepath.Join(dir, "test.db")))
+	s, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -192,7 +206,24 @@ func TestCRUD_ProviderAndModel(t *testing.T) {
 	}
 }
 
-// testCfg returns a StorageConfig for a temp-dir database.
-func testCfg(path string) config.StorageConfig {
-	return config.StorageConfig{Path: path}
+// jsonEquivalent reports whether got and want carry the same JSON value.
+// jsonb normalizes whitespace and key order on the way through the database,
+// so byte equality is not the storage contract.
+func jsonEquivalent(t *testing.T, got, want []byte) bool {
+	t.Helper()
+	var g, w any
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("stored value is not JSON: %v (%s)", err, got)
+	}
+	if err := json.Unmarshal(want, &w); err != nil {
+		t.Fatalf("expected value is not JSON: %v (%s)", err, want)
+	}
+	return reflect.DeepEqual(g, w)
+}
+
+// testCfg returns a StorageConfig over a fresh, isolated PostgreSQL schema
+// plus a temp data directory.
+func testCfg(t *testing.T) config.StorageConfig {
+	t.Helper()
+	return config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()}
 }

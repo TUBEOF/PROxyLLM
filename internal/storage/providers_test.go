@@ -26,7 +26,7 @@ func TestEnsureProvider_RoundTrip(t *testing.T) {
 	}
 
 	var typ, name string
-	err := s.db.QueryRow(`SELECT type, name FROM providers WHERE id = ?`, "mock-main").Scan(&typ, &name)
+	err := s.db.QueryRow(`SELECT type, name FROM providers WHERE id = $1`, "mock-main").Scan(&typ, &name)
 	if err != nil {
 		t.Fatalf("select provider: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestEnsureProvider_TypeConflict(t *testing.T) {
 	}
 	// The original row is untouched.
 	var typ, name string
-	if err := s.db.QueryRow(`SELECT type, name FROM providers WHERE id = ?`, "mock-main").Scan(&typ, &name); err != nil {
+	if err := s.db.QueryRow(`SELECT type, name FROM providers WHERE id = $1`, "mock-main").Scan(&typ, &name); err != nil {
 		t.Fatal(err)
 	}
 	if typ != "custom" || name != "Mock Main" {
@@ -85,7 +85,7 @@ func TestEnsureProvider_NameUpdate(t *testing.T) {
 		t.Fatalf("EnsureProvider (name update): %v", err)
 	}
 	var name string
-	if err := s.db.QueryRow(`SELECT name FROM providers WHERE id = ?`, "mock-main").Scan(&name); err != nil {
+	if err := s.db.QueryRow(`SELECT name FROM providers WHERE id = $1`, "mock-main").Scan(&name); err != nil {
 		t.Fatal(err)
 	}
 	if name != "New Name" {

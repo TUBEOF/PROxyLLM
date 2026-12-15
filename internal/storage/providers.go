@@ -23,11 +23,11 @@ func (s *Store) EnsureProvider(ctx context.Context, id, providerType, name strin
 	// Reject a type change rather than overwrite: re-typing invalidates
 	// the provider's config/token rows and must be an explicit decision.
 	var existing string
-	err := s.db.QueryRowContext(ctx, `SELECT type FROM providers WHERE id = ?`, id).Scan(&existing)
+	err := s.db.QueryRowContext(ctx, `SELECT type FROM providers WHERE id = $1`, id).Scan(&existing)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		_, err := s.db.ExecContext(ctx,
-			`INSERT INTO providers (id, type, name) VALUES (?, ?, ?)`,
+			`INSERT INTO providers (id, type, name) VALUES ($1, $2, $3)`,
 			id, providerType, name)
 		return err
 	case err != nil:
@@ -37,6 +37,6 @@ func (s *Store) EnsureProvider(ctx context.Context, id, providerType, name strin
 			id, existing, providerType)
 	}
 
-	_, err = s.db.ExecContext(ctx, `UPDATE providers SET name = ? WHERE id = ?`, name, id)
+	_, err = s.db.ExecContext(ctx, `UPDATE providers SET name = $1 WHERE id = $2`, name, id)
 	return err
 }

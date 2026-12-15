@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"encoding/json"
-	"strings"
 )
 
 // ChildLog is one persisted sub-operation of a request (Logs page):
@@ -69,13 +68,13 @@ func (s *Store) InsertChildLogs(ctx context.Context, parentID int64, ops []Child
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// RETURNING id (SQLite ≥ 3.35) rather than LastInsertId: one statement per
-	// op either way, and the allocated id arrives with the row it belongs to
-	// instead of being read back off a shared connection (wrong if anything
-	// else wrote in between).
+	// RETURNING id rather than LastInsertId: one statement per op either way,
+	// and the allocated id arrives with the row it belongs to instead of being
+	// read back off a shared connection (wrong if anything else wrote in
+	// between).
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO request_child_logs (parent_id, ts, kind, provider_id, model, from_ref, to_ref, detail, latency_ms, usage)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES ($1, to_timestamp($2::bigint), $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING id`)
 	if err != nil {
 		return nil, err
@@ -103,25 +102,17 @@ func (s *Store) InsertChildLogs(ctx context.Context, parentID int64, ops []Child
 
 // ListChildLogsForParents returns each parent's sub-operations, keyed by
 // parent id, in insertion order. One query for a whole page of parents —
-// never one query per row. An empty parent list issues no query (SQLite has
-// no empty IN list), and a parent with no children is simply absent from
-// the map.
+// never one query per row. An empty parent list issues no query, and a
+// parent with no children is simply absent from the map.
 func (s *Store) ListChildLogsForParents(ctx context.Context, parentIDs []int64) (map[int64][]ChildLog, error) {
 	out := map[int64][]ChildLog{}
 	if len(parentIDs) == 0 {
 		return out, nil
 	}
 
-	// Placeholders are generated from the arg count only — no user text
-	// enters the SQL string.
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(parentIDs)), ",")
-	q := `SELECT id, parent_id, ts, kind, provider_id, model, from_ref, to_ref, detail, latency_ms, usage FROM request_child_logs WHERE parent_id IN (` + placeholders + `) ORDER BY id` //nolint:gosec // placeholders are fixed literals; values stay bound args
-	args := make([]any, 0, len(parentIDs))
-	for _, id := range parentIDs {
-		args = append(args, id)
-	}
-
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, parent_id, EXTRACT(EPOCH FROM ts)::bigint, kind, provider_id, model, from_ref, to_ref, detail, latency_ms, usage
+		 FROM request_child_logs WHERE parent_id = ANY($1::bigint[]) ORDER BY id`, parentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -158,11 +149,11 @@ type WebToolCount struct {
 func (s *Store) WebToolCallCounts(ctx context.Context) (map[string]WebToolCount, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT COALESCE(provider_id, ''),
-		        CASE WHEN detail LIKE 'error%' THEN 1 ELSE 0 END AS failed,
+		        CASE WHEN detail ILIKE 'error%' THEN 1 ELSE 0 END AS failed,
 		        COUNT(*)
 		 FROM request_child_logs
 		 WHERE kind = 'emulated_tool' AND to_ref IN ('web_search', 'web_fetch')
-		 GROUP BY provider_id, failed`)
+		 GROUP BY provider_id, CASE WHEN detail ILIKE 'error%' THEN 1 ELSE 0 END`)
 	if err != nil {
 		return nil, err
 	}

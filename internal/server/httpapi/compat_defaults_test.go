@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/routing"
 	"github.com/tubeof/proxyllm/internal/storage"
 )
@@ -112,7 +113,7 @@ func TestCompatFor_CacheControlDefault(t *testing.T) {
 // The full path: compatFor on a seeded thinking-capable model row with NO
 // compat blob yields map-to-reasoning-effort.
 func TestCompatFor_RowWithoutBlob(t *testing.T) {
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -145,7 +146,7 @@ func TestCompatFor_RowWithoutBlob(t *testing.T) {
 // compat blob is what the policy resolution consumes.
 func seedCompatModel(t *testing.T, providerID, modelID string, caps, compat json.RawMessage) *storage.Store {
 	t.Helper()
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -243,7 +244,7 @@ func TestCompatFor_AliasResolvesOneHopOnly(t *testing.T) {
 // model is not an unconfigured one. A nil router is the fixture/test shape and
 // must not panic.
 func TestCompatFor_MissingRowTakesDerivedDefaults(t *testing.T) {
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

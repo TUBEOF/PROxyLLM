@@ -5,19 +5,35 @@
 #   PROXYLLM_DEV_KEY=pk_... docker compose -f docker/dev-compose.yaml up --build
 #
 # Create the key in the console (http://localhost:8080) after bootstrap, then
-# export it. The proxy's data directory is a named volume.
+# export it. The rows live in the postgres service; the proxy's data
+# directory (master key) is ephemeral inside the container.
 name: proxyllm-dev
 
 services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: proxyllm
+      POSTGRES_PASSWORD: proxyllm
+      POSTGRES_DB: proxyllm
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proxyllm -d proxyllm"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   proxy:
     build:
       context: ..
       dockerfile: docker/Dockerfile
     ports:
       - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       PROXYLLM_SERVER_ADDR: ":8080"
-      PROXYLLM_STORAGE_PATH: /data/proxyllm.db
+      DATABASE_URL: "postgres://proxyllm:proxyllm@postgres:5432/proxyllm?sslmode=disable"
       # Development-only master key. NEVER use this value outside this stack.
       PROXYLLM_MASTER_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
       PROXYLLM_LOG_LEVEL: debug

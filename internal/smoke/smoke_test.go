@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/provider/codex"
 	"github.com/tubeof/proxyllm/internal/storage"
@@ -94,7 +95,7 @@ func newSmokeStore(t *testing.T) *storage.Store {
 	if err != nil {
 		t.Fatalf("smoke envelope: %v", err)
 	}
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/smoke.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("smoke store: %v", err)
 	}

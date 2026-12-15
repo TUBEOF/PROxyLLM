@@ -1,7 +1,8 @@
-# PROxyLLM deployment — single service, single data directory.
+# PROxyLLM deployment — the proxy plus its PostgreSQL database.
 #
-# Runs the published multi-arch image (amd64 + arm64). Copy it out of the
-# checkout (or curl it from the repo) and adjust to taste:
+# Runs the published multi-arch image (amd64 + arm64) and a PostgreSQL 18
+# service. Copy it out of the checkout (or curl it from the repo) and adjust
+# to taste:
 #
 #   docker compose up -d
 #
@@ -13,6 +14,24 @@
 name: proxyllm
 
 services:
+  postgres:
+    image: postgres:18
+    environment:
+      # Local-development default. Change the password before exposing the
+      # stack and keep DATABASE_URL below in sync.
+      POSTGRES_USER: proxyllm
+      POSTGRES_PASSWORD: proxyllm
+      POSTGRES_DB: proxyllm
+    volumes:
+      # The database rows. Back this volume up together with ./data.
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proxyllm -d proxyllm"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   proxyllm:
     # Pin a release tag for reproducible deployments; :latest tracks the
     # newest release. IMAGE overrides the default for local development.
@@ -26,12 +45,16 @@ services:
     user: "0:0"
     ports:
       - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
-      # The only writable path: SQLite DB + envelope master key live here.
-      # Back this directory up — together the two files are the full state.
+      # The proxy's writable state: envelope master key + uploaded logos.
+      # Back this directory up together with the pgdata volume.
       - ./data:/data
     environment:
       PROXYLLM_SERVER_ADDR: ":8080"
+      DATABASE_URL: "postgres://proxyllm:proxyllm@postgres:5432/proxyllm?sslmode=disable"
       # Optional overrides — see docs/configuration.md:
       # PROXYLLM_LOG_LEVEL: "info"
       # PROXYLLM_LOG_FORMAT: "json"
@@ -51,3 +74,6 @@ services:
       retries: 3
       start_period: 5s
     restart: unless-stopped
+
+volumes:
+  pgdata:

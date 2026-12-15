@@ -245,3 +245,31 @@ func mustChildren(t *testing.T, s *Store, parent int64) []ChildLog {
 	}
 	return byParent[parent]
 }
+
+// TestWebToolCallCounts_FailurePrefixIsCaseInsensitive pins the failure
+// contract through PostgreSQL's case-sensitive LIKE: a detail that starts
+// with "Error" is the same failed-call marker as "error", which the
+// case-insensitive comparison the lookup replaced treated as one.
+func TestWebToolCallCounts_FailurePrefixIsCaseInsensitive(t *testing.T) {
+	s := openTokenStore(t)
+	ctx := context.Background()
+	parent := seedRequestLog(t, s, 1760000000)
+
+	ops := []ChildLog{
+		{Kind: "emulated_tool", ProviderID: "acc-a", ToRef: "web_search", Detail: `query "golang" → 1 result(s)`, TS: 1760000001},
+		{Kind: "emulated_tool", ProviderID: "acc-a", ToRef: "web_fetch", Detail: "Error: upstream returned 500", TS: 1760000002},
+		{Kind: "emulated_tool", ProviderID: "acc-a", ToRef: "web_search", Detail: "error: timeout", TS: 1760000003},
+	}
+	if _, err := s.InsertChildLogs(ctx, parent, ops); err != nil {
+		t.Fatalf("InsertChildLogs: %v", err)
+	}
+
+	counts, err := s.WebToolCallCounts(ctx)
+	if err != nil {
+		t.Fatalf("WebToolCallCounts: %v", err)
+	}
+	got := counts["acc-a"]
+	if got.OK != 1 || got.Failed != 2 {
+		t.Errorf("counts = %+v, want 1 ok / 2 failed (uppercase Error is a failure marker)", got)
+	}
+}

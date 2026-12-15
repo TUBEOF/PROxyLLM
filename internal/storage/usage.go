@@ -30,13 +30,13 @@ func (s *Store) IncrUsageDaily(ctx context.Context, u UsageDaily) error {
 		INSERT INTO usage_daily
 			(day, client_key_id, provider_id, model,
 			 input_tokens, output_tokens, cache_read_tokens, requests, failures)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT(day, client_key_id, provider_id, model) DO UPDATE SET
-			input_tokens      = input_tokens      + excluded.input_tokens,
-			output_tokens     = output_tokens     + excluded.output_tokens,
-			cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
-			requests          = requests          + excluded.requests,
-			failures          = failures          + excluded.failures`,
+			input_tokens      = usage_daily.input_tokens      + excluded.input_tokens,
+			output_tokens     = usage_daily.output_tokens     + excluded.output_tokens,
+			cache_read_tokens = usage_daily.cache_read_tokens + excluded.cache_read_tokens,
+			requests          = usage_daily.requests          + excluded.requests,
+			failures          = usage_daily.failures          + excluded.failures`,
 		u.Day, u.ClientKeyID, u.ProviderID, u.Model,
 		u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.Requests, u.Failures)
 	return err
@@ -50,7 +50,7 @@ func (s *Store) QueryUsageDaily(ctx context.Context, dayFrom, dayTo string) ([]U
 		SELECT day, client_key_id, provider_id, model,
 		       input_tokens, output_tokens, cache_read_tokens, requests, failures
 		FROM usage_daily
-		WHERE day >= ? AND day <= ?
+		WHERE day >= $1 AND day <= $2
 		ORDER BY day ASC, client_key_id ASC, provider_id ASC, model ASC`,
 		dayFrom, dayTo)
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *Store) QueryUsageDailyByProvider(ctx context.Context, providerID, dayFr
 		SELECT day, client_key_id, provider_id, model,
 		       input_tokens, output_tokens, cache_read_tokens, requests, failures
 		FROM usage_daily
-		WHERE provider_id = ? AND day >= ? AND day <= ?
+		WHERE provider_id = $1 AND day >= $2 AND day <= $3
 		ORDER BY day ASC, client_key_id ASC, provider_id ASC, model ASC`,
 		providerID, dayFrom, dayTo)
 	if err != nil {
