@@ -1,7 +1,7 @@
 {
   "name": "PROxyLLM Console Design System",
-  "version": "2.1.0",
-  "description": "The design system of the PROxyLLM console: a dark-only operational interface on a near-black canvas with one green accent for health and action, glass surfaces, Plus Jakarta Sans headings over Inter body text, and JetBrains Mono for numbers. Coupled to DESIGN.md; colors_and_type.css holds the values.",
+  "version": "3.0.0",
+  "description": "The design system of the PROxyLLM console: a dark-only operational interface on a near-black canvas with one green accent for action and focus, a separate green tone for healthy status, glass surfaces, Plus Jakarta Sans headings over Inter body text, and JetBrains Mono for numbers. Coupled to DESIGN.md; colors_and_type.css holds the values.",
   "mode": "dark-only",
   "sources": {
     "rules": "DESIGN.md",
@@ -52,11 +52,11 @@
       "accent": {
         "value": "oklch(78% 0.20 144)",
         "srgb": "#56d75b",
-        "role": "action, focus, links, healthy status, the sidebar dot"
+        "role": "action, focus, links, selected controls, active nav — never status, data or decoration"
       },
       "accent-dim": {
         "value": "oklch(78% 0.20 144 / 12%)",
-        "role": "soft accent fill: chips, icon circles, menu hover"
+        "role": "soft fill for a control hover or a selected control"
       }
     },
     "primary": {
@@ -124,9 +124,9 @@
     },
     "status": {
       "up": {
-        "value": "var(--primary-500)",
-        "srgb": "#56d75b",
-        "role": "2xx, healthy, online"
+        "value": "oklch(72% 0.16 152)",
+        "srgb": "#42c070",
+        "role": "2xx, healthy, online — status only, never an action"
       },
       "warn": {
         "value": "oklch(78% 0.15 75)",
@@ -136,7 +136,7 @@
       "down": {
         "value": "oklch(60% 0.20 25)",
         "srgb": "#de3b3d",
-        "role": "5xx, failed, destructive"
+        "role": "5xx, failed"
       },
       "paused": {
         "value": "oklch(62% 0.015 250)",
@@ -149,22 +149,29 @@
         "role": "informational: sub-operations, capability fallbacks, image captions"
       }
     },
+    "action": {
+      "danger": {
+        "value": "oklch(60% 0.20 25)",
+        "srgb": "#de3b3d",
+        "role": "destructive action only — an action role, never a status reading"
+      }
+    },
     "data": {
       "chart-line": {
-        "value": "var(--primary-500)",
-        "role": "the single data series"
+        "value": "var(--neutral-300)",
+        "role": "the single data series — neutral, never the action accent"
       },
       "chart-area": {
-        "value": "oklch(78% 0.20 144 / 18%)",
+        "value": "oklch(81% 0.012 250 / 18%)",
         "role": "fill under a sparkline"
       },
       "chart-2": {
-        "value": "var(--neutral-400)",
-        "role": "comparison series — neutral, never a second accent"
+        "value": "var(--neutral-500)",
+        "role": "comparison series"
       },
       "metric-pos": {
-        "value": "var(--primary-500)",
-        "role": "positive delta"
+        "value": "var(--status-up)",
+        "role": "positive delta — a reading of state"
       },
       "metric-neg": {
         "value": "oklch(60% 0.20 25)",
@@ -181,8 +188,8 @@
     },
     "app_surface": {
       "rail": {
-        "value": "oklch(70% 0.17 143 / 72%)",
-        "role": "request-log tree rail: parent to sub-operation"
+        "value": "oklch(56% 0.020 250 / 72%)",
+        "role": "request-log tree rail: neutral structure, parent to sub-operation"
       },
       "text": {
         "value": "var(--neutral-300)",
@@ -210,16 +217,21 @@
         "role": "numbers, ids, client keys, timestamps, pills"
       },
       "sizes": {
-        "xs": "12px",
+        "xs": "13px",
         "sm": "14px",
-        "base": "16px"
+        "base": "16px",
+        "md": "18px",
+        "lg": "22px",
+        "xl": "26px",
+        "2xl": "32px"
       },
+      "minimum": "13px — the type scale ends here; chips, log rows, table meta and sidebar labels all use it",
       "measured_sizes": {
         "page_title": "26px",
-        "kpi_value": "34px",
+        "kpi_value": "32px",
         "login_title": "22px",
         "modal_title": "18px",
-        "drawer_title": "17px"
+        "drawer_title": "18px"
       },
       "weights": {
         "regular": 400,
@@ -232,33 +244,27 @@
       "numeric_features": "font-feature-settings: \"tnum\" 1 on .num"
     },
     "spacing": {
-      "base": "4px",
-      "rhythm": [
-        2,
-        4,
-        6,
-        8,
-        10,
-        12,
-        14,
-        16,
-        18,
-        20,
-        22,
-        24,
-        28,
-        32,
-        36,
-        40
-      ],
-      "page_gutter": "24px",
-      "widget_gap": "16px",
-      "table_cell": "13px 16px",
-      "widget_padding": "14px 18px head, 18px body",
+      "scale": {
+        "1": "2px",
+        "2": "4px",
+        "3": "8px",
+        "4": "12px",
+        "5": "16px",
+        "6": "20px",
+        "7": "24px",
+        "8": "32px",
+        "9": "40px"
+      },
+      "rule": "Gaps, padding and margins use --space-1 … --space-9 only; component geometry (control heights, icon sizes, column caps) stays local to its rule.",
+      "page_gutter": "var(--space-7)",
+      "widget_gap": "var(--space-5)",
+      "table_cell": "var(--space-4) var(--space-5)",
+      "widget_padding": "var(--space-5) var(--space-6) head, var(--space-6) body",
       "topbar": "72px",
       "sidebar": "240px, collapsed 64px"
     },
     "radius": {
+      "xs": "4px",
       "sm": "6px",
       "md": "8px",
       "lg": "12px",
@@ -365,7 +371,7 @@
   "components": {
     "app_shell": {
       "grid": "sidebar + content; sidebar 240px (collapsed 64px), topbar 72px, then the routed page",
-      "sidebar": ".sidebar, .sidebar-brand (accent dot + wordmark), .sidebar-section, .sidebar-link with .active accent indicator",
+      "sidebar": ".sidebar, .sidebar-brand (neutral dot + wordmark), .sidebar-section, .sidebar-link with .active accent indicator",
       "topbar": ".topbar, sticky, glass (blur 2.5px + inset highlight), collapse toggle + account avatar"
     },
     "button": {
@@ -387,9 +393,9 @@
         "hover": "accent glow"
       },
       "danger": {
-        "text": "var(--status-down)",
-        "bg": "color-mix(in oklch, var(--status-down) 10%, transparent)",
-        "usage": "destructive actions only"
+        "text": "var(--action-danger)",
+        "bg": "color-mix(in oklch, var(--action-danger) 10%, transparent)",
+        "usage": "destructive actions only — an action role, not a status reading"
       },
       "icon_only": {
         "size": "36px",
@@ -406,9 +412,31 @@
       "anti_pattern": "No left colour stripe — the border itself is the accent surface"
     },
     "table": {
-      "base": "glass surface, sticky header, 13px/16px cells, --row-hover on hover, 2px separation by hairline",
+      "base": "glass surface, sticky header, --space-4/--space-5 cells, --row-hover on hover, 2px separation by hairline",
       "numbers": "mono, right-aligned, tabular figures",
-      "cells": "provider and protocol render as .pill/.pill-warm, status as .badge with a coloured dot"
+      "cells": "provider and protocol render as .pill/.pill-warm, status as .badge with a coloured dot",
+      "pattern": ".table-wrap > .table-tools (search + filters + count) > .table-scroll (the only horizontal scroller) > table.table; --table-max-height keeps the sticky head visible",
+      "phone": "the page never scrolls horizontally; a wide table scrolls inside .table-scroll and every ancestor stays shrinkable"
+    },
+    "menu": {
+      "rule": "the sidebar is grouped by the operator's task, not by object type",
+      "groups": [
+        "Monitor: Overview, Logs, Quota — read what the proxy is doing",
+        "Configuration: Providers, Models, Routing — change what it serves",
+        "Access: API keys, Connect a CLI — connect clients and protect entry"
+      ],
+      "outside_nav": "Setup is a first-run flow reached from an empty state; account settings live in the account menu"
+    },
+    "long_lists": {
+      "rule": "a list that can grow past a screenful renders as a table with a search field and filters, never a card wall",
+      "classes": [".table-wrap", ".table-tools", ".table-search", ".table-filters", ".table-count", ".table-scroll", ".table"],
+      "scroll": "the page owns no horizontal scroll; .table-scroll owns the table's"
+    },
+    "phone": {
+      "rule": "dark and fully operable below 768px",
+      "shell": "the sidebar becomes an off-canvas drawer and the canvas is one column",
+      "targets": "interactive controls reach --touch-target (44px)",
+      "scroll": "no horizontal page scroll; a wide table scrolls in .table-scroll"
     },
     "form": {
       "field": "label above; input 40px on oklch(11% 0.011 250 / 60%) with a 1px border",
@@ -456,7 +484,7 @@
       "Colour, type, space and motion come from tokens in colors_and_type.css",
       "Keep the token source and the runtime copy byte-identical (webui/design_sync_test.go)",
       "Run npm run lint && npm run typecheck && npm run build, go test ./webui/..., and the design-rule assertions",
-      "Style refactors must not move a pixel: design-rules.spec.ts green, screenshot baselines unchanged"
+      "A refactor that is not a system change must not move a pixel: design-rules.spec.ts green, screenshot baselines unchanged"
     ],
     "verification": {
       "assertions": "webui/e2e/design-rules.spec.ts — dark-only color-scheme, tokens-only colours (hue windows), no emoji",
@@ -466,6 +494,11 @@
   },
   "anti_patterns": [
     "Never introduce a second chromatic colour — green is the accent, status tones the only other hues",
+    "Never use the action accent for status, data, structure or decoration, and never use a status tone for an action, link or focus ring",
+    "Never render type below 13px — chips, log rows, table meta and sidebar labels included",
+    "Never write a raw spacing length in the component layer — gaps, padding and margins come from --space-1 … --space-9",
+    "Never let a page scroll horizontally on a phone; a wide table scrolls inside .table-scroll",
+    "Never render a long list as a card wall — use the table pattern with search, filters and a sticky head",
     "Never ship a light theme or read prefers-color-scheme: light",
     "Never override a token in a component rule — add a token instead",
     "Never write raw colour literals outside the token and component layers",
