@@ -10,6 +10,7 @@ package routing_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/provider"
@@ -59,7 +60,9 @@ func TestResolve_TagAliasIsTraced(t *testing.T) {
 }
 
 // A key scoped to the main prefix allows the model whichever spelling the
-// client sends; the same scope still rejects a model it does not name.
+// client sends, and a scope naming the additional name works too. The scope
+// check still runs first: an out-of-scope request is rejected before the
+// name is resolved (no tag_alias transition is recorded).
 func TestResolve_KeyScopeAcceptsBothSpellings(t *testing.T) {
 	reg := provider.NewLiveRegistry()
 	reg.Register(&stubProvider{id: "p1"})
@@ -69,6 +72,7 @@ func TestResolve_KeyScopeAcceptsBothSpellings(t *testing.T) {
 		KeyScopes: map[string][]string{
 			"k1": {"ollama-cloud/*"},
 			"k2": {"anthropic/*"},
+			"k3": {"ax/*"},
 		},
 	}, routing.WithRegistry(reg))
 
@@ -77,8 +81,28 @@ func TestResolve_KeyScopeAcceptsBothSpellings(t *testing.T) {
 			t.Errorf("ResolveChainFor(%q) with key k1: %v, want the main prefix's scope to allow it", model, err)
 		}
 	}
-	if _, _, err := r.ResolveChainFor("ax/glm-5.3", provider.Capabilities{}, routing.WithKeyID("k2")); !errors.Is(err, routing.ErrNoRoute) {
-		t.Errorf("key k2 may not reach the model, err = %v, want the key-scope rejection", err)
+	if _, _, err := r.ResolveChainFor("ax/glm-5.3", provider.Capabilities{}, routing.WithKeyID("k3")); err != nil {
+		t.Errorf("ResolveChainFor(ax/…) with a scope naming the additional name: %v, want it allowed", err)
+	}
+
+	_, trace, err := r.ResolveChainFor("ax/glm-5.3", provider.Capabilities{}, routing.WithKeyID("k2"))
+	if !errors.Is(err, routing.ErrNoRoute) {
+		t.Fatalf("key k2 may not reach the model, err = %v, want the key-scope rejection", err)
+	}
+	rejected, translated := false, false
+	for _, ev := range trace.Events() {
+		switch {
+		case ev.Type == routing.EventRejected && strings.Contains(ev.Reason, "key scope"):
+			rejected = true
+		case ev.Type == routing.EventTagAlias:
+			translated = true
+		}
+	}
+	if !rejected {
+		t.Errorf("out-of-scope request not rejected by the key scope: %+v", trace.Events())
+	}
+	if translated {
+		t.Errorf("the additional name was resolved despite the scope rejection: %+v", trace.Events())
 	}
 }
 
