@@ -273,4 +273,308 @@ for f in "$WORK/install.log" "$WORK/install2.log" "$WORK/dry.log" "$WORK/uninsta
 done
 pass "the key stayed in its own files"
 
+# --- the menu redraws in place on a real terminal ---
+# A pty driver (python3 standard library) runs the installer against a local
+# model-list stub, sends arrow keys and replays every output byte through a
+# small screen model: each keypress must leave exactly one menu on screen,
+# and the reverse-video highlight must arrive as a control sequence, not as
+# the literal text "\033[7m". A menu that never appears ends the driver on
+# its own timeout, so CI does not wait on it.
+cat >"$WORK/pty-menu.py" <<'PY'
+#!/usr/bin/env python3
+"""Drive scripts/install.sh on a pty and check that its menu redraws in place.
+
+The installer is started in a pseudo-terminal, the menu is waited for, arrow
+keys are sent, and every output byte is replayed through a small screen model
+(cursor movement, erase, carriage return, line feed). After each keypress the
+screen must hold exactly one menu, and the reverse-video highlight must arrive
+as a control sequence rather than as the literal text "\\033[7m".
+"""
+import errno
+import fcntl
+import http.server
+import os
+import pty
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+
+MENU = "Select the CLIs to configure (space toggles, Enter confirms):"
+ROWS, COLS = 24, 200
+MENU_TIMEOUT = 20.0
+EXIT_TIMEOUT = 5.0
+
+
+class Screen:
+    """Minimal terminal screen: cursor moves, erases and printable cells."""
+
+    def __init__(self, width=COLS):
+        self.width = width
+        self.rows = [[]]
+        self.r = self.c = 0
+
+    def _row(self, r):
+        while len(self.rows) <= r:
+            self.rows.append([])
+        return self.rows[r]
+
+    def _erase(self, r, c0):
+        row = self._row(r)
+        if c0 < len(row):
+            row[c0:] = " " * (len(row) - c0)
+
+    def feed(self, text):
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if ch == "\x1b":
+                i = self._escape(text, i)
+                continue
+            i += 1
+            if ch == "\r":
+                self.c = 0
+            elif ch == "\n":
+                self.r += 1
+                self._row(self.r)
+            elif ch == "\b":
+                self.c = max(0, self.c - 1)
+            elif ch == "\t":
+                self.c = min(self.width - 1, (self.c // 8 + 1) * 8)
+            elif " " <= ch < "\x7f":
+                row = self._row(self.r)
+                while len(row) <= self.c:
+                    row.append(" ")
+                row[self.c] = ch
+                self.c = min(self.width - 1, self.c + 1)
+
+    def _escape(self, text, i):
+        j = i + 1
+        if j >= len(text):
+            return j
+        if text[j] == "[":
+            k = j + 1
+            while k < len(text) and not ("\x40" <= text[k] <= "\x7e"):
+                k += 1
+            if k >= len(text):
+                return k
+            self._csi(text[j + 1:k], text[k])
+            return k + 1
+        if text[j] == "]":
+            k = j + 1
+            while k < len(text):
+                if text[k] == "\x07":
+                    return k + 1
+                if text[k] == "\x1b" and k + 1 < len(text) and text[k + 1] == "\\":
+                    return k + 2
+                k += 1
+            return k
+        return j + 1
+
+    def _csi(self, params, final):
+        if params.startswith("?"):
+            return  # private modes (cursor visibility) do not move cells
+        if final in "ABCD":
+            n = int(params) if params.isdigit() and params else 1
+            n = max(n, 1)
+            if final == "A":
+                self.r = max(0, self.r - n)
+            elif final == "B":
+                self.r += n
+            elif final == "C":
+                self.c = min(self.width - 1, self.c + n)
+            else:
+                self.c = max(0, self.c - n)
+        elif final == "J":
+            mode = int(params) if params.isdigit() and params else 0
+            if mode == 2:
+                self.rows = [[]]
+                self.r = self.c = 0
+            elif mode == 0:
+                self._erase(self.r, self.c)
+                del self.rows[self.r + 1:]
+        elif final == "K":
+            mode = int(params) if params.isdigit() and params else 0
+            if mode == 2:
+                self._row(self.r)[:] = []
+            elif mode == 0:
+                self._erase(self.r, self.c)
+
+    def text(self):
+        return "\n".join("".join(row).rstrip() for row in self.rows)
+
+
+class Driver:
+    def __init__(self, script):
+        self.script = script
+        self.raw = bytearray()
+        self.screen = Screen()
+        self.problems = []
+
+    def note(self, message):
+        self.problems.append(message)
+        print("FAIL: " + message, file=sys.stderr)
+
+    def pump(self, quiet=0.2, limit=2.0):
+        """Read output until the pty is quiet for `quiet` seconds."""
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            wait = min(quiet, end - time.monotonic())
+            ready, _, _ = select.select([self.master], [], [], max(wait, 0))
+            if not ready:
+                return
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError as exc:
+                if exc.errno == errno.EIO:
+                    return
+                raise
+            if not chunk:
+                return
+            self.raw += chunk
+            self.screen.feed(chunk.decode("utf-8", "replace"))
+
+    def wait_for_menu(self, deadline):
+        while True:
+            text = self.screen.text()
+            if MENU in text and "claude" in text:
+                break
+            if time.monotonic() > deadline:
+                self.note(
+                    "the installer menu %r did not appear within %.0fs; output so far: %r"
+                    % (MENU, MENU_TIMEOUT, text[-600:]))
+                return False
+            self.pump(0.2)
+        self.pump(0.3)
+        return True
+
+    def check(self, label):
+        text = self.screen.text()
+        count = text.count(MENU)
+        if count != 1:
+            self.note("%s: the menu header appears %d times on screen, want exactly 1"
+                      % (label, count))
+            for line in text.splitlines():
+                if MENU in line:
+                    print("  screen: %r" % line, file=sys.stderr)
+        literal = [line for line in text.splitlines()
+                   if "\\033[" in line or "\\x1b[" in line]
+        if literal:
+            self.note("%s: a highlight escape is printed as text, not interpreted: %r"
+                      % (label, literal[0].strip()))
+        if b"\x1b[7m" not in self.raw:
+            self.note("%s: the highlighted item was not drawn with the reverse-video "
+                      "sequence \\x1b[7m" % label)
+
+    def send(self, data):
+        os.write(self.master, data)
+        self.pump(0.3)
+
+    def run(self):
+        tmp = tempfile.mkdtemp(prefix="pty-menu-")
+        master = slave = None
+        proc = None
+        server = None
+        try:
+            home = os.path.join(tmp, "home")
+            bindir = os.path.join(tmp, "bin")
+            os.makedirs(home)
+            os.makedirs(bindir)
+            stub = os.path.join(bindir, "claude")
+            with open(stub, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\nexit 0\n")
+            os.chmod(stub, 0o755)
+
+            class Models(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    body = b'{"data":[{"id":"pty-test-model"}]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Models)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+            env = {k: v for k, v in os.environ.items()
+                   if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
+                   and k != "PROXYLLM_CLIS"}
+            env.update({
+                "HOME": home,
+                "PATH": bindir + os.pathsep + env.get("PATH", ""),
+                "PROXYLLM_URL": "http://127.0.0.1:%d" % port,
+                "PROXYLLM_API_KEY": "pk_pty_test",
+                "NO_PROXY": "*",
+                "TERM": "xterm",
+            })
+
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+            proc = subprocess.Popen(
+                ["bash", self.script], stdin=slave, stdout=slave, stderr=slave,
+                cwd=os.path.dirname(os.path.dirname(os.path.abspath(self.script))),
+                env=env, start_new_session=True)
+            os.close(slave)
+            slave = None
+            self.master = master
+
+            if not self.wait_for_menu(time.monotonic() + MENU_TIMEOUT):
+                return 1
+            self.check("after the first draw")
+
+            self.send(b"\x1b[B")
+            self.check("after Arrow Down")
+            self.send(b"\x1b[A")
+            self.check("after Arrow Up")
+
+            self.send(b"\x1b")  # Escape: the menu cancels, "Nothing selected."
+            try:
+                proc.wait(timeout=EXIT_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                self.note("the installer did not exit within %.0fs after Escape"
+                          % EXIT_TIMEOUT)
+            return 1 if self.problems else 0
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+            if master is not None:
+                os.close(master)
+            if slave is not None:
+                os.close(slave)
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: pty-menu.py INSTALL_SCRIPT", file=sys.stderr)
+        return 2
+    return Driver(argv[1]).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+PY
+python3 -I -m py_compile "$WORK/pty-menu.py" || fail "the pty driver does not compile"
+timeout 60 python3 -I "$WORK/pty-menu.py" "$ROOT/scripts/install.sh" ||
+  fail "the menu does not redraw in place on a pty (see the driver output)"
+pass "the menu redraws in place on a pty"
+
 printf 'installer test: OK\n'
