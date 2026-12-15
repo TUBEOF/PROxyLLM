@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_manifest
 import check_cli_manifest
+import check_cli_versions
 import cli_plain
 
 
@@ -93,6 +94,34 @@ class CheckCLIManifestTests(unittest.TestCase):
 
     def test_shard_missing_from_workflow_is_rejected(self) -> None:
         self.assertTrue(check_cli_manifest.validate(self.manifest(), {"answer"}, ""))
+
+
+class VersionBumpGateTests(unittest.TestCase):
+    """The daily version check refuses an incomplete bump pull request: the
+    adapter pin and the matrix install cell must both carry the new version.
+    A matrix that still installs the old CLI would test the wrong binary."""
+
+    workflow = 'run: npm install -g "@openai/codex@${CODEX_VERSION}"'
+
+    def adapter(self, tested: str) -> str:
+        return json.dumps({"tested": tested,
+                           "install": f"npm install -g @openai/codex@{tested}"})
+
+    def test_pr_without_the_version_change_is_rejected(self) -> None:
+        problems = check_cli_versions.incomplete_bump(
+            self.adapter("0.166.0"), self.workflow, "@openai/codex", "0.167.0")
+        self.assertTrue(problems)
+
+    def test_matrix_cell_on_the_old_version_is_rejected(self) -> None:
+        problems = check_cli_versions.incomplete_bump(
+            self.adapter("0.167.0"), 'run: npm install -g "@openai/codex@0.166.0"',
+            "@openai/codex", "0.167.0")
+        self.assertTrue(problems)
+
+    def test_complete_bump_passes(self) -> None:
+        problems = check_cli_versions.incomplete_bump(
+            self.adapter("0.167.0"), self.workflow, "@openai/codex", "0.167.0")
+        self.assertEqual(problems, [])
 
 
 class Fault529GateTests(unittest.TestCase):
