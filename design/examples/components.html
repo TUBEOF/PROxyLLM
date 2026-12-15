@@ -18,7 +18,7 @@
   /* Local layout for the documentation page only; colours are tokens. */
   .demo-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .demo-row + .demo-row { margin-top: 14px; }
-  .demo-note { font-size: 12px; color: var(--neutral-500); margin: 0 0 12px; }
+  .demo-note { font-size: var(--fs-xs); color: var(--neutral-500); margin: 0 0 12px; }
   .demo-frame { position: relative; height: 210px; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
   .demo-specimen { max-width: 420px; }
 </style>
@@ -166,7 +166,17 @@
             </div>
           </div>
           <div class="table-wrap" style="border: none; border-radius: 0">
-            <div class="table-scroll">
+            <div class="table-tools">
+              <label class="table-search">
+                <span class="search-ic" aria-hidden="true"></span>
+                <input type="search" placeholder="Search requests" aria-label="Search requests">
+              </label>
+              <div class="table-filters">
+                <select class="filter-input" aria-label="Status"><option>All statuses</option><option>2xx</option><option>4xx</option><option>5xx</option></select>
+              </div>
+              <span class="table-count">1,204 rows</span>
+            </div>
+            <div class="table-scroll" tabindex="0">
               <table class="table logs-table">
                 <thead>
                   <tr>
@@ -259,7 +269,7 @@
           </div>
           <details class="raw-trace">
             <summary>Raw JSON</summary>
-            <pre class="mono" style="margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px">{ "version": { "route_trace": 7 }, "events": [ { "type": "model_resolved", "from": "sonnet", "to": "claude-sonnet-4-5" } ] }</pre>
+            <pre class="mono" style="margin: 0; white-space: pre-wrap; word-break: break-word; font-size: var(--fs-xs)">{ "version": { "route_trace": 7 }, "events": [ { "type": "model_resolved", "from": "sonnet", "to": "claude-sonnet-4-5" } ] }</pre>
           </details>
         </div>
       </div>

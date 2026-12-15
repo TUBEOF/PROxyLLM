@@ -44,12 +44,20 @@ layer. This file is the minimum you need before touching either.
 ## Non-negotiables
 
 - Dark only. No light theme, and nothing reads `prefers-color-scheme: light`.
-- One chromatic accent (green). Status tones are the only other hues.
+- The accent (green) is for actions, links, selected controls and focus only.
+  Status tones are the only other hues and carry state only; destructive
+  actions use `--action-danger`.
+- No type below 13px. Chips, log rows, table meta and sidebar labels included.
+- Gaps, padding and margins come from `--space-1 … --space-9`; radii and type
+  have their own scales.
+- Long lists are tables with search and filters; the page never scrolls
+  horizontally, a wide table scrolls inside `.table-scroll`.
 - Never override a token in a component rule; add a token instead, next to the
   ones it belongs with.
-- Keep the app pixel-identical when you refactor styles: `e2e/design-rules.spec.ts`
-  must stay green and the Playwright screenshot baselines are rendered in CI, so
-  a change that is meant to look the same must not move a pixel.
+- Keep the app pixel-identical when a refactor is meant to look the same:
+  `e2e/design-rules.spec.ts` must stay green and the Playwright screenshot
+  baselines are rendered in CI, so a refactor that is not a system change must
+  not move a pixel.
 
 ## Before you push
 
