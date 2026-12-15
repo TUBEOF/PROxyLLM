@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/provider"
+	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
 
 // Rule is one routing rule (storage:
@@ -764,6 +765,46 @@ func wildcardAlias(model string, aliases map[string]string) (string, bool) {
 		return "", false
 	}
 	return bestTarget, true
+}
+
+// RequiredCapabilities derives the capability set the request needs from its
+// content: vision from image parts, tools from tool definitions, streaming,
+// thinking, and web_search/web_fetch from server-tool defs (the capability
+// filter). Chain resolution and the executor's linked fallback targets share
+// it, so both apply the same gate.
+func RequiredCapabilities(req ir.Request) provider.Capabilities {
+	var caps provider.Capabilities
+	if req.Stream {
+		caps.Streaming = true
+	}
+	if len(req.Tools) > 0 {
+		caps.Tools = true
+	}
+	if req.Thinking != nil && (req.Thinking.Enabled || req.Thinking.Adaptive) {
+		caps.Thinking = true
+	}
+	for _, tool := range req.Tools {
+		switch tool.ServerToolName() {
+		case "web_search":
+			caps.WebSearch = true
+		case "web_fetch":
+			caps.WebFetch = true
+		}
+	}
+	for _, msg := range req.Messages {
+		for _, part := range msg.Parts {
+			if _, ok := part.(ir.ImagePart); ok {
+				caps.Vision = true
+			}
+		}
+	}
+	// Nested images: ImageRefs() descends into tool-result content (the
+	// same walk the substitution does), so a vision gap is required for an
+	// image that rides a tool result too.
+	if len(req.ImageRefs()) > 0 {
+		caps.Vision = true
+	}
+	return caps
 }
 
 // missingCapabilities names the first required capability the provider

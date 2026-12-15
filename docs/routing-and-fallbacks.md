@@ -166,6 +166,30 @@ models — is skipped with a log line rather than taking the rest of the list
 down with it. An empty or unresolvable web list keeps the accounts' own
 insertion order.
 
+## Per-model fallback lists
+
+A model can name an ordered list of other models as its own fallbacks
+(Models page, or the `model-fallbacks` admin API). The entries are model IDs
+on other providers; each resolves to its row's provider account and the wire
+name that provider expects. The relation is one-way (A → B does not create
+B → A) and one hop: a target's own list is never followed.
+
+The executor consults the list only once the rule chain is exhausted, in the
+stored order. The trigger is exactly the set of classes that fail a chain
+entry over to the next entry — `rate_limit`, `server_error`,
+`insufficient_quota`, `capability_gap`, `context_window_exceeded`,
+`transport`, `network` — and never `client_error`, `content_filter` or
+`client_abort`. Like a chain entry, a target passes the capability and health
+gates before dispatch and gets the same same-provider retry budget. Each
+switch is a `model_fallback` trace event from the source model to the target,
+and the response still echoes the model the client requested.
+
+A linked target is tried only before the first streamed byte. In the
+multi-round web-tool emulation loop every round is a fresh dispatch, so a
+round that fails before its first event can move to a target while the rounds
+already delivered stay untouched. The announced wait stays the last resort:
+it is paid only after the linked models are exhausted too.
+
 ## Images on a blind chain: the analyze_image tool
 
 **The rule (ADR-018).** A request whose images matter gets pixels or the

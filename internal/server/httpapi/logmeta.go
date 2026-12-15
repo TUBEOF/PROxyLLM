@@ -6,7 +6,7 @@ package httpapi
 // conversation key are known where the request body is, not where the log
 // row is written.
 //
-// beginRequest recomputes requiredCapabilities although the run* handlers
+// beginRequest recomputes routing.RequiredCapabilities although the run* handlers
 // compute it again for ResolveChainFor: it is a pure, cheap function and
 // duplicating the call keeps the run* signatures untouched — do NOT
 // "deduplicate" this by threading meta through their params.
@@ -109,7 +109,7 @@ func metaFromCtx(ctx context.Context) *logMeta {
 func (a *api) beginRequest(r *http.Request, protocol string, raw []byte, req ir.Request) *http.Request {
 	meta := &logMeta{
 		Protocol: protocol,
-		Features: requiredCapabilities(req),
+		Features: routing.RequiredCapabilities(req),
 		ConvKey:  a.conversationKey(r, protocol, raw, req),
 	}
 	if a.stream != nil {
