@@ -42,6 +42,11 @@ import (
 //     {item:{id:"fc_n", type:"function_call", call_id, name}} (function_call
 //     items are FLAT — call_id + name at the item level, no
 //     nested function wrapper)
+//   - BlockStart(server_tool_use web_search) → response.output_item.added
+//     {item:{id:"ws_n", type:"web_search_call", status:"in_progress"}}, then
+//     response.web_search_call.in_progress and
+//     response.web_search_call.searching {item_id, output_index}; a web_fetch
+//     block has no item on this wire
 //   - BlockStart(thinking) → response.output_item.added
 //     {item:{id:"rs_n", type:"reasoning", status:"in_progress", summary:[]}},
 //     then response.reasoning_summary_part.added {item_id, output_index,
@@ -57,6 +62,8 @@ import (
 //     assembled part, then response.output_item.done with the completed item
 //   - BlockStop(tool_use) → response.function_call_arguments.done with the
 //     assembled arguments string, then response.output_item.done
+//   - BlockStop(server_tool_use web_search) → response.output_item.done, then
+//     response.web_search_call.completed {item_id, output_index}
 //   - BlockStop(thinking) → response.reasoning_summary_text.done
 //     {item_id, output_index, summary_index:0, text}, then
 //     response.reasoning_summary_part.done with the assembled part, then
@@ -303,7 +310,17 @@ func (e *responsesStreamEncoder) emitBlockStart(ev ir.StreamEvent) error {
 		item.kind = "web_search_call"
 		item.query = in.Query
 		e.openItems = append(e.openItems, item)
-		return e.emitEvent("response.output_item.added", e.outputItemAddedSearch(item))
+		if err := e.emitEvent("response.output_item.added", e.outputItemAddedSearch(item)); err != nil {
+			return err
+		}
+		// The search lifecycle progresses while the call is open: initiated,
+		// then executing (streaming-events reference, accessed 2026-12-15).
+		if err := e.emitEvent("response.web_search_call.in_progress",
+			e.webSearchCallEvent("response.web_search_call.in_progress", item)); err != nil {
+			return err
+		}
+		return e.emitEvent("response.web_search_call.searching",
+			e.webSearchCallEvent("response.web_search_call.searching", item))
 	default:
 		// Unknown part kind: keep an index slot so later IR indices still
 		// line up (deltas address openItems by the IR index), and relay as
@@ -399,7 +416,16 @@ func (e *responsesStreamEncoder) emitBlockStop(ev ir.StreamEvent) error {
 	e.completedItems = append(e.completedItems, item)
 	// Close the slot; leave a nil placeholder so indices stay stable.
 	e.openItems[ev.Index] = nil
-	return e.emitEvent("response.output_item.done", e.outputItemDone(item))
+	if err := e.emitEvent("response.output_item.done", e.outputItemDone(item)); err != nil {
+		return err
+	}
+	if item.kind == "web_search_call" {
+		// The call is complete once its item is final (streaming-events
+		// reference, accessed 2026-12-15).
+		return e.emitEvent("response.web_search_call.completed",
+			e.webSearchCallEvent("response.web_search_call.completed", item))
+	}
+	return nil
 }
 
 // emitCompleted maps a MessageDelta onto the terminal snapshot event: the
@@ -687,6 +713,22 @@ func (e *responsesStreamEncoder) outputItemAddedReasoning(item *responsesEncItem
 			// deltas follow (summary_text assembled by the client).
 			Summary: []responsesWirePart{},
 		},
+	})
+	return string(raw)
+}
+
+// webSearchCallEvent builds the web_search_call lifecycle events
+// (in_progress / searching / completed) addressing the search item by
+// item_id + output_index; emitEvent stamps the sequence_number.
+func (e *responsesStreamEncoder) webSearchCallEvent(eventType string, item *responsesEncItem) string {
+	raw, _ := json.Marshal(struct {
+		Type        string `json:"type"`
+		ItemID      string `json:"item_id"`
+		OutputIndex int    `json:"output_index"`
+	}{
+		Type:        eventType,
+		ItemID:      item.wireID,
+		OutputIndex: item.outputIx,
 	})
 	return string(raw)
 }
