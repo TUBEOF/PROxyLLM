@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tubeof/proxyllm/internal/cache"
 	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
@@ -177,6 +179,12 @@ type ExecutorConfig struct {
 
 	// now stamps attempt latencies; injectable for tests.
 	now func() time.Time
+
+	// Cache holds web-tool results across turns, keyed by the client key
+	// and the tool call's ID. Nil serves without cached content: a later
+	// turn's history carries only the address, title and date the client
+	// sends back.
+	Cache *cache.Cache
 }
 
 // Failover defaults: the documented bounds are 1–2 retries per provider,
@@ -347,6 +355,7 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 // transition.
 func (e *Executor) Execute(ctx context.Context, chain []ChainEntry, req ir.Request) (ir.Response, *Trace, error) {
 	trace := &Trace{}
+	req = e.restoreToolResults(ctx, req)
 	var captionUsage ir.Usage
 	var state *visionToolState
 	req, captionUsage, state = e.substituteForKnownBlind(ctx, chain, req, trace)
@@ -363,6 +372,65 @@ func (e *Executor) Execute(ctx context.Context, chain []ChainEntry, req ir.Reque
 	// requests that enabled thinking.
 	resp = applyResponseThinking(req, resp, trace)
 	return resp, trace, nil
+}
+
+// restoreToolResults re-attaches cached web-tool content to the history
+// before dispatch. The client wire carries no search excerpt, and a fetched
+// page only as address, title and date — so a later turn would hand the model
+// that much and no more. Every call the proxy answered is cached in full
+// under the client key and the call's ID, so a hit puts the content back.
+// Without a cache (REDIS_URL unset, or Redis down) the history rides exactly
+// as the client sent it.
+//
+// A hit replaces the cached fields wholesale: the cached result is the one
+// the proxy answered, and the client's copy is the same block minus the
+// content. The caller's request is never written to.
+func (e *Executor) restoreToolResults(ctx context.Context, req ir.Request) ir.Request {
+	if e.cfg.Cache == nil {
+		return req
+	}
+	clientKeyID := clientKeyIDFromContext(ctx)
+	if clientKeyID == "" {
+		// No client identity, no shared scope: an anonymous request never
+		// reads cached content.
+		return req
+	}
+	msgs := req.Messages
+	copied := false
+	for i := range msgs {
+		for j, part := range msgs[i].Parts {
+			res, ok := part.(ir.ServerToolResultPart)
+			if !ok || res.ToolUseID == "" || res.IsError {
+				continue
+			}
+			payload, found, err := e.cfg.Cache.Get(ctx, clientKeyID, res.ToolUseID)
+			if err != nil || !found {
+				continue
+			}
+			var cached ir.ServerToolResultPart
+			if json.Unmarshal(payload, &cached) != nil || cached.ToolName != res.ToolName {
+				continue
+			}
+			if !copied {
+				messages := make([]ir.Message, len(msgs))
+				copy(messages, msgs)
+				msgs = messages
+				copied = true
+			}
+			res.Search = cached.Search
+			if cached.Fetch != nil {
+				res.Fetch = cached.Fetch
+			}
+			parts := append([]ir.Part(nil), msgs[i].Parts...)
+			parts[j] = res
+			msgs[i].Parts = parts
+		}
+	}
+	if !copied {
+		return req
+	}
+	req.Messages = msgs
+	return req
 }
 
 // executeOnce walks the chain once with the full retry/failover
@@ -680,6 +748,7 @@ func (e *Executor) ExecuteStream(ctx context.Context, chain []ChainEntry, req ir
 	// analyze_image tool, so the emulated-def check below decides on the
 	// SUBSTITUTED request.
 	trace := &Trace{}
+	req = e.restoreToolResults(ctx, req)
 	var captionUsage ir.Usage
 	var state *visionToolState
 	req, captionUsage, state = e.substituteForKnownBlind(ctx, chain, req, trace)

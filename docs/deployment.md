@@ -39,6 +39,16 @@ login is the console's bootstrap form on `http://localhost:8080`, which is
 open only while no admin exists
 ([getting started](getting-started.md#first-run)).
 
+The `redis` service is the proxy's dedicated [tool-result
+cache](configuration.md#tool-result-cache). It runs Redis 8 with
+`--maxmemory 64mb --maxmemory-policy allkeys-lru`: the cache never grows
+past 64 MiB, and when it is full the least recently used entries are
+evicted first, so older tool results go before newer ones. The proxy
+additionally refuses to store any single entry above 256 KiB. Both bounds
+live in the compose file rather than in the proxy, because they are
+properties of the instance the operator provisions; an instance configured
+another way is not bounded by the proxy.
+
 `PROXYLLM_TAG` selects the image tag: the default is a pinned release for
 reproducible deployments (the release step re-points it, see
 [release](development.md#release)), and `latest` follows the newest
@@ -278,7 +288,7 @@ Starting values for the three services, not measurements:
 |---|---|---|
 | Proxy | 384 MB `mem_limit`; the benchmark budget is 128 MB at 100 concurrent streams (above) | `data/`: the master key plus uploaded logos, each at most 200 KB |
 | PostgreSQL 18 | 1 GB | `pgdata/`: about 10 GB |
-| Redis 8 | 256 MB | `redisdata/`: the RDB snapshot |
+| Redis 8 | 256 MB container limit; `maxmemory 64mb` caps the cache itself | `redisdata/`: the RDB snapshot |
 
 A small installation therefore starts at about 2 GB of RAM and 10 GB of free
 disk. Only the proxy row is measured; the PostgreSQL and Redis rows are
@@ -292,10 +302,11 @@ dedicated server with 1 GB or more, and the image keeps its 128 MB default
 ([resource configuration](https://www.postgresql.org/docs/18/runtime-config-resource.html));
 the [image's](https://hub.docker.com/_/postgres) compose example also asks
 for `shm_size: 128mb`, which the stack sets. Redis holds its dataset in
-memory; with `maxmemory` unset it grows until the host runs out, and its
-allocator may keep the peak RSS after keys are removed
+memory; the stack bounds it with `maxmemory 64mb` and
+`maxmemory-policy allkeys-lru`, and its allocator may keep the peak RSS
+after keys are removed
 ([memory optimization](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/memory-optimization/)),
-so provision for the peak and watch the container.
+which is why the container keeps its 256 MB limit for the allocator's peak.
 
 ## Backup and restore
 

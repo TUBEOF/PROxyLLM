@@ -82,7 +82,9 @@ call surfaces 402, the next is refused with 503 + Retry-After and never
 reaches the upstream again), the emulated
 web-tool flows (fully offline — MockServer also plays the Firecrawl v2
 backend): the Anthropic search cell, the chat-surface client-web-tool claim,
-the web_fetch cell (prior-context guard + document result), the plain-CLI
+the web_fetch cell (prior-context guard + document result), the web_search
+history replay (the server-tool blocks a client sends back reach a chat
+upstream with the result's address, title and cached excerpt), the plain-CLI
 tool injection, count_tokens (local estimate, no upstream call), the
 negative control (a 200 with a wrong wire shape must fail the client), the
 `previous_response_id` chain on POST /v1/responses (the next upstream request
@@ -135,10 +137,10 @@ green scenario without a `SCENARIOS` function, a scenario function that is
 green nowhere, a green cell outside a shard, or a shard the workflow does not
 wire. `test_gates.py` is the gate's negative self-test. Today `answer`, `recall`,
 `fault_429`, `fault_529`, `fault_quota`, `model_fallback`, the
-`fault_truncated`/`fault_malformed_sse` pair, `web_turn2`, `multi_turn` and
-`large_output` are green across the `basic`, `faults`, `faults_stream`, `web`
-and `long` shards; the remaining scenarios are skipped with their reason, so
-the omission is visible on every run instead of silent.
+`fault_truncated`/`fault_malformed_sse` pair, `web_turn2`, `web_followup`,
+`multi_turn` and `large_output` are green across the `basic`, `faults`,
+`faults_stream`, `web` and `long` shards; the remaining scenarios are skipped
+with their reason, so the omission is visible on every run instead of silent.
 
 The workflow also runs weekly (and on a `workflow_dispatch` with
 `cli_versions = latest`) with the unpinned `latest` releases of the three CLIs,
