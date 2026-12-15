@@ -46,6 +46,21 @@ func TestResponsesWebSocket_TwoTurns(t *testing.T) {
 	if got := joinedTextDeltas(events); !strings.Contains(got, "Hello") || !strings.Contains(got, " world") {
 		t.Errorf("relayed text = %q, want the upstream Hello/world deltas", got)
 	}
+	// The argument lifecycle reaches the socket with its finalizing event:
+	// the same encoder that writes the SSE frames writes these text frames.
+	var sawArgsDone bool
+	for _, ev := range events {
+		if ev["type"] != "response.function_call_arguments.done" {
+			continue
+		}
+		sawArgsDone = true
+		if args, _ := ev["arguments"].(string); args != `{"location": "SF"}` {
+			t.Errorf("function_call_arguments.done arguments = %q, want the assembled {\"location\": \"SF\"}", args)
+		}
+	}
+	if !sawArgsDone {
+		t.Error("the WebSocket transport did not relay response.function_call_arguments.done")
+	}
 	if completed := lastEvent(events); completed == nil || completed["type"] != "response.completed" {
 		t.Fatalf("last event = %v, want response.completed", lastEvent(events))
 	}
