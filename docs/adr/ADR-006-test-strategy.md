@@ -7,10 +7,9 @@
 
 PROxyLLM's correctness lives in wire-protocol fidelity: two client
 surfaces, multiple upstream protocols, streaming state machines, fallback
-routing. The binding test doctrine, in the maintainer's words: "Tests,
-Verifikation ist ein sehr wichtiger Punkt" — verification is the top
-priority, including independent deep code reviews and visual verification
-of the WebUI.
+routing. The binding test doctrine: verification is the top priority,
+including independent deep code reviews and visual verification of the
+WebUI.
 
 ## Decision
 
