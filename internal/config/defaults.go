@@ -7,6 +7,7 @@ type Config struct {
 	Log       LogConfig
 	Auth      AuthConfig
 	Firecrawl FirecrawlConfig
+	Cache     CacheConfig
 }
 
 // ServerConfig holds HTTP listener settings.
@@ -68,6 +69,16 @@ type FirecrawlConfig struct {
 	// client's documented default. Intended for self-hosted instances and
 	// tests.
 	BaseURL string
+}
+
+// CacheConfig holds the tool-result cache settings.
+type CacheConfig struct {
+	// URL is the Redis connection string (REDIS_URL), e.g.
+	// redis://127.0.0.1:6379/0. It is environment-only like the database
+	// URL — a connection string can embed a password. Empty disables the
+	// cache: the proxy still serves, later turns just see the address,
+	// title and date the client sends back instead of the cached page.
+	URL string
 }
 
 // Default returns the built-in defaults. Every layer above overrides these.
