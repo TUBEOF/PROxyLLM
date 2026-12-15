@@ -390,6 +390,52 @@ func TestResponsesWS_EmulatedRoundsArriveEarly(t *testing.T) {
 			t.Fatalf("the final answer arrived although the model still holds it: %s", f)
 		}
 	}
+
+	// The search lifecycle rides the same encoder the SSE surface uses: the
+	// item closes with completed after its done event, addressed by item_id.
+	frames = append(frames, readWSUntil(t, ctx, conn, `"type":"response.web_search_call.completed"`)...)
+	want := []string{
+		"response.output_item.added",
+		"response.web_search_call.in_progress",
+		"response.web_search_call.searching",
+		"response.output_item.done",
+		"response.web_search_call.completed",
+	}
+	var lifecycle []string
+	var itemID string
+	for _, f := range frames {
+		var ev struct {
+			Type   string `json:"type"`
+			ItemID string `json:"item_id"`
+			Item   struct {
+				ID   string `json:"id"`
+				Type string `json:"type"`
+			} `json:"item"`
+		}
+		if err := json.Unmarshal([]byte(f), &ev); err != nil {
+			t.Fatalf("frame is not JSON: %v (%s)", err, f)
+		}
+		switch ev.Type {
+		case "response.output_item.added", "response.output_item.done":
+			if ev.Item.Type == "web_search_call" {
+				lifecycle = append(lifecycle, ev.Type)
+				itemID = ev.Item.ID
+			}
+		case "response.web_search_call.in_progress", "response.web_search_call.searching", "response.web_search_call.completed":
+			lifecycle = append(lifecycle, ev.Type)
+			if ev.ItemID != itemID {
+				t.Errorf("%s item_id = %q, want %q", ev.Type, ev.ItemID, itemID)
+			}
+		}
+	}
+	if len(lifecycle) != len(want) {
+		t.Fatalf("web search lifecycle over the socket = %v, want %v", lifecycle, want)
+	}
+	for i := range want {
+		if lifecycle[i] != want[i] {
+			t.Fatalf("web search lifecycle over the socket = %v, want %v", lifecycle, want)
+		}
+	}
 }
 
 // TestWSConn_KeepalivePingFrame: the WebSocket transport has no comment

@@ -121,6 +121,132 @@ func TestEncodeResponse_WebSearchReplayRoundTrip(t *testing.T) {
 	}
 }
 
+// TestStreamEncode_WebSearchCallLifecycle: the search item's lifecycle rides
+// the stream in order — item added, in_progress, searching, item done,
+// completed — each event addressing the item by item_id/output_index and
+// carrying its own consecutive sequence_number (streaming-events reference,
+// accessed 2026-12-15).
+func TestStreamEncode_WebSearchCallLifecycle(t *testing.T) {
+	events := []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "resp_1", Model: "gpt-test"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.ServerToolUsePart{
+			ID: "ws_1", Name: "web_search",
+			Input: json.RawMessage(`{"query":"wetter köln morgen"}`),
+		}},
+		{Type: ir.BlockStop, Index: 0},
+		{Type: ir.BlockStart, Index: 1, Part: ir.TextPart{}},
+		{Type: ir.Delta, Index: 1, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "answer"}},
+		{Type: ir.BlockStop, Index: 1},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{Usage: ir.Usage{InputTokens: 3, OutputTokens: 7}}},
+	}
+	evs := parseSSEEvents(t, encodeResponsesAll(t, events))
+
+	type searchEvent struct {
+		Type        string `json:"type"`
+		ItemID      string `json:"item_id"`
+		OutputIndex *int   `json:"output_index"`
+		Item        struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"item"`
+	}
+
+	// Every event names itself and the sequence_number series is gapless.
+	for i, ev := range evs {
+		var d struct {
+			Type           string `json:"type"`
+			SequenceNumber *int   `json:"sequence_number"`
+		}
+		if err := json.Unmarshal([]byte(ev.Data), &d); err != nil {
+			t.Fatalf("event %d (%s) is not JSON: %v", i, ev.Name, err)
+		}
+		if d.Type != ev.Name {
+			t.Errorf("event %d: SSE name %q != payload type %q", i, ev.Name, d.Type)
+		}
+		if d.SequenceNumber == nil {
+			t.Fatalf("event %d (%s) carries no sequence_number", i, ev.Name)
+		}
+		if *d.SequenceNumber != i {
+			t.Errorf("event %d (%s): sequence_number = %d, want %d (gapless)", i, ev.Name, *d.SequenceNumber, i)
+		}
+	}
+
+	want := []string{
+		"response.output_item.added",
+		"response.web_search_call.in_progress",
+		"response.web_search_call.searching",
+		"response.output_item.done",
+		"response.web_search_call.completed",
+	}
+	var lifecycle []string
+	var itemID string
+	for _, ev := range evs {
+		var d searchEvent
+		if err := json.Unmarshal([]byte(ev.Data), &d); err != nil {
+			t.Fatalf("decode %s: %v", ev.Name, err)
+		}
+		isItem := d.Type == "response.output_item.added" || d.Type == "response.output_item.done"
+		if isItem && d.Item.Type != "web_search_call" {
+			continue
+		}
+		switch d.Type {
+		case "response.output_item.added", "response.output_item.done":
+			lifecycle = append(lifecycle, d.Type)
+			itemID = d.Item.ID
+			if itemID != "ws_0" {
+				t.Errorf("%s item.id = %q, want ws_0", d.Type, itemID)
+			}
+		case "response.web_search_call.in_progress", "response.web_search_call.searching", "response.web_search_call.completed":
+			lifecycle = append(lifecycle, d.Type)
+			if d.ItemID != itemID {
+				t.Errorf("%s item_id = %q, want %q", d.Type, d.ItemID, itemID)
+			}
+			if d.OutputIndex == nil || *d.OutputIndex != 0 {
+				t.Errorf("%s output_index = %v, want 0", d.Type, d.OutputIndex)
+			}
+		}
+	}
+	if len(lifecycle) != len(want) {
+		t.Fatalf("web search lifecycle = %v, want %v", lifecycle, want)
+	}
+	for i := range want {
+		if lifecycle[i] != want[i] {
+			t.Fatalf("web search lifecycle = %v, want %v", lifecycle, want)
+		}
+	}
+}
+
+// TestStreamEncode_WebFetchHasNoSearchLifecycle: a page fetch has no
+// web_search_call item on this wire, so neither the item nor its lifecycle
+// events appear; the answer that follows still streams.
+func TestStreamEncode_WebFetchHasNoSearchLifecycle(t *testing.T) {
+	events := []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "resp_1", Model: "gpt-test"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.ServerToolUsePart{
+			ID: "wf_1", Name: "web_fetch",
+			Input: json.RawMessage(`{"url":"https://example.com"}`),
+		}},
+		{Type: ir.BlockStop, Index: 0},
+		{Type: ir.BlockStart, Index: 1, Part: ir.TextPart{}},
+		{Type: ir.Delta, Index: 1, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "answer"}},
+		{Type: ir.BlockStop, Index: 1},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+	}
+	evs := parseSSEEvents(t, encodeResponsesAll(t, events))
+	var sawText bool
+	for _, ev := range evs {
+		if strings.Contains(ev.Name, "web_search") || strings.Contains(ev.Data, "web_search_call") {
+			t.Fatalf("web_fetch leaked a web search event: %s %s", ev.Name, ev.Data)
+		}
+		if ev.Name == "response.output_text.delta" && strings.Contains(ev.Data, `"delta":"answer"`) {
+			sawText = true
+		}
+	}
+	if !sawText {
+		t.Fatalf("the answer after the fetch did not stream: %+v", evs)
+	}
+}
+
 func TestStreamEncode_WebSearchCallItem(t *testing.T) {
 	events := []ir.StreamEvent{
 		{Type: ir.Start, Response: &ir.Response{ID: "resp_1", Model: "gpt-test"}},

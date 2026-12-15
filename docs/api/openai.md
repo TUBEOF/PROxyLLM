@@ -47,7 +47,8 @@ The OpenAI Responses shape, with the semantic event stream:
 `response.created` / `response.in_progress`, `response.output_item.*`,
 `response.content_part.*`, `response.output_text.delta` / `.done`,
 `response.reasoning_summary_part.*`, `response.reasoning_summary_text.*`,
-and `response.completed` (usage on the terminal event). A turn that fails
+`response.web_search_call.*`, and `response.completed` (usage on the
+terminal event). A turn that fails
 after it started ends the SSE stream with the flat `error` event; over the
 WebSocket transport it ends with `response.failed`, which closes the turn —
 the socket stays open for the next `response.create`, so an error frame alone
