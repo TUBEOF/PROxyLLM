@@ -3,8 +3,9 @@ package webui
 // First-run onboarding (the setup wizard): a read-only status endpoint that
 // recomputes "is this instance configured?" from the live lists, plus a typed
 // write for the wizard's progress. The state rides the config KV (no
-// migration); the counts are the truth, so a stale dismissed flag cannot hide
-// a setup that was later broken.
+// migration). Dismissing or completing the wizard is final: the write path
+// refuses any transition back to progress, so a later deletion cannot
+// re-open a setup the operator closed.
 
 import (
 	"net/http"
@@ -132,6 +133,17 @@ func (a *AdminAPI) putOnboarding(w http.ResponseWriter, r *http.Request) {
 	if completedAt == 0 && seen["done"] {
 		completedAt = a.now()
 	}
+	stored, hasState, err := a.store.GetOnboardingState(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if hasState && (stored.Dismissed || stored.CompletedAt > 0) &&
+		!req.Dismissed && completedAt == 0 {
+		writeError(w, http.StatusConflict,
+			"onboarding is final: a dismissed or completed setup cannot be reopened")
+		return
+	}
 	state := storage.OnboardingState{
 		Version:     version,
 		Completed:   completed,
@@ -142,7 +154,7 @@ func (a *AdminAPI) putOnboarding(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	stored, _, err := a.store.GetOnboardingState(r.Context())
+	stored, _, err = a.store.GetOnboardingState(r.Context())
 	if err != nil {
 		writeStoreError(w, err)
 		return

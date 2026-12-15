@@ -21,16 +21,22 @@ whether a provider actually worked until a client failed.
   `done`) and returns the live counts. The status also reports `has_state`,
   so the login page can tell "never set up" from a wizard that was skipped,
   completed or interrupted.
-- **The counts are the truth.** `needs_setup` is recomputed from the provider,
-  model and client-key lists on every read; a dismissed flag hides the prompt
-  where the instance is configured. Deleting a provider later re-opens the
-  Overview card even if the wizard once completed.
+- **Dismissing and completing are final.** Both write a terminal state
+  (`dismissed` or `completed_at`). `PUT /api/admin/onboarding` refuses a write
+  that would return a terminal state to progress with `409` and changes
+  nothing, and `/setup` redirects to the Overview once the state is terminal.
+  Later deletions do not re-open the wizard.
+- **The counts describe a fresh instance.** `needs_setup` is recomputed from
+  the provider, model and client-key lists for an installation without a
+  terminal state, but the console does not advertise it: the Overview carries
+  no setup prompt.
 - **Entry points:** the first admin is redirected to `/setup` immediately after
   bootstrap, and a sign-in on an installation whose `onboarding_state` entry is
-  absent opens the wizard once. Any persisted state — including a dismissal —
-  keeps the normal landing page. Existing admins also get an Overview card and
-  a Providers action. There is no global redirect gate — an operator can
-  always navigate away and use the console directly.
+  absent opens the wizard once. Any persisted state — including a terminal
+  one — keeps the normal landing page. The Providers page keeps a "Setup
+  wizard" link so an interrupted wizard stays reachable; on a terminal
+  installation the link leads to the Overview. There is no global redirect
+  gate — an operator can always navigate away and use the console directly.
 - **Steps and connection tests:**
   1. Provider: type settings, an API-key or OAuth account, model sync, then a
      real model test.
@@ -41,7 +47,9 @@ whether a provider actually worked until a client failed.
   4. Aliases: `claude-*` / `gpt-*` / family presets merged into
      `model_aliases`, targeting the tested model.
   5. Client key: display once, copy, never persisted in the wizard state.
-  6. Done: finish (sets `completed_at`) or skip (sets `dismissed`).
+  6. Done: finish (sets `completed_at`) or skip (sets `dismissed`); skipping
+     asks for confirmation first, because either marker closes the wizard for
+     good.
 - **Every step is skippable**, and progress is written after each step, so an
   interrupted setup resumes with the completed markers intact.
 
@@ -49,9 +57,11 @@ whether a provider actually worked until a client failed.
 
 - The wizard reuses the existing admin endpoints; no new provider, model or
   routing code was needed. The only new persistence is the small KV state.
-- The Overview card and the Providers action are the durable entry points; the
-  post-bootstrap redirect is a one-time convenience.
+- The Providers page link is the durable entry point for an interrupted setup;
+  the post-bootstrap redirect is a one-time convenience.
 - The `needs_setup` counts deliberately require an LLM provider, a model and a
-  client key; routing rules are optional because implicit routes exist.
+  client key; routing rules are optional because implicit routes exist. They
+  answer "is this fresh instance configured?", not "should the wizard
+  reappear?" — the terminal state decides that.
 - A future onboarding step (for example a first request) adds a state id and a
   UI step, not a schema migration.
