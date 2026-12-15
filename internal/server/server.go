@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -151,6 +152,7 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 	// an invalid blob skips the map (log + empty), never a hard startup
 	// failure — the KV also holds unrelated operator settings.
 	aliases := loadModelAliases(context.Background(), store, logger)
+	tagAliases := loadTagAliases(context.Background(), store, logger)
 
 	health := routing.NewHealthTracker()
 	globalStrategy := routing.Strategy(storage.DefaultRoutingStrategy)
@@ -162,7 +164,7 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 	} else {
 		globalStrategy = routing.Strategy(stored)
 	}
-	router := routing.NewRouter(routing.Config{Rules: rules, Aliases: aliases, GlobalStrategy: globalStrategy},
+	router := routing.NewRouter(routing.Config{Rules: rules, Aliases: aliases, TagAliases: tagAliases, GlobalStrategy: globalStrategy},
 		routing.WithRegistry(reg),
 		routing.WithHealth(health),
 		// ADR-011 implicit model routes: a models-table row routes its
@@ -339,6 +341,7 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 				// only a successfully read alias map swaps in (SetAliases,
 				// same last-known-good contract as SetRules above).
 				router.SetAliases(loadModelAliases(context.Background(), store, logger))
+				router.SetTagAliases(loadTagAliases(context.Background(), store, logger))
 				handler.SetClientWebTools(loadClientWebTools(context.Background(), store, logger))
 				// The image-caption settings ride the same hook (ADR-014):
 				// a prompt or timeout write applies to the next rescued
@@ -576,6 +579,81 @@ func loadModelAliases(ctx context.Context, store *storage.Store, logger *slog.Lo
 		}
 	}
 	return clean
+}
+
+// loadTagAliases builds the router's additional-name map: every provider's
+// tag names → the provider's main tag. A fixed type keeps them in its shared
+// type settings, a custom provider in its own row config (rows sharing a tag
+// repeat the same list). Read errors and malformed blobs contribute nothing —
+// routing never dies on store noise, and the write boundary is where shape
+// and collisions are enforced. Iteration is deterministic so a hand-edited
+// store still resolves the same way on every start.
+func loadTagAliases(ctx context.Context, store *storage.Store, logger *slog.Logger) map[string]string {
+	out := map[string]string{}
+	add := func(name, tag, providerID string) {
+		if name == "" || tag == "" {
+			return
+		}
+		if kept, ok := out[name]; ok {
+			if kept != tag {
+				logger.Error("additional provider name claimed twice; keeping the first",
+					"name", name, "kept", kept, "ignored", tag, "provider", providerID)
+			}
+			return
+		}
+		out[name] = tag
+	}
+
+	settings, err := store.GetProviderTypeSettings(ctx)
+	if err != nil {
+		logger.Error("provider type settings unreadable; routing without fixed-type additional names", "error", err)
+	} else {
+		types := make([]string, 0, len(settings))
+		for typ := range settings {
+			types = append(types, typ)
+		}
+		sort.Strings(types)
+		for _, typ := range types {
+			tag, ok := provider.FixedTag(typ)
+			if !ok || len(settings[typ]) == 0 {
+				continue
+			}
+			var cfg struct {
+				TagNames []string `json:"tag_names"`
+			}
+			if json.Unmarshal(settings[typ], &cfg) != nil {
+				continue
+			}
+			for _, name := range cfg.TagNames {
+				add(name, tag, typ)
+			}
+		}
+	}
+
+	rows, err := store.ListProvidersByProviderType(ctx, webui.ProviderTypeCustomOpenAI)
+	if err != nil {
+		logger.Error("custom providers unreadable; routing without their additional names", "error", err)
+		return out
+	}
+	for _, row := range rows {
+		var cfg struct {
+			Tag      string   `json:"tag"`
+			TagNames []string `json:"tag_names"`
+		}
+		if len(row.Config) > 0 && json.Unmarshal(row.Config, &cfg) != nil {
+			continue
+		}
+		tag := cfg.Tag
+		if tag == "" {
+			// Legacy row without a tag: its models import under the type's
+			// fixed tag, so that is its main prefix.
+			tag, _ = provider.FixedTag(row.Type)
+		}
+		for _, name := range cfg.TagNames {
+			add(name, tag, row.ID)
+		}
+	}
+	return out
 }
 
 // loadRoutingRules converts stored rules to router rules, skipping

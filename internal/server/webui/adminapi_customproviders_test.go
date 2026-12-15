@@ -1,0 +1,469 @@
+package webui
+
+// Tests for the custom-provider surface: an OpenAI-compatible endpoint is a
+// provider of its own (its address in its own row config, never in the shared
+// type settings every custom-openai account used to read), its key rides the
+// encrypted token store, and the type disappears from the console catalog.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestPostCustomProvider_CreatesProviderWithOwnEndpoint(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	const (
+		endpoint = "https://api.openai.com/v1"
+		apiKey   = "sk-custom-secret-value"
+	)
+	body := fmt.Sprintf(`{"name":"My Provider","endpoint":%q,"api_key":%q,`+
+		`"logo":"MP","tag":"my-provider",`+
+		`"capabilities":{"streaming":true,"tools":true,"vision":false,"thinking":true}}`,
+		endpoint, apiKey)
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers", body, s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+
+	var resp struct {
+		Provider struct {
+			ID      string          `json:"id"`
+			Type    string          `json:"type"`
+			Name    string          `json:"name"`
+			Config  json.RawMessage `json:"config"`
+			Enabled bool            `json:"enabled"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &resp)
+	if resp.Provider.ID == "" {
+		t.Fatal("server must mint the provider id")
+	}
+	if resp.Provider.Type != ProviderTypeCustomOpenAI {
+		t.Errorf("provider type = %q, want %q", resp.Provider.Type, ProviderTypeCustomOpenAI)
+	}
+	if resp.Provider.Name != "My Provider" {
+		t.Errorf("provider name = %q, want My Provider", resp.Provider.Name)
+	}
+	if strings.Contains(w.Body.String(), apiKey) {
+		t.Error("the response must not carry the API key")
+	}
+
+	row, err := e.st.GetProvider(ctx, resp.Provider.ID)
+	if err != nil {
+		t.Fatalf("stored provider: %v", err)
+	}
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+	if err != nil {
+		t.Fatalf("stored config does not parse: %v", err)
+	}
+	if cfg.BaseURL != endpoint {
+		t.Errorf("stored base_url = %q, want %q (the endpoint belongs to the provider row)", cfg.BaseURL, endpoint)
+	}
+	if cfg.Tag != "my-provider" {
+		t.Errorf("stored tag = %q, want my-provider", cfg.Tag)
+	}
+	if cfg.Logo != "MP" {
+		t.Errorf("stored logo = %q, want MP", cfg.Logo)
+	}
+	if !cfg.Capabilities["streaming"] || !cfg.Capabilities["tools"] || !cfg.Capabilities["thinking"] || cfg.Capabilities["vision"] {
+		t.Errorf("stored capabilities = %v, want streaming/tools/thinking on and vision off", cfg.Capabilities)
+	}
+	if strings.Contains(string(row.Config), apiKey) {
+		t.Error("the config blob must not carry the API key")
+	}
+
+	// The key lands in the encrypted token store (the same kind every other
+	// provider account uses), not in the config or the type settings.
+	tok, err := e.st.GetProviderToken(ctx, resp.Provider.ID, "access_token")
+	if err != nil {
+		t.Fatalf("stored access token: %v", err)
+	}
+	if string(tok.Secret) != apiKey {
+		t.Error("stored token does not match the submitted key")
+	}
+	settings, err := e.st.GetProviderTypeSettings(ctx)
+	if err != nil {
+		t.Fatalf("type settings: %v", err)
+	}
+	if blob, ok := settings[ProviderTypeCustomOpenAI]; ok && strings.Contains(string(blob), endpoint) {
+		t.Error("the endpoint must not land in the shared type settings")
+	}
+}
+
+func TestPostCustomProvider_RefusesPrivateURLWithoutSwitch(t *testing.T) {
+	t.Setenv(OptOutEnv, "")
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	body := `{"name":"Private","endpoint":"http://127.0.0.1:8080/v1","tag":"private"}`
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers", body, s)
+	assertStatus(t, w, http.StatusBadRequest, "private endpoint without opt-out")
+
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("rejected create left %d provider row(s) behind", len(rows))
+	}
+}
+
+// A tag is a model-identity namespace: two custom providers cannot share one,
+// and a custom provider cannot claim a fixed provider type's tag.
+func TestCustomProvider_TagIsUnique(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"First","endpoint":"https://api.openai.com/v1","tag":"shared-tag"}`, s)
+	assertStatus(t, w, http.StatusOK, "create the first provider with a tag")
+
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Second","endpoint":"https://api.openai.com/v1","tag":"shared-tag"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "duplicate custom tag")
+	if !strings.Contains(w.Body.String(), "tag") {
+		t.Errorf("duplicate-tag error = %q, want a message naming the tag", w.Body.String())
+	}
+
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Fixed collision","endpoint":"https://api.openai.com/v1","tag":"anthropic"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "fixed provider type tag")
+	if !strings.Contains(w.Body.String(), "anthropic") {
+		t.Errorf("fixed-tag error = %q, want the reserved tag named", w.Body.String())
+	}
+
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Errorf("rejected creates left %d custom provider row(s) behind, want 1", len(rows))
+	}
+}
+
+// A provider's tag is its model identity: set when it is created, fixed
+// afterwards. A PUT asking for a different tag is refused and the stored tag
+// survives.
+func TestCustomProvider_TagCannotChange(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Fixed","endpoint":"https://api.openai.com/v1","tag":"original-tag"}`, s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID,
+		`{"name":"Renamed","endpoint":"https://api.openai.com/v1","tag":"changed-tag"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "tag change")
+	if !strings.Contains(w.Body.String(), "tag") {
+		t.Errorf("tag-change error = %q, want a message naming the tag", w.Body.String())
+	}
+	row, err := e.st.GetProvider(ctx, created.Provider.ID)
+	if err != nil {
+		t.Fatalf("stored provider: %v", err)
+	}
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+	if err != nil {
+		t.Fatalf("stored config: %v", err)
+	}
+	if cfg.Tag != "original-tag" {
+		t.Errorf("stored tag = %q, want original-tag (the refused PUT must not write)", cfg.Tag)
+	}
+	if row.Name != "Fixed" {
+		t.Errorf("stored name = %q, want Fixed (the refused PUT must not write)", row.Name)
+	}
+
+	// Re-sending the current tag — or omitting it — still edits the rest.
+	for _, body := range []string{
+		`{"name":"Renamed","endpoint":"https://api.openai.com/v1","tag":"original-tag","logo":"RN"}`,
+		`{"name":"Renamed","endpoint":"https://api.openai.com/v1","logo":"RN"}`,
+	} {
+		w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID, body, s)
+		assertStatus(t, w, http.StatusOK, "update with the unchanged tag")
+		row, err = e.st.GetProvider(ctx, created.Provider.ID)
+		if err != nil {
+			t.Fatalf("stored provider after update: %v", err)
+		}
+		cfg, err = ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+		if err != nil {
+			t.Fatalf("stored config after update: %v", err)
+		}
+		if cfg.Tag != "original-tag" || cfg.Logo != "RN" || row.Name != "Renamed" {
+			t.Errorf("stored after update = tag %q logo %q name %q, want original-tag/RN/Renamed",
+				cfg.Tag, cfg.Logo, row.Name)
+		}
+	}
+}
+
+// The generic provider upsert must not be a back door around tag
+// immutability: an existing custom-openai row keeps its stored tag.
+func TestPutProvider_CannotChangeCustomTag(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Fixed","endpoint":"https://api.openai.com/v1","tag":"original-tag"}`, s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+	path := "/api/admin/providers/" + created.Provider.ID
+
+	w = e.authedCall(t, http.MethodPut, path,
+		`{"type":"custom-openai","name":"Renamed",`+
+			`"config":{"base_url":"https://api.openai.com/v1","tag":"changed-tag"}}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "generic upsert with a changed tag")
+	if !strings.Contains(w.Body.String(), "tag") {
+		t.Errorf("tag-change error = %q, want a message naming the tag", w.Body.String())
+	}
+	row, err := e.st.GetProvider(ctx, created.Provider.ID)
+	if err != nil {
+		t.Fatalf("stored provider: %v", err)
+	}
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+	if err != nil {
+		t.Fatalf("stored config: %v", err)
+	}
+	if cfg.Tag != "original-tag" || row.Name != "Fixed" {
+		t.Errorf("stored after refused upsert = tag %q name %q, want original-tag/Fixed", cfg.Tag, row.Name)
+	}
+
+	// The same tag, a config without one and the empty blob still save.
+	for _, body := range []string{
+		`{"type":"custom-openai","name":"Renamed","config":{"base_url":"https://api.openai.com/v1","tag":"original-tag"}}`,
+		`{"type":"custom-openai","name":"Renamed","config":{"base_url":"https://api.openai.com/v1"}}`,
+		`{"type":"custom-openai","name":"Renamed","config":{}}`,
+	} {
+		w = e.authedCall(t, http.MethodPut, path, body, s)
+		assertStatus(t, w, http.StatusOK, "generic upsert keeping the tag")
+	}
+	row, err = e.st.GetProvider(ctx, created.Provider.ID)
+	if err != nil {
+		t.Fatalf("stored provider after saves: %v", err)
+	}
+	cfg, err = ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+	if err != nil {
+		t.Fatalf("stored config after saves: %v", err)
+	}
+	if row.Name != "Renamed" {
+		t.Errorf("stored name after saves = %q, want Renamed", row.Name)
+	}
+	if cfg.Tag != "original-tag" {
+		t.Errorf("stored tag after same-tag and empty-blob saves = %q, want original-tag", cfg.Tag)
+	}
+}
+
+func TestProviderCatalog_HasNoCustomOpenAIEntry(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	w := e.authedCall(t, http.MethodGet, "/api/admin/provider-types", "", s)
+	assertStatus(t, w, http.StatusOK, "catalog")
+	var resp struct {
+		Types []struct {
+			Type string `json:"type"`
+		} `json:"types"`
+	}
+	decodeJSON(t, w, &resp)
+	if len(resp.Types) == 0 {
+		t.Fatal("catalog is empty")
+	}
+	for _, pt := range resp.Types {
+		if pt.Type == ProviderTypeCustomOpenAI {
+			t.Errorf("catalog still offers %q; a custom provider is created through its own form", ProviderTypeCustomOpenAI)
+		}
+	}
+}
+
+// Editing the provider's settings applies them to every key in the group:
+// the endpoint belongs to the provider, not to one account row.
+func TestCustomProvider_SettingsApplyToEveryKey(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Editable","endpoint":"https://api.openai.com/v1","tag":"editable"}`, s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers/"+created.Provider.ID+"/accounts",
+		`{"name":"Second key","api_key":"sk-second"}`, s)
+	assertStatus(t, w, http.StatusOK, "add key")
+	var added struct {
+		Account struct {
+			ID string `json:"id"`
+		} `json:"account"`
+	}
+	decodeJSON(t, w, &added)
+
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID,
+		`{"name":"Renamed","endpoint":"https://api.anthropic.com/v1","tag":"editable",`+
+			`"logo":"RN","capabilities":{"streaming":true,"tools":false,"vision":true,"thinking":false}}`, s)
+	assertStatus(t, w, http.StatusOK, "update settings")
+
+	for _, id := range []string{created.Provider.ID, added.Account.ID} {
+		row, err := e.st.GetProvider(ctx, id)
+		if err != nil {
+			t.Fatalf("stored key %s: %v", id, err)
+		}
+		cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, row.Config)
+		if err != nil {
+			t.Fatalf("key %s config: %v", id, err)
+		}
+		if cfg.BaseURL != "https://api.anthropic.com/v1" || cfg.Logo != "RN" {
+			t.Errorf("key %s config = %+v, want the edited endpoint and logo", id, cfg)
+		}
+		if !cfg.Capabilities["vision"] || cfg.Capabilities["tools"] {
+			t.Errorf("key %s capabilities = %v, want vision on and tools off", id, cfg.Capabilities)
+		}
+	}
+
+	row, err := e.st.GetProvider(ctx, created.Provider.ID)
+	if err != nil {
+		t.Fatalf("display row: %v", err)
+	}
+	if row.Name != "Renamed" {
+		t.Errorf("display row name = %q, want Renamed", row.Name)
+	}
+}
+
+// A second key joins the provider the first key created: same endpoint, same
+// tag, its own encrypted credential. The page resolves the group from any of
+// its member rows.
+func TestCustomProvider_AdditionalKeySharesTheEndpoint(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	const endpoint = "https://api.openai.com/v1"
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		fmt.Sprintf(`{"name":"Grouped","endpoint":%q,"api_key":"sk-first","tag":"grouped"}`, endpoint), s)
+	assertStatus(t, w, http.StatusOK, "create custom provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers/"+created.Provider.ID+"/accounts",
+		`{"name":"Second key","api_key":"sk-second"}`, s)
+	assertStatus(t, w, http.StatusOK, "add key")
+	var added struct {
+		Account struct {
+			ID            string `json:"id"`
+			Type          string `json:"type"`
+			Name          string `json:"name"`
+			HasCredential bool   `json:"has_credential"`
+		} `json:"account"`
+	}
+	decodeJSON(t, w, &added)
+	if added.Account.ID == "" || added.Account.Type != ProviderTypeCustomOpenAI || !added.Account.HasCredential {
+		t.Fatalf("added account = %+v, want a credential-bearing custom-openai row", added.Account)
+	}
+	if added.Account.ID == created.Provider.ID {
+		t.Fatal("the additional key must be its own provider row")
+	}
+
+	second, err := e.st.GetProvider(ctx, added.Account.ID)
+	if err != nil {
+		t.Fatalf("stored second key: %v", err)
+	}
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, second.Config)
+	if err != nil {
+		t.Fatalf("second key config: %v", err)
+	}
+	if cfg.BaseURL != endpoint || cfg.Tag != "grouped" {
+		t.Errorf("second key config = %+v, want endpoint %q and tag grouped", cfg, endpoint)
+	}
+	tok, err := e.st.GetProviderToken(ctx, added.Account.ID, "access_token")
+	if err != nil || string(tok.Secret) != "sk-second" {
+		t.Errorf("second key credential not stored encrypted: %v", err)
+	}
+
+	// The detail endpoint resolves the whole group from either member.
+	for _, id := range []string{created.Provider.ID, added.Account.ID} {
+		w = e.authedCall(t, http.MethodGet, "/api/admin/custom-providers/"+id, "", s)
+		assertStatus(t, w, http.StatusOK, "detail "+id)
+		var detail struct {
+			Settings struct {
+				Endpoint string `json:"endpoint"`
+				Tag      string `json:"tag"`
+			} `json:"settings"`
+			Accounts []struct {
+				ID string `json:"id"`
+			} `json:"accounts"`
+		}
+		decodeJSON(t, w, &detail)
+		if detail.Settings.Endpoint != endpoint || detail.Settings.Tag != "grouped" {
+			t.Errorf("detail %s settings = %+v, want endpoint %q tag grouped", id, detail.Settings, endpoint)
+		}
+		if len(detail.Accounts) != 2 {
+			t.Errorf("detail %s accounts = %d, want 2", id, len(detail.Accounts))
+		}
+	}
+}
+
+// A tag is a model-identity namespace in both directions: a new provider's
+// tag may not equal another provider's additional name (a fixed type's or
+// another custom provider's), or it would shadow that spelling.
+func TestCustomProvider_TagCollidesWithAdditionalName(t *testing.T) {
+	t.Setenv(OptOutEnv, "1") // the fixture endpoint must not resolve DNS
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	// A fixed type's additional name blocks a custom tag of the same spelling.
+	w := e.authedCall(t, http.MethodPut, "/api/admin/provider-types/ollama-cloud/tag-names",
+		`{"tag_names":["ax"]}`, s)
+	assertStatus(t, w, http.StatusOK, "save a fixed type's additional name")
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Ax","endpoint":"https://api.example.com/v1","tag":"ax"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "custom tag equal to a fixed type's additional name")
+	if !strings.Contains(w.Body.String(), "ax") {
+		t.Errorf("collision error = %q, want the offending tag", w.Body.String())
+	}
+
+	// A custom provider's additional name blocks it too.
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Bee","endpoint":"https://api.example.com/v1","tag":"bx"}`, s)
+	assertStatus(t, w, http.StatusOK, "create the provider that owns an additional name")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID+"/tag-names",
+		`{"tag_names":["cx"]}`, s)
+	assertStatus(t, w, http.StatusOK, "save a custom provider's additional name")
+	w = e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Cee","endpoint":"https://api.example.com/v1","tag":"cx"}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "custom tag equal to another custom provider's additional name")
+
+	// The provider's own names do not block an edit of its settings.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID,
+		`{"name":"Bee","endpoint":"https://api.example.com/v1"}`, s)
+	assertStatus(t, w, http.StatusOK, "edit keeps the provider's own tag despite its additional names")
+}

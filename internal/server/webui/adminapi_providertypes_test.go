@@ -35,6 +35,7 @@ func TestProviderTypes_Catalog(t *testing.T) {
 	var resp struct {
 		Types []struct {
 			Type              string `json:"type"`
+			Tag               string `json:"tag"`
 			Label             string `json:"label"`
 			Description       string `json:"description"`
 			Auth              string `json:"auth"`
@@ -50,12 +51,21 @@ func TestProviderTypes_Catalog(t *testing.T) {
 	// web-tool API, a distinct account type from its chat endpoint).
 	// anthropic and ollama-native are native upstream protocols.
 	// ADR-021 removed gemini, openai-responses and openai-decisions;
-	// ADR-022 added anthropic-oauth.
-	if len(resp.Types) != 8 {
-		t.Fatalf("catalog has %d types, want 8 (custom-openai, anthropic, anthropic-oauth, ollama-cloud, ollama-native, codex-oauth, firecrawl, ollama-cloud-web)", len(resp.Types))
+	// ADR-022 added anthropic-oauth. custom-openai is hidden: a custom
+	// provider is created per endpoint through its own form, so the type is
+	// no longer a card to pick (pinned in
+	// TestProviderCatalog_HasNoCustomOpenAIEntry).
+	if len(resp.Types) != 7 {
+		t.Fatalf("catalog has %d types, want 7 (anthropic, anthropic-oauth, ollama-cloud, ollama-native, codex-oauth, firecrawl, ollama-cloud-web)", len(resp.Types))
 	}
 	kinds := map[string]string{}
 	for _, pt := range resp.Types {
+		if pt.Type == ProviderTypeCustomOpenAI {
+			t.Error("the catalog still offers custom-openai")
+		}
+		if pt.Tag != pt.Type {
+			t.Errorf("%s tag = %q, want the type string (its fixed model-identity prefix)", pt.Type, pt.Tag)
+		}
 		kinds[pt.Type] = pt.Auth
 	}
 	if kinds["ollama-cloud"] != "api_key" || kinds["codex-oauth"] != "oauth" || kinds["firecrawl"] != "api_key" {

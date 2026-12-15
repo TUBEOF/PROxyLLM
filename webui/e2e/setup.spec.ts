@@ -90,6 +90,15 @@ async function stubWizard(page: import('@playwright/test').Page) {
     if (path === '/api/admin/provider-types/codex-oauth' && method === 'GET') {
       return ok({ settings: {}, accounts: [] });
     }
+    if (path === '/api/admin/custom-providers' && method === 'POST') {
+      captured.push({ method, path, body });
+      return ok({
+        provider: {
+          id: 'acc-1', type: 'custom-openai', name: 'Setup Custom',
+          config: { base_url: 'https://api.openai.com/v1', tag: 'setup-custom' }, enabled: true,
+        },
+      });
+    }
     if (path.startsWith('/api/admin/provider-types/') && path.endsWith('/settings') && method === 'PUT') {
       captured.push({ method, path, body });
       return ok({ ok: true });
@@ -202,6 +211,37 @@ test('Skip for now dismisses the wizard without claiming completion', async ({ p
   await expect(page).toHaveURL('/');
   const put = captured.filter((c) => c.path === '/api/admin/onboarding').at(-1);
   expect(JSON.stringify(put?.body)).toContain('"dismissed":true');
+});
+
+test('TestSetup_ProviderStepOffersCustomProviderForm', async ({ page }) => {
+  await login(page);
+  const captured = await stubWizard(page);
+  await page.goto('/setup');
+  await page.getByRole('button', { name: 'Start' }).click();
+
+  // The custom-provider option sits beside the catalogue types; the step
+  // then offers the same form the Providers page uses.
+  await page.getByLabel('Provider type').selectOption('__custom__');
+  // Scope to the wizard card: the shell's "API keys" nav link also matches
+  // the API-key label.
+  const wizard = page.locator('.setup-card');
+  for (const label of ['Name', 'Endpoint', 'API key', 'Tag']) {
+    await expect(wizard.getByLabel(label)).toBeVisible();
+  }
+  for (const label of ['Streaming', 'Tools', 'Images', 'Thinking']) {
+    await expect(wizard.getByText(label, { exact: true })).toBeVisible();
+  }
+
+  await wizard.getByLabel('Name').fill('Setup Custom');
+  await expect(wizard.getByLabel('Tag')).toHaveValue('setup-custom');
+  await wizard.getByLabel('Endpoint').fill('https://api.openai.com/v1');
+  await wizard.getByLabel('API key').fill('sk-setup-custom');
+  await page.getByRole('button', { name: 'Connect custom provider' }).click();
+  await expect(page.getByText(/Custom provider connected/)).toBeVisible();
+
+  const post = captured.find((c) => c.path === '/api/admin/custom-providers');
+  expect(JSON.stringify(post?.body)).toContain('https://api.openai.com/v1');
+  expect(JSON.stringify(post?.body)).toContain('"tag":"setup-custom"');
 });
 
 test('the OAuth provider path creates a draft and offers device sign-in', async ({ page }) => {

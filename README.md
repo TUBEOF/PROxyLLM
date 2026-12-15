@@ -48,7 +48,7 @@ unless you configured the provider that receives it.
 | `anthropic` | chat | API key (multiple keys) |
 | `anthropic-oauth` | chat | Teams/Enterprise OAuth browser sign-in |
 | `firecrawl` | web tools | API key |
-| `custom-openai` | chat | API key, any OpenAI-compatible endpoint |
+| Custom provider (`custom-openai`) | chat | API key (optional), any OpenAI-compatible endpoint |
 | `ollama-native` | chat | native `/api/chat` server |
 
 Web-tool accounts (`firecrawl`, `ollama-cloud-web`) serve the emulated
@@ -177,6 +177,30 @@ The same model can be served by several accounts; the strategy spreads or
 drains them, and a failing account cools down while the chain fails over.
 Read [routing and fallbacks](docs/routing-and-fallbacks.md) for the exact
 semantics and [route trace](docs/reference/route-trace.md) for the events.
+
+## Web search
+
+The proxy serves `web_search` and `web_fetch` through the web-tool accounts
+and answers the model's calls inside the request. Prerequisites: a web-tool
+account in the proxy (`firecrawl` or `ollama-cloud-web`). To search in
+OpenCode with its own search provider instead, an account with one of
+OpenCode's search providers.
+
+| | Claude Code | Codex | OpenCode | OpenAI SDK |
+|---|---|---|---|---|
+| Search visible | ✓ `web_search_tool_result` blocks | ✓ `web_search_call` item (query only) | ✓ own search provider · ✗ proxy account | ✗ Chat Completions · ✓ Responses (`web_search_call`, query only) |
+| Page fetch visible | ✓ `web_fetch_tool_result` blocks | ✗ | ✓ own `webfetch` tool · ✗ proxy account | ✗ |
+| Source citations | — | — | — | — |
+| Results in later rounds | — | — | — | — |
+| Model list | ✓ gateway model discovery | ✓ model catalog | ✗ static `models` block | ✓ `GET /v1/models` |
+
+An em dash marks a capability the proxy does not provide. A proxy-account
+search or fetch that the client's wire cannot show still feeds the model;
+the client sees only the answer text.
+
+| Provider | Limitation |
+|---|---|
+| Custom provider | Speaks only the OpenAI-compatible chat format (`/chat/completions`, and `/models` for the sync). |
 
 ## Accounts, keys and sign-in
 
