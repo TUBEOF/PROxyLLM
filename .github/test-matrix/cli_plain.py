@@ -19,16 +19,18 @@ request_logs rows — a green cell proves the full loop.
 from __future__ import annotations
 
 import argparse
+import csv
 import importlib.util
+import io
 import json
 import os
 import re
 import secrets
 import shutil
-import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -49,6 +51,16 @@ CLI_MANIFEST = HERE / "cli_matrix.json"
 ADMIN_CLIENT: admin.AdminClient | None = None
 ALIAS_MODEL = ""
 
+# The proxy stores its request log in PostgreSQL. This driver reads it through
+# the psql client (no Python database package), and each run creates a schema
+# of its own so cells never count another run's rows. DATABASE_URL comes from
+# the environment (the matrix job sets it); the fallback is the local
+# development instance internal/pgtest uses.
+DEFAULT_DATABASE_URL = "postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable"
+DATABASE_URL = ""
+DATABASE_BASE = ""
+DATABASE_SCHEMA = ""
+
 
 # --- proxy lifecycle -------------------------------------------------------
 
@@ -67,7 +79,7 @@ def start_proxy(home: Path, binary: Path, port: int) -> subprocess.Popen:
     env = dict(os.environ)
     env.update({
         "PROXYLLM_SERVER_ADDR": f"127.0.0.1:{port}",
-        "PROXYLLM_STORAGE_PATH": str(data / "proxyllm.db"),
+        "DATABASE_URL": DATABASE_URL,
         "PROXYLLM_MASTER_KEY_PATH": str(key_path),
         "PROXYLLM_LOG_FORMAT": "json",
         "PROXYLLM_LOG_LEVEL": "info",
@@ -751,7 +763,7 @@ def finish_cell(name: str, run_dir: Path) -> None:
     # resets MockServer; otherwise one cell's retry can consume the next
     # cell's one-shot fault expectation and mis-attribute its request row.
     try:
-        wait_proxy_quiet(run_dir.parents[2])
+        wait_proxy_quiet()
     except Exception:
         pass
 
@@ -835,43 +847,81 @@ def prepare(manifest_path: Path, run_dir: Path, base_url: str, key: str,
 # --- proxy evidence ----------------------------------------------------------
 
 
-def ro_connect(db: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
-    conn.execute("PRAGMA query_only=ON")
-    return conn
+def psql(dsn: str, sql: str, schema: str = "") -> str:
+    """Run one statement and return psql's CSV output (tuples only). libpq
+    rejects search_path as a URI parameter, so a non-empty `schema` goes
+    through PGOPTIONS, libpq's documented way to set a session option."""
+    binary = shutil.which("psql")
+    if binary is None:
+        raise SystemExit(
+            "psql is required to read the proxy's request log; install postgresql-client")
+    env = dict(os.environ)
+    if schema:
+        env["PGOPTIONS"] = f"-c search_path={schema}"
+    proc = subprocess.run(
+        [binary, dsn, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-t", "--csv", "-c", sql],
+        capture_output=True, text=True, timeout=30, env=env)
+    if proc.returncode != 0:
+        raise SystemExit(f"psql failed ({proc.returncode}): {proc.stderr.strip()}")
+    return proc.stdout
 
 
-def max_request_id(db: Path) -> int:
-    conn = ro_connect(db)
-    try:
-        row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM request_logs").fetchone()
-        return int(row[0])
-    finally:
-        conn.close()
+def db_query(sql: str) -> str:
+    return psql(DATABASE_BASE, sql, DATABASE_SCHEMA)
 
 
-def proxy_rows(home: Path, since: int = 0) -> list[tuple]:
+def parse_rows(out: str, int_columns: int) -> list[tuple]:
+    """CSV records to row tuples: leading columns are ints, the rest text.
+    A NULL and an empty text column both read as "" (the assertions only
+    test truthiness)."""
+    rows = []
+    for record in csv.reader(io.StringIO(out)):
+        if not record:
+            continue
+        rows.append(tuple(int(v) for v in record[:int_columns]) + tuple(record[int_columns:]))
+    return rows
+
+
+def open_database() -> None:
+    """Create the run's schema and build the DSN the proxy receives."""
+    global DATABASE_URL, DATABASE_SCHEMA, DATABASE_BASE
+    DATABASE_BASE = os.environ.get("DATABASE_URL") or DEFAULT_DATABASE_URL
+    DATABASE_SCHEMA = "cli_matrix_" + secrets.token_hex(6)
+    psql(DATABASE_BASE, f'CREATE SCHEMA "{DATABASE_SCHEMA}"')
+    url = urllib.parse.urlsplit(DATABASE_BASE)
+    # Drop a caller-supplied search_path: the run's schema must win.
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(url.query) if k != "search_path"]
+    query.append(("search_path", DATABASE_SCHEMA))
+    DATABASE_URL = urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
+
+
+def close_database() -> None:
+    if DATABASE_SCHEMA:
+        psql(DATABASE_BASE, f'DROP SCHEMA IF EXISTS "{DATABASE_SCHEMA}" CASCADE')
+
+
+def max_request_id() -> int:
+    out = db_query("SELECT COALESCE(MAX(id), 0) FROM request_logs").strip()
+    return int(out)
+
+
+def proxy_rows(since: int = 0) -> list[tuple]:
     """Request-log rows after the per-cell baseline; a deliberate fault row
     from an earlier cell can therefore never poison a later clean-row check."""
-    db = home / "data" / "proxyllm.db"
-    conn = ro_connect(db)
-    try:
-        return conn.execute(
-            "SELECT id, status, error_redacted FROM request_logs WHERE id > ? ORDER BY id",
-            (since,)).fetchall()
-    finally:
-        conn.close()
+    return parse_rows(
+        db_query(f"SELECT id, status, error_redacted FROM request_logs "
+                 f"WHERE id > {int(since)} ORDER BY id"),
+        2)
 
 
-def wait_proxy_quiet(home: Path, timeout: float = 10, quiet: float = 3.0) -> int:
+def wait_proxy_quiet(timeout: float = 10, quiet: float = 3.0) -> int:
     """Wait until the request log stops growing; return its current max id."""
-    db = home / "data" / "proxyllm.db"
     deadline = time.time() + timeout
-    last = max_request_id(db)
+    last = max_request_id()
     stable_since = time.time()
     while time.time() < deadline:
         time.sleep(0.2)
-        now = max_request_id(db)
+        now = max_request_id()
         if now != last:
             last = now
             stable_since = time.time()
@@ -881,31 +931,27 @@ def wait_proxy_quiet(home: Path, timeout: float = 10, quiet: float = 3.0) -> int
     return last
 
 
-def wait_proxy_rows(home: Path, since: int, at_least: int, timeout: float = 15) -> list[tuple]:
+def wait_proxy_rows(since: int, at_least: int, timeout: float = 15) -> list[tuple]:
     """The request-log write is off the request path, so the row can lag the
     answer the CLI already rendered (the write is asynchronous). Only rows
     after `since` count."""
     deadline = time.time() + timeout
     rows = []
     while time.time() < deadline:
-        rows = proxy_rows(home, since)
+        rows = proxy_rows(since)
         if len(rows) >= at_least:
             return rows
         time.sleep(0.3)
     return rows
 
 
-def proxy_trace_rows(home: Path, since: int) -> list[tuple]:
+def proxy_trace_rows(since: int) -> list[tuple]:
     """Request-log rows with the routing trace the fallback assertion reads;
     proxy_rows stays lean for the status checks."""
-    db = home / "data" / "proxyllm.db"
-    conn = ro_connect(db)
-    try:
-        return conn.execute(
-            "SELECT id, status, provider_id, route_trace FROM request_logs "
-            "WHERE id > ? ORDER BY id", (since,)).fetchall()
-    finally:
-        conn.close()
+    return parse_rows(
+        db_query(f"SELECT id, status, provider_id, route_trace FROM request_logs "
+                 f"WHERE id > {int(since)} ORDER BY id"),
+        2)
 
 
 def has_model_fallback(trace: str, source: str, target: str) -> bool:
@@ -919,12 +965,12 @@ def has_model_fallback(trace: str, source: str, target: str) -> bool:
         for ev in doc.get("events") or [])
 
 
-def wait_model_fallback(home: Path, since: int, source: str, target: str,
+def wait_model_fallback(since: int, source: str, target: str,
                         timeout: float = 30) -> tuple | None:
     """The answered row carrying the model_fallback event, once it lands."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        for row in proxy_trace_rows(home, since):
+        for row in proxy_trace_rows(since):
             if row[1] == 200 and has_model_fallback(row[3], source, target):
                 return row
         time.sleep(0.3)
@@ -957,7 +1003,7 @@ def scenario_answer(cli: str, manifest: Path, home: Path, base_url: str, key: st
     finally:
         collect_logs(run_dir)
         tmux("kill-session", "-t", name, check=False)
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     bad = [r for r in rows if r[1] not in (200, 499)]
     if not rows:
         raise AssertionError("answer: the proxy logged no request row")
@@ -996,7 +1042,7 @@ def scenario_recall(cli: str, manifest: Path, home: Path, base_url: str, key: st
         collect_logs(run_dir)
         tmux("kill-session", "-t", name, check=False)
 
-    rows = wait_proxy_rows(home, since, 2)
+    rows = wait_proxy_rows(since, 2)
     bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
     if len(rows) < 2:
         raise AssertionError(f"recall: the proxy logged {len(rows)} row(s), want 2")
@@ -1173,16 +1219,16 @@ def scenario_fault_429(cli: str, manifest: Path, home: Path, base_url: str, key:
         # anything; then the CLI's own retry loop drains. The old 180 s pane
         # wait ran in full on every honest-error cell, which alone approaches
         # the shard budget.
-        wait_proxy_rows(home, since, 1, timeout=90)
-        wait_proxy_quiet(home, timeout=60, quiet=5)
+        wait_proxy_rows(since, 1, timeout=90)
+        wait_proxy_quiet(timeout=60, quiet=5)
         recovered = wait_pane_optional(name, marker, 30)
         pane = tmux_pane(name)
     finally:
         finish_cell(name, run_dir)
 
-    rows = wait_proxy_rows(home, since, 1, timeout=90)
+    rows = wait_proxy_rows(since, 1, timeout=90)
     if not any(r[1] == 200 for r in rows):
-        rows = wait_proxy_rows(home, since, 2, timeout=90)
+        rows = wait_proxy_rows(since, 2, timeout=90)
     has_success = any(r[1] == 200 for r in rows)
     # A non-streaming client's proxy retries its 429 internally, so the row
     # carries the last attempt's status (here a 404), never a 429.
@@ -1236,7 +1282,7 @@ def scenario_fault_529(cli: str, manifest: Path, home: Path, base_url: str, key:
                                model=scenario_model)
     try:
         submit(name, cli, prompt)
-        rows = wait_proxy_rows(home, since, 1, timeout=90)
+        rows = wait_proxy_rows(since, 1, timeout=90)
         time.sleep(2)
         pane = tmux_pane(name)
     finally:
@@ -1277,7 +1323,7 @@ def scenario_fault_quota(cli: str, manifest: Path, home: Path, base_url: str, ke
                                model=scenario_model)
     try:
         submit(name, cli, p1)
-        rows = wait_proxy_rows(home, since, 1, timeout=90)
+        rows = wait_proxy_rows(since, 1, timeout=90)
         # Same stream-first shape as fault_529: the 402 rides a 200 row's
         # terminal error event for a request with emulated defs.
         if not any(r[1] == 402 or (r[1] == 200 and "quota" in (r[2] or "").lower())
@@ -1291,7 +1337,7 @@ def scenario_fault_quota(cli: str, manifest: Path, home: Path, base_url: str, ke
     finally:
         finish_cell(name, run_dir)
 
-    rows = wait_proxy_rows(home, since, 2, timeout=30)
+    rows = wait_proxy_rows(since, 2, timeout=30)
     if not any(r[1] in (503, 529) for r in rows):
         raise AssertionError(f"fault_quota: no cooldown request-log row: {rows}")
 
@@ -1323,7 +1369,7 @@ def scenario_model_fallback(cli: str, manifest: Path, home: Path, base_url: str,
     try:
         submit(name, cli, prompt)
         wait_pane(name, marker, 120, "fallback answer")
-        wait_proxy_rows(home, since, 1, timeout=90)
+        wait_proxy_rows(since, 1, timeout=90)
     finally:
         finish_cell(name, run_dir)
 
@@ -1338,10 +1384,10 @@ def scenario_model_fallback(cli: str, manifest: Path, home: Path, base_url: str,
                 if model_of(r) == target_model and prompt in json.dumps(r.get("body"))]
     if not answered:
         raise AssertionError("model_fallback: the linked model saw no request carrying the prompt")
-    row = wait_model_fallback(home, since, source_model, target_model)
+    row = wait_model_fallback(since, source_model, target_model)
     if row is None:
         raise AssertionError(
-            f"model_fallback: no answered row carried the switch: {proxy_trace_rows(home, since)}")
+            f"model_fallback: no answered row carried the switch: {proxy_trace_rows(since)}")
     if row[2] != target_account:
         raise AssertionError(
             f"model_fallback: answering row provider = {row[2]!r}, want {target_account!r}")
@@ -1369,14 +1415,14 @@ def scenario_fault_truncated(cli: str, manifest: Path, home: Path, base_url: str
         submit(name, cli, prompt)
         # The turn must reach the proxy, then the CLI's own retry loop drains:
         # a still-retrying TUI would be sampled mid-spinner.
-        wait_proxy_rows(home, since, 1, timeout=90)
-        wait_proxy_quiet(home, timeout=60, quiet=5)
+        wait_proxy_rows(since, 1, timeout=90)
+        wait_proxy_quiet(timeout=60, quiet=5)
         time.sleep(2)
         pane = tmux_pane(name)
     finally:
         finish_cell(name, run_dir)
 
-    rows = proxy_rows(home, since)
+    rows = proxy_rows(since)
     if marker in pane:
         raise AssertionError("fault_truncated: the CLI rendered the truncated tail as a complete answer")
     if not any(r[1] not in (200, 499) or r[2] for r in rows):
@@ -1416,14 +1462,14 @@ def scenario_fault_malformed_sse(cli: str, manifest: Path, home: Path, base_url:
         submit(name, cli, prompt)
         # The turn must reach the proxy, then the CLI's own retry loop drains:
         # a still-retrying TUI would be sampled mid-spinner.
-        wait_proxy_rows(home, since, 1, timeout=90)
-        wait_proxy_quiet(home, timeout=60, quiet=5)
+        wait_proxy_rows(since, 1, timeout=90)
+        wait_proxy_quiet(timeout=60, quiet=5)
         time.sleep(2)
         pane = tmux_pane(name)
     finally:
         finish_cell(name, run_dir)
 
-    rows = proxy_rows(home, since)
+    rows = proxy_rows(since)
     if not any(r[1] not in (200, 499) or r[2] for r in rows):
         raise AssertionError(f"fault_malformed_sse: no error request-log row: {rows}")
     real = turn_requests(ms_requests(mockserver), prompt, cli)
@@ -1504,7 +1550,7 @@ def scenario_web_turn2(cli: str, manifest: Path, home: Path, base_url: str, key:
                   and "example.test/cologne" in json.dumps(r.get("body"))]
     if not redispatch:
         raise AssertionError("web_turn2: no re-dispatched chat request carries the search result")
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
     if not rows:
         raise AssertionError("web_turn2: the proxy logged no request row")
@@ -1557,7 +1603,7 @@ def scenario_web_own_tools(cli: str, manifest: Path, home: Path, base_url: str, 
         raise AssertionError(
             "web_own_tools: web_fetch must be added only when the client declares no fetch tool "
             f"(webfetch declared={declared_fetch}, tools={names})")
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     if not rows:
         raise AssertionError("web_own_tools: the proxy logged no request row")
     bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
@@ -1654,7 +1700,7 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
                   and marker[5:] + " readme" in json.dumps(r.get("body"))]
     if not redispatch:
         raise AssertionError("web_original_name: no re-dispatched request carries the fetched page")
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     if not rows:
         raise AssertionError("web_original_name: the proxy logged no request row")
     bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
@@ -1743,7 +1789,7 @@ def scenario_installer(cli: str, manifest: Path, home: Path, base_url: str, key:
     if marker not in out:
         raise AssertionError(f"installer: the CLI did not answer via the written "
                              f"files: {out[-400:]}")
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     if not rows:
         raise AssertionError("installer: the proxy logged no request row")
     bad = [r for r in rows if r[1] not in (200, 499)]
@@ -1807,7 +1853,7 @@ def scenario_multi_turn(cli: str, manifest: Path, home: Path, base_url: str, key
     missing = [word for word in TURN_WORDS if word not in body]
     if missing:
         raise AssertionError(f"multi_turn: the final upstream request is missing history: {missing}")
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     if not rows:
         raise AssertionError("multi_turn: the proxy logged no request row")
     bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
@@ -1844,7 +1890,7 @@ def scenario_large_output(cli: str, manifest: Path, home: Path, base_url: str, k
         raise AssertionError(f"large_output: the pane stream is missing {missing}")
     if not turn_requests(ms_requests(mockserver), prompt, cli):
         raise AssertionError("large_output: the upstream saw no turn request")
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     if not rows:
         raise AssertionError("large_output: the proxy logged no request row")
     bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
@@ -1896,7 +1942,7 @@ def scenario_answer_headless(cli: str, manifest: Path, home: Path, base_url: str
                         run_dir / "headless.log")
     if marker not in out:
         raise AssertionError("answer_headless: the answer marker is missing from the CLI output")
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     if not rows:
         raise AssertionError("answer_headless: the proxy logged no request row")
     bad = [r for r in rows if r[1] not in (200, 499)]
@@ -1930,7 +1976,7 @@ def scenario_recall_headless(cli: str, manifest: Path, home: Path, base_url: str
     out = _headless_run(manifest, run_dir, env, cwd, turns[1], t2, log)
     if "4711" not in out:
         raise AssertionError("recall_headless: the second turn did not recall the number")
-    rows = wait_proxy_rows(home, since, 2)
+    rows = wait_proxy_rows(since, 2)
     if len(rows) < 2:
         raise AssertionError("recall_headless: the proxy logged fewer than two request rows")
     bad = [r for r in rows if r[1] not in (200, 499)]
@@ -2024,7 +2070,7 @@ def scenario_tool_loop_headless(cli: str, manifest: Path, home: Path, base_url: 
             "tool_loop_headless: no re-dispatched request carries the tool result "
             "under the original call id (the CLI did not run the tool, or the id "
             "did not survive the translation)")
-    rows = wait_proxy_rows(home, since, 2)
+    rows = wait_proxy_rows(since, 2)
     if len(rows) < 2:
         raise AssertionError("tool_loop_headless: the proxy logged fewer than two request rows")
     bad = [r for r in rows if r[1] not in (200, 499)]
@@ -2120,7 +2166,7 @@ def scenario_toolsearch_flow(cli: str, manifest: Path, home: Path, base_url: str
                   and marker + " page" in json.dumps(r.get("body"))]
     if not redispatch:
         raise AssertionError("toolsearch_flow: no re-dispatched request carries the scraped page")
-    rows = wait_proxy_rows(home, since, 1)
+    rows = wait_proxy_rows(since, 1)
     if not rows:
         raise AssertionError("toolsearch_flow: the proxy logged no request row")
     bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
@@ -2225,7 +2271,7 @@ def write_result(cli: str, scenario: str, home: Path, mockserver: str,
     if pane_log.exists():
         pane_tail = pane_log.read_bytes()[-4096:].decode("utf-8", "replace")
     requests = ms_requests(mockserver)
-    rows = proxy_rows(home, since)
+    rows = proxy_rows(since)
     result = {
         "cli": cli,
         "scenario": scenario,
@@ -2270,8 +2316,10 @@ def main() -> int:
     cells = select_cells(manifest_doc, args.shard, args.clients, args.scenarios)
 
     kill_codex_daemons()
-    proxy = start_proxy(home, binary, args.port)
+    open_database()
+    proxy = None
     try:
+        proxy = start_proxy(home, binary, args.port)
         key = configure(home, args.port, args.mockserver)
         failures = []
         for cli, scenario in cells:
@@ -2280,7 +2328,7 @@ def main() -> int:
                 raise SystemExit(f"no adapter manifest for {cli}")
             label = f"{cli}/{scenario}"
             print(f"{label:32s} running", flush=True)
-            since = wait_proxy_quiet(home)
+            since = wait_proxy_quiet()
             started = time.time()
             error = ""
             try:
@@ -2306,7 +2354,9 @@ def main() -> int:
         print("plain-start matrix: OK")
         return 0
     finally:
-        proxy.kill()
+        if proxy is not None:
+            proxy.kill()
+        close_database()
 
 
 if __name__ == "__main__":

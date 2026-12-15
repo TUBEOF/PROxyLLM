@@ -4,16 +4,18 @@
 package server
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/routing"
 	"github.com/tubeof/proxyllm/internal/storage"
 )
 
 func TestLearnCapabilityGap_NoImageRequestWritesNothing(t *testing.T) {
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,11 @@ func TestLearnCapabilityGap_NoImageRequestWritesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if row.Capabilities == nil || string(row.Capabilities) != `{"vision":true}` {
+		var caps map[string]any
+		if err := json.Unmarshal(row.Capabilities, &caps); err != nil {
+			t.Fatalf("capabilities blob: %v", err)
+		}
+		if len(caps) != 1 || caps["vision"] != true {
 			t.Fatalf("no-image learning wrote %s", row.Capabilities)
 		}
 		time.Sleep(5 * time.Millisecond)

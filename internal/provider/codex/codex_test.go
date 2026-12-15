@@ -110,7 +110,7 @@ func makeJWT(t *testing.T, accountID string) string {
 	return header + "." + payload + ".c2ln"
 }
 
-// memStore is an in-memory codex.TokenStore — the interface the SQLite store
+// memStore is an in-memory codex.TokenStore — the interface the PostgreSQL store
 // already satisfies (PutProviderTokens/GetProviderToken), so provider tests
 // run without a database. Unlike a naive map it honors the ProviderID
 // argument exactly like the production store, so a providerID mismatch

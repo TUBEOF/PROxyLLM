@@ -263,7 +263,7 @@ func TestPerfBudgets(t *testing.T) {
 	bench.nonStreamingScripts(t, samples*batches)
 	lat := make([]float64, 0, samples)
 	// Warmup: the budget asserts steady-state proxy overhead, but the first
-	// requests pay one-time costs (first-translation init, SQLite page cache,
+	// requests pay one-time costs (first-translation init, PostgreSQL plan cache,
 	// transport connection setup). Drive the full stack once and settle
 	// before the measured window.
 	bench.nonStreamingScripts(t, 20)

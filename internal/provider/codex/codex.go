@@ -50,8 +50,9 @@ type Provider struct {
 	rateLimitTap *sseRateLimitTap
 
 	// hasCredential is the routing-time answer, cached at construction.
-	// HasCredential runs for every candidate on every request; the old
-	// implementation read SQLite and could even refresh inline.
+	// HasCredential runs for every candidate on every request; resolving it
+	// from the store would add a query per candidate and could even refresh
+	// inline.
 	hasCredential bool
 }
 

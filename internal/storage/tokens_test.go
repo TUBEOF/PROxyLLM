@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 )
 
@@ -15,8 +14,7 @@ import (
 
 func openTokenStore(t *testing.T) *Store {
 	t.Helper()
-	dir := t.TempDir()
-	s, err := Open(testCfg(filepath.Join(dir, "test.db")))
+	s, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -169,8 +167,7 @@ func TestProviderToken_Delete(t *testing.T) {
 }
 
 func TestProviderToken_NoEnvelopeFails(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(testCfg(filepath.Join(dir, "test.db")))
+	s, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
