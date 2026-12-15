@@ -53,6 +53,7 @@ the list as `GO_PKGS` and CI uses the same value.
 ```bash
 make test                     # the suite
 make test-race                # required for anything streaming-adjacent
+make test-backup              # backup/restore round trip (needs DATABASE_URL)
 make vet                      # go vet on the scoped packages
 make fmt                      # go fmt on the scoped packages
 make lint                     # golangci-lint (see the pin above)
@@ -88,9 +89,13 @@ schema fails unless listed with a reason in `docs/api/openapi-removals.txt`;
 schema changes are reported). Both run locally with the same commands.
 
 The `installer` CI job runs `scripts/test-install.sh` against a freshly built
-proxy and a temporary `HOME` (ADR-024); the lint job runs ShellCheck over
-`scripts/*.sh` with a pinned release. Run the same test locally with
-`bash scripts/test-install.sh`.
+proxy and a temporary `HOME` (ADR-024), and `scripts/test-backup.sh` (via
+`make test-backup`) against its PostgreSQL service: a temporary database is
+dumped with `scripts/backup.sh`, restored into a fresh one and read back.
+The job installs the PostgreSQL 18 client because the runner's preinstalled
+v16 `pg_dump` refuses a newer server. The lint job runs ShellCheck over
+`scripts/*.sh` with a pinned release. Run the same tests locally with
+`bash scripts/test-install.sh` and `make test-backup`.
 
 Golden expectations: `GOLDEN_UPDATE=1 go test ./internal/translate/...`
 rewrites **derived** `.expected.json` files locally only; with `CI` set the
