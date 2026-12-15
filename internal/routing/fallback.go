@@ -399,8 +399,9 @@ func (e *Executor) walkModelFallbacks(ctx context.Context, req ir.Request, trace
 	if !e.modelFallbacksEnabled(allowFallback, st) {
 		return ir.Response{}, nil, false
 	}
+	source := e.fallbackSource(req.Model)
 	required := RequiredCapabilities(req)
-	for _, target := range e.cfg.ModelFallbackTargets(req.Model) {
+	for _, target := range e.cfg.ModelFallbackTargets(source) {
 		entry, ok := e.cfg.ModelFallbackEntry(ctx, target)
 		if !ok {
 			trace.Skip("", "linked fallback model "+target+" is not a known model")
@@ -409,7 +410,7 @@ func (e *Executor) walkModelFallbacks(ctx context.Context, req ir.Request, trace
 		if !e.fallbackEligible(entry, required, trace) {
 			continue
 		}
-		trace.ModelFallback(req.Model, target)
+		trace.ModelFallback(source, target)
 		resp, err, stop := e.attemptEntry(ctx, entry, req, trace, st)
 		if stop {
 			return resp, err, true
@@ -426,8 +427,9 @@ func (e *Executor) walkModelFallbacksStream(ctx context.Context, req ir.Request,
 	if !e.modelFallbacksEnabled(allowFallback, st) {
 		return nil, func() {}, nil, false
 	}
+	source := e.fallbackSource(req.Model)
 	required := RequiredCapabilities(req)
-	for _, target := range e.cfg.ModelFallbackTargets(req.Model) {
+	for _, target := range e.cfg.ModelFallbackTargets(source) {
 		entry, ok := e.cfg.ModelFallbackEntry(ctx, target)
 		if !ok {
 			trace.Skip("", "linked fallback model "+target+" is not a known model")
@@ -436,13 +438,27 @@ func (e *Executor) walkModelFallbacksStream(ctx context.Context, req ir.Request,
 		if !e.fallbackEligible(entry, required, trace) {
 			continue
 		}
-		trace.ModelFallback(req.Model, target)
+		trace.ModelFallback(source, target)
 		ch, cancel, err, stop := e.attemptEntryStream(ctx, entry, req, trace, st)
 		if stop {
 			return ch, cancel, err, true
 		}
 	}
 	return nil, func() {}, nil, false
+}
+
+// fallbackSource names the model the linked lists are keyed by: the ID the
+// router routed the request as (an alias, an additional provider name and a
+// context marker resolved), not the raw client-typed name. An aliased request
+// therefore finds the list stored on its canonical row; the response keeps
+// the typed name.
+func (e *Executor) fallbackSource(requested string) string {
+	if e.cfg.ModelFallbackSource != nil {
+		if source := e.cfg.ModelFallbackSource(requested); source != "" {
+			return source
+		}
+	}
+	return requested
 }
 
 // modelFallbacksEnabled gates the linked walk: only an exhausted chain whose

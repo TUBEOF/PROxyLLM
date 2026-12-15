@@ -148,6 +148,62 @@ func TestExecute_ModelFallbackUsesTargetName(t *testing.T) {
 	}
 }
 
+// TestExecute_ModelFallbackFindsListThroughAlias: the list is stored on the
+// canonical model row while the request names an alias (or a provider's
+// additional name, or a [1m]-suffixed name). The source lookup resolves the
+// request the way the router routed it, so the stored list is found and the
+// trace names the canonical model ID; the client keeps the name it typed.
+func TestExecute_ModelFallbackFindsListThroughAlias(t *testing.T) {
+	cases := []struct {
+		name      string
+		requested string
+		canonical string
+	}{
+		{"model alias", "sonnet", "canonical"},
+		{"tag alias", "ax/canonical", "main/canonical"},
+		{"context marker", "canonical[1M]", "canonical"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			main := &scriptedProvider{id: "main", completeErrs: []error{upErr(429, "insufficient_quota")}}
+			target := &scriptedProvider{id: "target"}
+			router := routing.NewRouter(routing.Config{
+				Aliases:    map[string]string{"sonnet": "canonical"},
+				TagAliases: map[string]string{"ax": "main"},
+			})
+			router.SetModelFallbacks(map[string][]string{tc.canonical: {"target-model"}})
+			e := routing.NewExecutor(routing.ExecutorConfig{
+				Registry:             regOf(main, target),
+				Health:               routing.NewHealthTracker(),
+				RetrySleeper:         func(time.Duration) {},
+				ModelFallbackSource:  router.RoutedModel,
+				ModelFallbackTargets: router.ModelFallbacks,
+				ModelFallbackEntry: func(_ context.Context, modelID string) (routing.ChainEntry, bool) {
+					if modelID == "target-model" {
+						return routing.ChainEntry{ProviderID: "target", Model: "wire-target"}, true
+					}
+					return routing.ChainEntry{}, false
+				},
+			})
+
+			resp, trace, err := e.Execute(context.Background(),
+				[]routing.ChainEntry{{ProviderID: "main", Model: "m"}}, ir.Request{Model: tc.requested})
+			if err != nil {
+				t.Fatalf("Execute: %v (the list is stored under %q)", err, tc.canonical)
+			}
+			if resp.ID != "ok" || target.calls != 1 {
+				t.Errorf("answer = %q with %d target calls, want the linked target's answer", resp.ID, target.calls)
+			}
+			if !hasModelFallback(trace, tc.canonical, "target-model") {
+				t.Errorf("trace has no model_fallback %q → %q: %v", tc.canonical, "target-model", trace.Events())
+			}
+			if tc.requested != tc.canonical && hasModelFallback(trace, tc.requested, "target-model") {
+				t.Errorf("trace names the typed name %q instead of the routed model", tc.requested)
+			}
+		})
+	}
+}
+
 // TestExecute_ModelFallbackDoesNotFollowTargetsLinks: the linked relation is
 // one hop. A target that has links of its own is not a stepping stone.
 func TestExecute_ModelFallbackDoesNotFollowTargetsLinks(t *testing.T) {

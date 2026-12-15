@@ -330,6 +330,21 @@ func (r *Router) AliasTarget(model string) (string, bool) {
 	return r.aliasTarget(model)
 }
 
+// RoutedModel returns the model ID a request is routed as: the context-window
+// marker stripped, an additional provider name rewritten to the provider's
+// main prefix, and an alias resolved to its target. It is the identity rules
+// and stored per-model data are keyed by; the client keeps the name it typed.
+func (r *Router) RoutedModel(model string) string {
+	model, _ = StripContextMarker(model)
+	if tagModel, ok := r.tagAliasTarget(model); ok {
+		model = tagModel
+	}
+	if target, ok := r.aliasTarget(model); ok {
+		model = target
+	}
+	return model
+}
+
 // tagAliasTarget resolves a model ID whose prefix is one of a provider's
 // additional names to the provider's main prefix ("ax/glm-5.3" →
 // "ollama-cloud/glm-5.3"). One hop only: the map's values are main tags,

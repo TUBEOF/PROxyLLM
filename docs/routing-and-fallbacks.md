@@ -176,7 +176,10 @@ name that provider expects. The relation is one-way (A → B does not create
 B → A) and one hop: a target's own list is never followed.
 
 The executor consults the list only once the rule chain is exhausted, in the
-stored order. The trigger is exactly the set of classes that fail a chain
+stored order. The source is the model ID the request was routed as: an alias,
+a provider's additional name and a `[1m]` marker are resolved first, so a
+list stored on the canonical row is found while the response keeps the name
+the client typed. The trigger is exactly the set of classes that fail a chain
 entry over to the next entry — `rate_limit`, `server_error`,
 `insufficient_quota`, `capability_gap`, `context_window_exceeded`,
 `transport`, `network` — and never `client_error`, `content_filter` or
