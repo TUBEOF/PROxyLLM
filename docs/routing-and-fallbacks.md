@@ -181,9 +181,16 @@ another provider whose account is enabled and holds a credential. Accounts of
 one provider — one fixed type, or custom rows sharing a tag — are the same
 upstream and never suggest each other. Every pair has one switch per
 direction; a switch reads the source's stored list, appends or removes its
-own target and writes the list back in its existing order. A saved link whose
-target model row disappears stays stored and renders as unavailable instead
-of being dropped.
+own target and writes the list back in its existing order.
+
+The **Links** form below it pairs any two models on different providers,
+whatever their wire names: pick a source, pick a target, choose one or both
+directions and add. Each checked direction writes its own source list,
+appending the target after the stored entries, so the operator's order
+survives. The table lists every stored link in source order; a link whose
+target account is disabled stays stored and renders as unavailable instead of
+being dropped. Removing a link asks first, naming the source that loses the
+target in its fallback order.
 
 The executor consults the list only once the rule chain is exhausted, in the
 stored order. The source is the model ID the request was routed as: an alias,
