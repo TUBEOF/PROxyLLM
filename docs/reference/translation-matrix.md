@@ -194,7 +194,7 @@ every supported upstream.
 ## Response-side mapping
 | Concept | OpenAI Chat | OpenAI Responses | Anthropic |
 |---|---|---|---|
-| Text | `choices[0].message.content` | `output_text` parts of a message item | `text` block |
+| Text | `choices[0].message.content` | `output_text` parts of a message item; stream: item added → content part added → `output_text.delta`×N → `output_text.done` → content part done → item done (streaming-events reference, accessed 2026-12-15) | `text` block |
 | Tool call | `tool_calls[]`, with `finish_reason: tool_calls` | function-call item | `tool_use` block, with `stop_reason: tool_use` |
 | Thinking | `reasoning` / `reasoning_content` on the message, decoded into a thinking part; the chat encoder has no thinking channel | reasoning item | thinking block with its opaque signature |
 | Stop reason | `finish_reason` | `status` on the terminal snapshot (`response.incomplete` with `incomplete_details.reason:"max_output_tokens"` for a max-tokens stop — the streaming reference's terminal shape; accessed 2026-12-06) | `stop_reason` |
