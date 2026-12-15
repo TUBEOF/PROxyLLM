@@ -144,9 +144,20 @@ with their reason, so the omission is visible on every run instead of silent.
 
 The workflow also runs weekly (and on a `workflow_dispatch` with
 `cli_versions = latest`) with the unpinned `latest` releases of the three CLIs,
-and writes the installed versions to the run summary. The pinned versions
-remain the PR and push gate; the weekly run is the early warning that a new
-CLI release changed the wire.
+and writes the installed versions to the run summary. The pinned versions are
+the adapters' `tested` field; `matrix.yml` resolves them from
+`.github/test-matrix/adapters/` before installing. The weekly run is the early
+warning that a new CLI release changed the wire.
+
+`.github/workflows/cli-versions.yml` checks those pins daily against npm's
+`latest` release for `@anthropic-ai/claude-code`, `@openai/codex` and
+`opencode-ai`. A strictly higher release (equal, lower and prerelease versions
+do not trigger) opens one issue per program — reused and updated on the next
+release — and one pull request that bumps the adapter's `tested` and `install`
+fields. The pull request's matrix run installs the bumped pin, so it exercises
+the new version; the workflow never merges. The OpenCode pin tracks the v1
+`opencode-ai` package; v2 ships as `@opencode/cli` and needs a migration, not a
+version bump.
 
 The nine extra adapters (aider, cline, crush, goose, gptme,
 open-interpreter, kimi, openhands, qwen) were removed in v2.0.0: they were
