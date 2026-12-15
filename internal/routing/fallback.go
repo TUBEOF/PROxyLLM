@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
 
@@ -359,4 +360,117 @@ func (p *EmulatorPool) noteAttempt(trace *Trace, tool, id, outcome string) {
 		return
 	}
 	trace.EmulatedToolAttempt(tool, id, outcome)
+}
+
+// Per-model fallbacks: a source model's stored, ordered target model IDs form
+// a one-hop fallback relation. The executor consults it only after the rule
+// chain is exhausted, with the same classes that fail an entry over to the
+// next chain entry; each target is resolved to its provider and wire name and
+// gated like a chain entry (registered provider, required capabilities,
+// health). A target's own links are never followed.
+
+// modelFallbackable reports whether an exhausted chain may consult the source
+// model's linked fallback models. Those are exactly the classes that fail an
+// entry over to the next chain entry; a client error, a content filter and a
+// client abort are terminal and never reach another model. A walk that made
+// no attempt has nothing to fall back from.
+func modelFallbackable(classes []Class) bool {
+	if len(classes) == 0 {
+		return false
+	}
+	for _, c := range classes {
+		switch c {
+		case ClassRateLimit, ClassServerError, ClassInsufficientQuota,
+			ClassCapabilityGap, ClassContextWindow, ClassTransport, ClassNetwork:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// walkModelFallbacks walks the source model's linked targets, in the
+// operator's stored order, after the chain was exhausted. It reports
+// answered=true when the walk ended the request: either a target answered
+// (resp, nil) or a target's failure is terminal (zero, err). When every
+// target is spent the progress carries their failures for the announced-wait
+// pass and the final exhaustion error, and answered is false.
+func (e *Executor) walkModelFallbacks(ctx context.Context, req ir.Request, trace *Trace, st *walkProgress, allowFallback bool) (ir.Response, error, bool) {
+	if !e.modelFallbacksEnabled(allowFallback, st) {
+		return ir.Response{}, nil, false
+	}
+	required := RequiredCapabilities(req)
+	for _, target := range e.cfg.ModelFallbackTargets(req.Model) {
+		entry, ok := e.cfg.ModelFallbackEntry(ctx, target)
+		if !ok {
+			trace.Skip("", "linked fallback model "+target+" is not a known model")
+			continue
+		}
+		if !e.fallbackEligible(entry, required, trace) {
+			continue
+		}
+		trace.ModelFallback(req.Model, target)
+		resp, err, stop := e.attemptEntry(ctx, entry, req, trace, st)
+		if stop {
+			return resp, err, true
+		}
+	}
+	return ir.Response{}, nil, false
+}
+
+// walkModelFallbacksStream is the stream path's walkModelFallbacks. An
+// answered=true result carries the target's channel or its terminal dispatch
+// error; every target dispatch that failed did so before an event reached the
+// client, which is what keeps the fallback inside the pre-first-byte rule.
+func (e *Executor) walkModelFallbacksStream(ctx context.Context, req ir.Request, trace *Trace, st *walkProgress, allowFallback bool) (<-chan ir.StreamEvent, func(), error, bool) {
+	if !e.modelFallbacksEnabled(allowFallback, st) {
+		return nil, func() {}, nil, false
+	}
+	required := RequiredCapabilities(req)
+	for _, target := range e.cfg.ModelFallbackTargets(req.Model) {
+		entry, ok := e.cfg.ModelFallbackEntry(ctx, target)
+		if !ok {
+			trace.Skip("", "linked fallback model "+target+" is not a known model")
+			continue
+		}
+		if !e.fallbackEligible(entry, required, trace) {
+			continue
+		}
+		trace.ModelFallback(req.Model, target)
+		ch, cancel, err, stop := e.attemptEntryStream(ctx, entry, req, trace, st)
+		if stop {
+			return ch, cancel, err, true
+		}
+	}
+	return nil, func() {}, nil, false
+}
+
+// modelFallbacksEnabled gates the linked walk: only an exhausted chain whose
+// every attempt failed with a failover class consults the targets, and only
+// on a walk that may fall back (the image rescue's re-run may not).
+func (e *Executor) modelFallbacksEnabled(allowFallback bool, st *walkProgress) bool {
+	return allowFallback &&
+		e.cfg.ModelFallbackTargets != nil &&
+		e.cfg.ModelFallbackEntry != nil &&
+		modelFallbackable(st.ex.classes)
+}
+
+// fallbackEligible applies the chain's pre-dispatch gates to a linked target:
+// a registered provider, the request's required capabilities and the health
+// gate. Every exclusion is traced, exactly as a filtered chain entry is.
+func (e *Executor) fallbackEligible(entry ChainEntry, required provider.Capabilities, trace *Trace) bool {
+	p, ok := e.cfg.Registry.Get(entry.ProviderID)
+	if !ok {
+		trace.Skip(entry.ProviderID, "provider not registered")
+		return false
+	}
+	if missing := missingCapabilities(p.Capabilities(), required); missing != "" {
+		trace.Skip(entry.ProviderID, "capability gap: "+missing)
+		return false
+	}
+	if e.cfg.Health != nil && e.cfg.Health.Cooldown(entry.ProviderID) {
+		trace.Skip(entry.ProviderID, "health cooldown")
+		return false
+	}
+	return true
 }

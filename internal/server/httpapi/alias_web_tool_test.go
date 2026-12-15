@@ -6,7 +6,7 @@ package httpapi
 // alias) picks up its alias target's row instead of the zero Compat.
 //
 // Before the fix the typed name was looked up, the lookup missed, the dated
-// server-tool definition rode NATIVE, `requiredCapabilities` demanded
+// server-tool definition rode NATIVE, `RequiredCapabilities` demanded
 // web_fetch, the capability filter skipped the only account (a chat account's
 // type declares no native web tool) and the request died 404 — no emulation, no
 // web-tool fallback, no child row. Both paths were affected: the alias name and
