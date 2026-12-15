@@ -99,9 +99,10 @@ type sseDataResponse struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"part,omitempty"`
-	Delta     string `json:"delta,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
+	SummaryIndex int    `json:"summary_index,omitempty"`
+	Delta        string `json:"delta,omitempty"`
+	Text         string `json:"text,omitempty"`
+	Arguments    string `json:"arguments,omitempty"`
 }
 
 // captureSink records the payloads the non-SSE (WebSocket) transport writes.
@@ -824,6 +825,118 @@ func TestResponsesStreamEncode_ReasoningItem(t *testing.T) {
 	if d.Delta != "hmm" {
 		t.Errorf("delta = %q, want hmm", d.Delta)
 	}
+}
+
+// TestResponsesStreamEncode_ReasoningEventSequence: a thinking stream emits
+// the official reasoning-summary lifecycle
+// (developers.openai.com/api/reference/resources/responses/streaming-events,
+// accessed 2026-12-15): response.output_item.added →
+// response.reasoning_summary_part.added → response.reasoning_summary_text.delta
+// ×N → response.reasoning_summary_text.done →
+// response.reasoning_summary_part.done → response.output_item.done →
+// response.completed. The part is addressed by item_id/output_index/
+// summary_index; part.added carries the empty part, and text.done and
+// part.done carry the assembled summary.
+func TestResponsesStreamEncode_ReasoningEventSequence(t *testing.T) {
+	evs := []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "resp_1", Model: "gpt-5"}},
+		{Type: ir.BlockStart, Index: 0, Part: ir.ThinkingPart{}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaThinking, Text: "Let me"}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaThinking, Text: " think."}},
+		{Type: ir.BlockStop, Index: 0},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+		{Type: ir.Done},
+	}
+	encoded := encodeResponsesAll(t, evs)
+	events := parseSSEEvents(t, encoded)
+	wantNames := []string{
+		"response.created",
+		"response.in_progress",
+		"response.output_item.added",
+		"response.reasoning_summary_part.added",
+		"response.reasoning_summary_text.delta",
+		"response.reasoning_summary_text.delta",
+		"response.reasoning_summary_text.done",
+		"response.reasoning_summary_part.done",
+		"response.output_item.done",
+		"response.completed",
+	}
+	if len(events) != len(wantNames) {
+		t.Fatalf("encoded event count = %d, want %d; events=%+v", len(events), len(wantNames), events)
+	}
+	byName := make(map[string]sseDataResponse)
+	var summary strings.Builder
+	for i, ev := range events {
+		if ev.Name != wantNames[i] {
+			t.Errorf("encoded event %d: name = %q, want %q", i, ev.Name, wantNames[i])
+		}
+		var d sseDataResponse
+		if err := json.Unmarshal([]byte(ev.Data), &d); err != nil {
+			t.Fatalf("event %s data not JSON: %v (%s)", ev.Name, err, ev.Data)
+		}
+		if d.SequenceNumber != i {
+			t.Errorf("event %s sequence_number = %d, want %d", ev.Name, d.SequenceNumber, i)
+		}
+		if d.Type != ev.Name {
+			t.Errorf("event %s payload type = %q", ev.Name, d.Type)
+		}
+		switch ev.Name {
+		case "response.reasoning_summary_part.added",
+			"response.reasoning_summary_text.done",
+			"response.reasoning_summary_part.done":
+			// The summary lifecycle addresses the part by summary_index;
+			// content_index belongs to the output_text / reasoning_text
+			// events (streaming-events reference, accessed 2026-12-15).
+			if strings.Contains(ev.Data, `"content_index"`) {
+				t.Errorf("%s must not carry content_index, got: %s", ev.Name, ev.Data)
+			}
+		case "response.reasoning_summary_text.delta":
+			summary.WriteString(d.Delta)
+		}
+		byName[ev.Name] = d
+	}
+
+	added := byName["response.output_item.added"]
+	if added.Item == nil || !strings.HasPrefix(added.Item.ID, "rs_") {
+		t.Fatalf("output_item.added item = %+v, want an rs_ reasoning item", added.Item)
+	}
+	itemID := added.Item.ID
+
+	partAdded := byName["response.reasoning_summary_part.added"]
+	if partAdded.ItemID != itemID || partAdded.OutputIndex != added.OutputIndex || partAdded.SummaryIndex != 0 {
+		t.Errorf("reasoning_summary_part.added addressing = %q/%d/%d, want %q/%d/0",
+			partAdded.ItemID, partAdded.OutputIndex, partAdded.SummaryIndex, itemID, added.OutputIndex)
+	}
+	if partAdded.Part == nil || partAdded.Part.Type != "summary_text" || partAdded.Part.Text != "" {
+		t.Errorf("reasoning_summary_part.added part = %+v, want an empty summary_text part", partAdded.Part)
+	}
+
+	textDone := byName["response.reasoning_summary_text.done"]
+	if textDone.ItemID != itemID || textDone.OutputIndex != added.OutputIndex || textDone.SummaryIndex != 0 {
+		t.Errorf("reasoning_summary_text.done addressing = %q/%d/%d, want %q/%d/0",
+			textDone.ItemID, textDone.OutputIndex, textDone.SummaryIndex, itemID, added.OutputIndex)
+	}
+	if textDone.Text != summary.String() || textDone.Text != "Let me think." {
+		t.Errorf("reasoning_summary_text.done text = %q, want the assembled %q", textDone.Text, summary.String())
+	}
+
+	partDone := byName["response.reasoning_summary_part.done"]
+	if partDone.ItemID != itemID || partDone.OutputIndex != added.OutputIndex || partDone.SummaryIndex != 0 {
+		t.Errorf("reasoning_summary_part.done addressing = %q/%d/%d, want %q/%d/0",
+			partDone.ItemID, partDone.OutputIndex, partDone.SummaryIndex, itemID, added.OutputIndex)
+	}
+	if partDone.Part == nil || partDone.Part.Type != "summary_text" || partDone.Part.Text != textDone.Text {
+		t.Errorf("reasoning_summary_part.done part = %+v, want summary_text %q", partDone.Part, textDone.Text)
+	}
+
+	if done := byName["response.output_item.done"]; done.Item == nil || done.Item.ID != itemID {
+		t.Errorf("output_item.done item = %+v, want %q", done.Item, itemID)
+	}
+
+	// The package's decoder must reconstruct the canonical sequence from the
+	// encoded wire: the summary lifecycle is redundant with the deltas.
+	got := testutil.DrainStreamDecoder(t, oa.NewResponsesStreamDecoder(bytes.NewReader(encoded)))
+	testutil.AssertEventsEqual(t, "reasoning lifecycle round-trip", evs, got)
 }
 
 // TestResponsesStreamEncode_ErrorEvent: terminal ir.Error →

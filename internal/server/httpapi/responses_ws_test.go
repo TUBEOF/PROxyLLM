@@ -151,6 +151,83 @@ func TestResponsesWS_ErrorAfterPartialEndsTurn(t *testing.T) {
 	}
 }
 
+// TestResponsesWS_ReasoningSummaryEvents: the reasoning-summary lifecycle
+// reaches the socket with its finalizing events — the same encoder that
+// writes the SSE frames writes these text frames.
+func TestResponsesWS_ReasoningSummaryEvents(t *testing.T) {
+	e := newEnv(t)
+	e.mock.Enqueue(mockSSE(t, string(golden(t, "openai/chat-stream-reasoning.sse"))))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/responses"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + e.key}},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+	frame := `{"type":"response.create","model":"gpt-5","input":"spell star","stream":true,"reasoning":{"effort":"medium"}}`
+	if err := conn.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	events, _ := readWSEvents(t, ctx, conn)
+
+	var itemID string
+	var outputIndex float64
+	var summary strings.Builder
+	var lifecycle []string
+	for _, ev := range events {
+		switch ev["type"] {
+		case "response.output_item.added":
+			if item, ok := ev["item"].(map[string]any); ok && item["type"] == "reasoning" {
+				itemID, _ = item["id"].(string)
+				outputIndex, _ = ev["output_index"].(float64)
+			}
+		case "response.reasoning_summary_part.added":
+			lifecycle = append(lifecycle, "part.added")
+			part, _ := ev["part"].(map[string]any)
+			if ev["item_id"] != itemID || ev["output_index"] != outputIndex || ev["summary_index"] != float64(0) ||
+				part == nil || part["type"] != "summary_text" || part["text"] != "" {
+				t.Errorf("reasoning_summary_part.added = %v, want the empty summary part on %s/%v/0", ev, itemID, outputIndex)
+			}
+		case "response.reasoning_summary_text.delta":
+			lifecycle = append(lifecycle, "delta")
+			d, _ := ev["delta"].(string)
+			summary.WriteString(d)
+		case "response.reasoning_summary_text.done":
+			lifecycle = append(lifecycle, "text.done")
+			if ev["item_id"] != itemID || ev["summary_index"] != float64(0) || ev["text"] != summary.String() || summary.Len() == 0 {
+				t.Errorf("reasoning_summary_text.done = %v, want the assembled %q", ev, summary.String())
+			}
+		case "response.reasoning_summary_part.done":
+			lifecycle = append(lifecycle, "part.done")
+			part, _ := ev["part"].(map[string]any)
+			if part == nil || part["type"] != "summary_text" || part["text"] != summary.String() {
+				t.Errorf("reasoning_summary_part.done = %v, want the assembled %q", ev, summary.String())
+			}
+		}
+	}
+	if itemID == "" {
+		t.Fatal("no reasoning output_item.added reached the socket")
+	}
+	want := []string{"part.added", "delta", "text.done", "part.done"}
+	if len(lifecycle) != len(want) {
+		t.Fatalf("reasoning lifecycle = %v, want %v", lifecycle, want)
+	}
+	for i := range want {
+		if lifecycle[i] != want[i] {
+			t.Fatalf("reasoning lifecycle = %v, want %v", lifecycle, want)
+		}
+	}
+	if !strings.Contains(summary.String(), "Let me check the spelling first.") {
+		t.Errorf("assembled reasoning summary = %q, want the golden reasoning text", summary.String())
+	}
+}
+
 func TestResponsesWebSocket_PlainGetIs405(t *testing.T) {
 	e := newEnv(t)
 	status, _ := e.get(t, "/v1/responses")
