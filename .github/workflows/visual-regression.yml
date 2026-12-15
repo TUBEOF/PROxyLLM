@@ -93,9 +93,10 @@ jobs:
         run: go build -o webui/e2e/fixturesrv-bin ./webui/e2e/fixturesrv
 
       # The artifact directories must exist before any test runs, so a run that
-      # dies early still uploads its results file, not nothing.
+      # dies early still uploads its results file, not nothing. The logs live
+      # outside Playwright's outputDir, which the runner empties on every start.
       - name: prepare artifact directories
-        run: mkdir -p webui/e2e/artifacts webui/e2e/artifacts-empty
+        run: mkdir -p webui/e2e/artifacts webui/e2e/artifacts-empty webui/e2e/run-logs
 
       # Phase 1 — BLOCKING. Assertions only: computed styles and behaviour, no
       # baseline PNGs, so a rendering-environment change cannot fail it. Every
@@ -109,7 +110,7 @@ jobs:
         run: |
           set -o pipefail
           npx playwright test -c playwright.config.ts e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts \
-            2>&1 | tee e2e/artifacts/results-assertions.txt
+            2>&1 | tee e2e/run-logs/results-assertions.txt
 
       # Every spec must be referenced by some step above or below; a new file
       # that nobody lists otherwise sits in the tree and never runs.
@@ -133,19 +134,21 @@ jobs:
         run: |
           set +e
           set -o pipefail
-          mkdir -p e2e/artifacts e2e/artifacts-empty
-          npx playwright test -c playwright.config.ts e2e/routes.spec.ts 2>&1 | tee e2e/artifacts/results-visual.txt
+          mkdir -p e2e/artifacts e2e/artifacts-empty e2e/run-logs
+          npx playwright test -c playwright.config.ts e2e/routes.spec.ts 2>&1 | tee e2e/run-logs/results-visual.txt
           seeded=$?
-          npx playwright test -c playwright.empty.config.ts 2>&1 | tee e2e/artifacts-empty/results-visual-empty.txt
+          npx playwright test -c playwright.empty.config.ts 2>&1 | tee e2e/run-logs/results-visual-empty.txt
           empty=$?
           code=$(( seeded | empty ))
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           echo "::notice::visual comparison exit code $code — a non-zero code fails this check, see the visual-regression-diff artifact"
           exit $code
 
-      # The directory names carry no leading dot: upload-artifact skips hidden
-      # paths, so a dot-prefixed directory uploaded nothing. A run that finds no
-      # files now fails instead of warning, and artifacts are kept for 30 days.
+      # Directory names carry no leading dot: upload-artifact skips hidden
+      # paths. run-logs sits outside Playwright's outputDir, which the runner
+      # empties at the start of every run, so a clean run still uploads its
+      # protocol files. No files at all fails the upload instead of warning,
+      # and artifacts are kept for 30 days.
       - name: upload diff artifacts
         if: always()
         uses: actions/upload-artifact@v7
@@ -154,6 +157,7 @@ jobs:
           path: |
             webui/e2e/artifacts
             webui/e2e/artifacts-empty
+            webui/e2e/run-logs
           retention-days: 30
           if-no-files-found: error
 
