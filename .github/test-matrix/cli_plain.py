@@ -158,6 +158,37 @@ def fresh_upstream(mockserver: str, scenario: str, cli: str) -> str:
     return model
 
 
+def fresh_fallback_pair(mockserver: str, cli: str) -> tuple[str, str, str]:
+    """Two provider accounts, one model each, linked source → target through
+    the model-fallback write. Two custom rows without a tag are separate
+    provider groups, so the link passes the write's own-provider refusal."""
+    if ADMIN_CLIENT is None:
+        raise SystemExit("admin client not configured")
+    tag = f"model-fallback-{cli}"
+    source_model, target_model = f"{tag}-src", f"{tag}-dst"
+    source_account, target_account = f"acc-{tag}-a", f"acc-{tag}-b"
+    for account, label in ((source_account, "A"), (target_account, "B")):
+        admin.put(ADMIN_CLIENT, f"/api/admin/providers/{account}", {
+            "type": "custom-openai",
+            "name": f"Simulated {tag} {label}",
+            "config": {"base_url": mockserver + "/v1"},
+            "api_key": "simulated-key",
+        })
+        admin.put(ADMIN_CLIENT, f"/api/admin/providers/{account}/enabled", {"enabled": True})
+    admin.put(ADMIN_CLIENT, "/api/admin/models/" + source_model, {
+        "provider_id": source_account, "name": source_model,
+        "capabilities": {}, "compat": {},
+    })
+    admin.put(ADMIN_CLIENT, "/api/admin/models/" + target_model, {
+        "provider_id": target_account, "name": target_model,
+        "capabilities": {}, "compat": {},
+    })
+    admin.put(ADMIN_CLIENT, "/api/admin/model-fallbacks", {
+        "model": source_model, "targets": [target_model],
+    })
+    return source_model, target_model, target_account
+
+
 def set_aliases(model: str) -> None:
     """Point the claude-* names at one model. Claude Code validates its model
     names locally, so the cell maps a recognized name instead of overriding
@@ -851,6 +882,42 @@ def wait_proxy_rows(home: Path, since: int, at_least: int, timeout: float = 15) 
     return rows
 
 
+def proxy_trace_rows(home: Path, since: int) -> list[tuple]:
+    """Request-log rows with the routing trace the fallback assertion reads;
+    proxy_rows stays lean for the status checks."""
+    db = home / "data" / "proxyllm.db"
+    conn = ro_connect(db)
+    try:
+        return conn.execute(
+            "SELECT id, status, provider_id, route_trace FROM request_logs "
+            "WHERE id > ? ORDER BY id", (since,)).fetchall()
+    finally:
+        conn.close()
+
+
+def has_model_fallback(trace: str, source: str, target: str) -> bool:
+    """The stored route_trace records the linked-model switch source → target."""
+    try:
+        doc = json.loads(trace or "{}")
+    except json.JSONDecodeError:
+        return False
+    return any(
+        ev.get("type") == "model_fallback" and ev.get("from") == source and ev.get("to") == target
+        for ev in doc.get("events") or [])
+
+
+def wait_model_fallback(home: Path, since: int, source: str, target: str,
+                        timeout: float = 30) -> tuple | None:
+    """The answered row carrying the model_fallback event, once it lands."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for row in proxy_trace_rows(home, since):
+            if row[1] == 200 and has_model_fallback(row[3], source, target):
+                return row
+        time.sleep(0.3)
+    return None
+
+
 # --- scenarios ----------------------------------------------------------------
 
 
@@ -1101,6 +1168,57 @@ def scenario_fault_quota(cli: str, manifest: Path, home: Path, base_url: str, ke
     rows = wait_proxy_rows(home, since, 2, timeout=30)
     if not any(r[1] in (503, 529) for r in rows):
         raise AssertionError(f"fault_quota: no cooldown request-log row: {rows}")
+
+
+def scenario_model_fallback(cli: str, manifest: Path, home: Path, base_url: str, key: str,
+                            mockserver: str, port: int, since: int) -> None:
+    """The routed provider 429s every same-provider attempt; the model linked
+    to it on a second provider answers. The client renders that answer and
+    the proxy's route_trace records the model_fallback switch."""
+    marker = "FALLBACK-" + secrets.token_hex(4)
+    prompt = "Tell me the answer."
+    source_model, target_model, target_account = fresh_fallback_pair(mockserver, cli)
+    ms_reset(mockserver)
+    # The chaos answers every attempt carrying the source model, so the
+    # same-provider retry budget cannot slip past it; the target row answers
+    # whichever wire mode the CLI uses (its non-streaming matcher ranks below
+    # the streaming one, which is the only way to keep a stream from being
+    # answered with a JSON body).
+    _mock_expectation(mockserver, {"text": "never delivered", "streaming": STREAMING[cli]},
+                      200, matcher={"model": source_model}, model=source_model,
+                      chaos={"errorStatus": 429, "errorProbability": 1.0, "retryAfter": "1"})
+    _mock_expectation(mockserver, {"text": marker, "streaming": True}, 190,
+                      matcher={"model": target_model, "stream": True}, model=target_model)
+    _mock_expectation(mockserver, {"text": marker, "streaming": False}, 189,
+                      matcher={"model": target_model}, model=target_model)
+
+    name, run_dir = start_cell(cli, manifest, home, base_url, key, "model_fallback",
+                               model=source_model)
+    try:
+        submit(name, cli, prompt)
+        wait_pane(name, marker, 120, "fallback answer")
+        wait_proxy_rows(home, since, 1, timeout=90)
+    finally:
+        finish_cell(name, run_dir)
+
+    reqs = ms_requests(mockserver)
+
+    def model_of(r: dict) -> str:
+        return ((r.get("body") or {}).get("json") or {}).get("model", "")
+
+    if not any(model_of(r) == source_model for r in reqs):
+        raise AssertionError("model_fallback: the routed provider saw no request")
+    answered = [r for r in reqs
+                if model_of(r) == target_model and prompt in json.dumps(r.get("body"))]
+    if not answered:
+        raise AssertionError("model_fallback: the linked model saw no request carrying the prompt")
+    row = wait_model_fallback(home, since, source_model, target_model)
+    if row is None:
+        raise AssertionError(
+            f"model_fallback: no answered row carried the switch: {proxy_trace_rows(home, since)}")
+    if row[2] != target_account:
+        raise AssertionError(
+            f"model_fallback: answering row provider = {row[2]!r}, want {target_account!r}")
 
 
 def scenario_fault_truncated(cli: str, manifest: Path, home: Path, base_url: str, key: str,
@@ -1898,6 +2016,7 @@ SCENARIOS.update({
     "fault_429": scenario_fault_429,
     "fault_529": scenario_fault_529,
     "fault_quota": scenario_fault_quota,
+    "model_fallback": scenario_model_fallback,
     "fault_truncated": scenario_fault_truncated,
     "fault_malformed_sse": scenario_fault_malformed_sse,
     "web_turn2": scenario_web_turn2,
