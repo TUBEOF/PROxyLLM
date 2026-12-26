@@ -144,6 +144,21 @@ jobs:
           echo "::notice::visual comparison exit code $code — a non-zero code fails this check, see the visual-regression-diff artifact"
           exit $code
 
+      # A failed comparison must carry its evidence. The run logs always
+      # exist, so the upload step's if-no-files-found rule cannot notice a
+      # failure whose diff images Playwright never wrote (a broken browser
+      # install, a crash before the screenshots): fail loudly instead of
+      # shipping an artifact with logs and no images.
+      - name: reported differences carry no diff image
+        if: always() && steps.visual.outputs.exit_code != '0'
+        env:
+          EXIT_CODE: ${{ steps.visual.outputs.exit_code }}
+        run: |
+          if ! find webui/e2e/artifacts webui/e2e/artifacts-empty -type f \( -name '*.png' -o -name '*.jpg' \) -print -quit | grep -q .; then
+            echo "::error::comparison exit code ${EXIT_CODE}, but webui/e2e/artifacts holds no diff image — the artifact has only the run logs; read them for the failure cause"
+            exit 1
+          fi
+
       # Directory names carry no leading dot: upload-artifact skips hidden
       # paths. run-logs sits outside Playwright's outputDir, which the runner
       # empties at the start of every run, so a clean run still uploads its
