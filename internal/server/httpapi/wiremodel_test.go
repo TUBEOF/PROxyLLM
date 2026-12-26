@@ -87,8 +87,8 @@ func TestWireModel_LastSlashFallbackWithoutRow(t *testing.T) {
 	}
 }
 
-func TestWireModel_LegacyUnprefixedIDUnchanged(t *testing.T) {
-	// A legacy unprefixed ID must keep routing exactly as before: the
+func TestWireModel_HandEnteredIDWithoutStoreRowPassesThrough(t *testing.T) {
+	// An operator-entered ID with no models row keeps its shape: the
 	// model string reaches the upstream unchanged.
 	e := newEnvWithRules(t, routing.Rule{
 		MatchModel: "legacy-model",

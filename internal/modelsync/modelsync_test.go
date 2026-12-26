@@ -658,3 +658,31 @@ func TestSync_CustomProvidersKeepTheirOwnModelIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestSync_TaglessCustomProviderRefused(t *testing.T) {
+	// A custom provider row without its model-identity tag has no identity
+	// to import under: the run refuses the provider (skip + reason) and
+	// imports no row — a model row carries its tag by construction.
+	s := openStore(t)
+	if err := s.PutProvider(context.Background(), storage.Provider{
+		ID: "tagless", Type: "custom-openai", Name: "tagless",
+		Config: json.RawMessage(`{"base_url":"https://tagless.example/v1"}`)}); err != nil {
+		t.Fatalf("seed tagless provider: %v", err)
+	}
+	reg := &fakeRegistry{}
+	reg.Register((&stubProvider{id: "tagless", list: []provider.ModelInfo{{Name: "unguarded-name"}}}).asLister())
+
+	state, err := New(s, reg, testLogger()).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(state.Providers) != 1 || state.Providers[0].Skipped != 1 {
+		t.Fatalf("providers = %+v, want the tagless provider skipped", state.Providers)
+	}
+	if !strings.Contains(state.Providers[0].SkippedReason, "model-identity tag") {
+		t.Errorf("skip reason = %q, want the missing model-identity tag named", state.Providers[0].SkippedReason)
+	}
+	if _, err := s.GetModel(context.Background(), "tagless/unguarded-name"); !isNotFound(err) {
+		t.Errorf("the refused import must leave no row, err = %v", err)
+	}
+}
