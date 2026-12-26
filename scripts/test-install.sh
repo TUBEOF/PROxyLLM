@@ -207,6 +207,53 @@ assert data.get("user_field") == {"nested": "keep me"}, "uninstall removed an un
 PY
 pass "uninstall removed the managed blocks"
 
+# Copies of auth.json hold the key: the copy of the pre-write file that the
+# installer keeps beside it (auth.json.bak.<seconds>), plus the one the
+# uninstall makes before removing the key. Once the uninstall succeeded none
+# of them may be left, or the key stays on the computer after the removal.
+for bak in "$CODEX_AUTH".bak.*; do
+  [ -e "$bak" ] || continue
+  if grep -q "$KEY" "$bak"; then
+    fail "a backup copy of auth.json keeps the key after the uninstall: $bak"
+  fi
+done
+if compgen -G "$CODEX_AUTH.bak.*" >/dev/null; then
+  fail "the uninstall left the restore copies of auth.json behind"
+fi
+pass "no copy of auth.json outlives a successful uninstall"
+
+# --- a failed permission change stops the installer with a message ---
+# The chmod that restricts the file carrying the key must not be ignored:
+# a silent failure leaves the file at the creating process's default mode,
+# i.e. readable by others, with nothing naming it. A chmod stub that fails
+# stands in for a real permission failure (a read-only mount or immutable
+# bit, which the test user cannot arrange).
+chmodhome="$WORK/home-chmod"
+mkdir -p "$chmodhome/.codex"
+printf '{"user_field":{"nested":"keep me"}}' >"$chmodhome/.codex/auth.json"
+if PROXYLLM_INSTALLER_NO_RUN=1 HOME="$chmodhome" bash -c '
+  source "'"$ROOT"'/scripts/install.sh"
+  chmod() { return 1; }
+  PROXY_KEY=pk_chmodtest propose "$HOME/.codex/auth.json" codex_auth_merge
+' >"$WORK/chmod-install.log" 2>"$WORK/chmod-install.err"; then
+  fail "a failed chmod on install did not stop it (auth.json mode: $(stat -c %a "$chmodhome/.codex/auth.json"))"
+fi
+grep -q 'permissions' "$WORK/chmod-install.err" ||
+  { cat "$WORK/chmod-install.err"; fail "the failed chmod on install printed no message"; }
+
+printf '{"OPENAI_API_KEY":"pk_chmodtest","auth_mode":"apikey"}' >"$chmodhome/.codex/auth.json"
+if PROXYLLM_INSTALLER_NO_RUN=1 HOME="$chmodhome" bash -c '
+  source "'"$ROOT"'/scripts/install.sh"
+  chmod() { return 1; }
+  have_python=1
+  PROXY_KEY=pk_chmodtest uninstall_codex
+' >"$WORK/chmod-uninstall.log" 2>"$WORK/chmod-uninstall.err"; then
+  fail "a failed chmod on uninstall did not stop it"
+fi
+grep -q 'permissions' "$WORK/chmod-uninstall.err" ||
+  { cat "$WORK/chmod-uninstall.err"; fail "the failed chmod on uninstall printed no message"; }
+pass "a failed chmod stops the installer with a message"
+
 # --- keyboard menus driven from a file (the key fd reads a file, not a tty) ---
 echo "debug: reached menu section"
 menu_pick() {

@@ -366,7 +366,9 @@ propose() {
     mkdir -p "$(dirname "$target")"
   fi
   cp "$tmp" "$target"
-  chmod 600 "$target" 2>/dev/null || true
+  # The file carries the key; if the mode stays at the creating process's
+  # default, other users of the machine can read it.
+  chmod 600 "$target" || die "could not restrict the permissions of $target"
   log "wrote $target"
 }
 
@@ -604,7 +606,7 @@ install_codex() {
 }
 
 uninstall_codex() {
-  local f
+  local f bak
   f=$(codex_config)
   if [ -f "$f" ]; then
     if [ "$DRY_RUN" = 1 ]; then
@@ -619,9 +621,14 @@ uninstall_codex() {
   [ -f "$f" ] || return 0
   [ "$have_python" = 1 ] || { warn "python3 required to edit $f"; return 0; }
   if [ "$DRY_RUN" = 1 ]; then log "--- would remove the PROxyLLM key from $f"; return; fi
-  cp -p "$f" "$f.bak.$(date +%s)"
+  bak="$f.bak.$(date +%s)"
+  cp -p "$f" "$bak"
   codex_auth_unmerge "$f"
-  chmod 600 "$f" 2>/dev/null || true
+  # Every auth.json.bak copy holds the key, the uninstall's own and the
+  # restore copies of the earlier installs; once the key is gone they must
+  # not stay on the disk.
+  rm -f "$f".bak.*
+  chmod 600 "$f" || die "could not restrict the permissions of $f"
   log "cleaned $f"
 }
 
