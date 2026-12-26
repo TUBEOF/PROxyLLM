@@ -90,16 +90,43 @@ default CI. The real-CLI matrix runs as the `cli-plain` job in
 ## Skills
 
 Agent Skills live in `.agents/skills/` in the open `SKILL.md` format
-(`agentskills.io`): `proxyllm-core` is the entry map, then
-`proxyllm-protocol`, `proxyllm-provider`, `proxyllm-routing`,
-`proxyllm-webui`, `proxyllm-ops`, plus `proxyllm-design`. Codex, Gemini CLI,
-Cursor, Antigravity, Copilot, Zed and others read that path directly;
+(`agentskills.io`); each skill holds the procedure for one kind of work, and
+this list names each skill with its work. Codex, Gemini CLI, Cursor,
+Antigravity, Copilot, Zed and others read that path directly;
 `.claude/skills/` holds only symlinks to the same directories so Claude Code
 discovers them too. Skills are the map — `docs/` stays the truth.
+
+- `proxyllm-core` — the entry map for starting any task: locating code,
+  choosing commands, deciding where a change belongs.
+- `proxyllm-protocol` — wire-shaped changes: mapping fields between OpenAI,
+  Anthropic and Ollama, codecs under `internal/translate`, SSE streams.
+- `proxyllm-provider` — upstream provider types: registration, account
+  auth, model sync, capability flags, usage and quota probing.
+- `proxyllm-routing` — the request path: routing rules, fallback chains,
+  health tracking, emulated server tools, the `route_trace` schema.
+- `proxyllm-webui` — the console SPA beyond visual styling: React routes,
+  data fetching, admin API calls, the embedded build.
+- `proxyllm-design` — anything under `webui/` that the design system
+  touches: colours, sizes, components and the design-rule suite.
+- `proxyllm-ops` — calling a change done: the gates, the CI, the e2e and
+  live tests.
+- `proxyllm-pull-requests` — writing a commit and opening or updating a
+  pull request.
+- `proxyllm-maintainers` — steps that need write access to the repository:
+  publishing a release, setting a version tag, changing repository settings,
+  and working with a stack of pull requests.
 
 `.github/test-matrix/` holds the M2 plain-start harness: dependency-free
 `python3 -I`, manifest-gated, secret-safe and runnable from a fresh checkout.
 `matrix.yml` owns the shards. Keep that contract.
+
+## Working rules
+
+- The repository describes the current state and names its reasons. Code comments, ADRs and documentation say what the software does now and why a decision or a piece of code is as it is. They carry no history of earlier versions and no references to internal planning.
+- A commit title starts with the type of the change and says what was changed. The text below says what the change does. A reference names an issue by its number.
+- A pull request description has the parts Problem, Change and Verification, and Limits when there are any.
+- Steps that need write access to the repository stand in the maintainers skill only.
+- Each skill holds the procedure for one kind of work. The list of skills names each skill with its work.
 
 ## Conventions that differ from the default
 
