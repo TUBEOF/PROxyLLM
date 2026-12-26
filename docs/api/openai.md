@@ -102,9 +102,10 @@ entry: `shell_type` is `unified_exec`, `support_verbosity` is `false`,
 
 An entry must also carry `model_messages.instructions_template` (or the
 deprecated top-level `base_instructions`); the catalog decoder rejects the
-whole document when an entry has neither. The proxy has no model
-instructions to state, so the template is empty and the upstream's own
-defaults apply.
+whole document when an entry has neither. The template is what the client
+renders as its instructions — it renders an empty one as empty instructions
+and adds no default — so the proxy serves the base instructions the client
+itself falls back to for a model its catalog names nothing about.
 
 ```json
 {"models":[{"slug":"ollamacloud/glm-5.3","display_name":"glm-5.3",
@@ -112,7 +113,7 @@ defaults apply.
             "shell_type":"unified_exec","support_verbosity":false,
             "truncation_policy":{"mode":"tokens","limit":10000},
             "experimental_supported_tools":[],
-            "model_messages":{"instructions_template":""},
+            "model_messages":{"instructions_template":"You are a coding agent…"},
             "supported_reasoning_levels":[],"input_modalities":["text"]}]}
 ```
 

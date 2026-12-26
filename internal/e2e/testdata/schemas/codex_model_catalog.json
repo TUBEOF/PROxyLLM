@@ -2,59 +2,122 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Codex model catalog",
   "type": "object",
-  "required": ["models"],
+  "required": [
+    "models"
+  ],
   "properties": {
     "models": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["slug", "display_name", "supported_in_api", "visibility", "priority", "shell_type", "support_verbosity", "truncation_policy", "experimental_supported_tools", "model_messages", "supported_reasoning_levels", "input_modalities"],
+        "required": [
+          "slug",
+          "display_name",
+          "supported_in_api",
+          "visibility",
+          "priority",
+          "shell_type",
+          "support_verbosity",
+          "truncation_policy",
+          "experimental_supported_tools",
+          "model_messages",
+          "supported_reasoning_levels",
+          "input_modalities"
+        ],
         "properties": {
-          "slug": {"type": "string", "minLength": 1},
-          "display_name": {"type": "string", "minLength": 1},
-          "description": {"type": "string"},
-          "supported_in_api": {"type": "boolean"},
-          "visibility": {"type": "string"},
-          "priority": {"type": "integer"},
-          "shell_type": {"type": "string"},
-          "support_verbosity": {"type": "boolean"},
+          "slug": {
+            "type": "string",
+            "minLength": 1
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
+          "supported_in_api": {
+            "type": "boolean"
+          },
+          "visibility": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "shell_type": {
+            "type": "string"
+          },
+          "support_verbosity": {
+            "type": "boolean"
+          },
           "truncation_policy": {
             "type": "object",
-            "required": ["mode", "limit"],
+            "required": [
+              "mode",
+              "limit"
+            ],
             "properties": {
-              "mode": {"type": "string"},
-              "limit": {"type": "integer"}
+              "mode": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              }
             }
           },
           "experimental_supported_tools": {
             "type": "array",
-            "items": {"type": "string"}
+            "items": {
+              "type": "string"
+            }
           },
           "model_messages": {
             "type": "object",
-            "required": ["instructions_template"],
+            "required": [
+              "instructions_template"
+            ],
             "properties": {
-              "instructions_template": {"type": "string"}
+              "instructions_template": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
-          "context_window": {"type": "integer", "minimum": 1},
-          "max_context_window": {"type": "integer", "minimum": 1},
+          "context_window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_context_window": {
+            "type": "integer",
+            "minimum": 1
+          },
           "supported_reasoning_levels": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["effort"],
+              "required": [
+                "effort"
+              ],
               "properties": {
-                "effort": {"type": "string"},
-                "description": {"type": "string"}
+                "effort": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
               }
             }
           },
           "input_modalities": {
             "type": "array",
-            "items": {"type": "string"}
+            "items": {
+              "type": "string"
+            }
           },
-          "use_responses_lite": {"type": "boolean"}
+          "use_responses_lite": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       }

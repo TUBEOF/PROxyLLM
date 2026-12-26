@@ -138,8 +138,19 @@ func TestModelCatalog_CarriesCodexRequiredFields(t *testing.T) {
 		} else if len(*m.ExperimentalSupportedTools) != 0 {
 			t.Errorf("%s: experimental_supported_tools = %v, want []", m.Slug, *m.ExperimentalSupportedTools)
 		}
-		if m.ModelMessages == nil || m.ModelMessages.InstructionsTemplate == nil {
+		if m.ModelMessages == nil {
+			t.Errorf("%s: model_messages missing (the catalog decoder rejects the document)", m.Slug)
+			continue
+		}
+		if m.ModelMessages.InstructionsTemplate == nil {
 			t.Errorf("%s: model_messages.instructions_template missing (the catalog decoder rejects the document)", m.Slug)
+		}
+		// The template IS what the client renders as its instructions: it
+		// renders an empty one as empty instructions, never a fallback, so
+		// the catalog carries the instructions the client would fall back to
+		// without a catalog.
+		if *m.ModelMessages.InstructionsTemplate == "" {
+			t.Errorf("%s: model_messages.instructions_template is empty; the client would run without instructions", m.Slug)
 		}
 	}
 }

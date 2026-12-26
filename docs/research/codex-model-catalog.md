@@ -20,7 +20,7 @@ leaves the picker on Codex's bundled models.
 | `context_window` / `max_context_window` | integer | same |
 | `supported_reasoning_levels` | array of `{effort, description}` | same; **must be present** — codex 0.153 rejects the whole document when an entry omits it (empty array is valid) |
 | `shell_type` / `support_verbosity` / `truncation_policy` / `experimental_supported_tools` | string / bool / `{mode, limit}` / array | same; **must be present** — `ModelInfo` declares no serde default for them (codex 0.177) |
-| `model_messages.instructions_template` | string (empty allowed) | same; **required** — `deserialize_model_infos_with_legacy_base` rejects the whole document for an entry with neither it nor the deprecated top-level `base_instructions` (codex 0.166 and 0.177) |
+| `model_messages.instructions_template` | string (empty allowed) | same; **required** — `deserialize_model_infos_with_legacy_base` rejects the whole document for an entry with neither it nor the deprecated top-level `base_instructions` (codex 0.166 and 0.177). The proxy never serves the empty spelling: the client renders an empty template as empty instructions and adds no default, so the template carries the instructions the client itself falls back to without a catalog (`codex-rs/models-manager/prompt.md`, included by `model_info.rs`'s `BASE_INSTRUCTIONS`) |
 | `default_reasoning_level` | optional string | same |
 | `input_modalities` | array of `"text"` / `"image"` | same |
 | `use_responses_lite` | bool | same |
@@ -44,5 +44,7 @@ when the row's capability blob says vision), and `context_window` /
 `max_context_window` when `compat.context_window` is set. `use_responses_lite`
 is always false — the proxy does not speak the lite shape. Reasoning levels
 are not invented: the proxy does not know a model's effort presets. The
-instruction template is empty because the proxy has no model instructions to
-state; the upstream's own defaults apply.
+instruction template is the base instructions the client itself renders for
+a model it has no catalog metadata for: it renders an empty template as
+empty instructions and adds nothing, so an empty template would leave the
+client without instructions.

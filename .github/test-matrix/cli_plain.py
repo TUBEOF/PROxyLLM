@@ -1028,8 +1028,10 @@ CATALOG_FAILURES = (
 # The entry fields every catalog entry must state (pinned schema:
 # internal/e2e/testdata/schemas/codex_model_catalog.json). shell_type,
 # support_verbosity, truncation_policy and experimental_supported_tools have
-# no serde default in ModelInfo; model_messages.instructions_template is what
-# the catalog decoder rejects the whole document without.
+# no serde default in ModelInfo; model_messages.instructions_template is
+# beside that what the client renders as its instructions — an empty template
+# renders as empty instructions, so the proxy serves the client's own
+# fallback text and the cell asserts a real turn carries instructions.
 CATALOG_REQUIRED = {
     "shell_type": str,
     "support_verbosity": bool,
@@ -1050,10 +1052,36 @@ def catalog_document(base_url: str, key: str) -> dict:
         return json.loads(response.read().decode())
 
 
+def carries_instructions(body) -> bool:
+    """The request to the upstream carries base instructions: a non-empty
+    `instructions` field (Responses) or a system/developer message whose text
+    is non-empty (Chat), in either wire shape."""
+    if isinstance(body, (bytes, bytearray)):
+        try:
+            body = body.decode()
+        except UnicodeDecodeError:
+            return False
+    try:
+        doc = json.loads(body)
+    except (TypeError, ValueError):
+        return False
+    if isinstance(doc.get("instructions"), str) and doc["instructions"].strip():
+        return True
+    for messages_key in ("messages", "input"):
+        for item in doc.get(messages_key) or []:
+            if not isinstance(item, dict) or item.get("role") not in ("system", "developer"):
+                continue
+            content = item.get("content")
+            text = content if isinstance(content, str) else json.dumps(content or "")
+            if text.strip():
+                return True
+    return False
+
+
 def scenario_model_catalog(cli: str, manifest: Path, home: Path, base_url: str, key: str,
                            mockserver: str, port: int, since: int) -> None:
     """Codex starts with the proxy's model list and must not report it
-    unreadable.
+    unreadable, and one answered turn carries the instructions.
 
     The plain start carries the catalog config the installer writes
     (`model_catalog_url` plus `[features] api_key_model_discovery`). Codex
@@ -1063,10 +1091,14 @@ def scenario_model_catalog(cli: str, manifest: Path, home: Path, base_url: str, 
     The proxy's half is asserted against the endpoint itself: the catalog
     must be non-empty, name the cell's model, and state the fields the
     pinned catalog schema requires — otherwise the absence above is vacuous.
-    No upstream call is expected; MockServer plays no part in this cell."""
+    The catalog's instructions template is what the client renders as its
+    instructions, so one answered turn follows and the upstream request must
+    carry non-empty instructions."""
     run_dir = home / "clients" / cli / "model_catalog"
     if run_dir.exists():
         shutil.rmtree(run_dir)
+    marker = "CATALOG-" + secrets.token_hex(4)
+    prompt = f"Reply with exactly: {marker}."
     env, cwd = prepare(manifest, run_dir, base_url, key, MODEL, env_extra={
         # The client's default file filter drops the models-manager target,
         # so the failure would never reach the log this cell reads.
@@ -1090,6 +1122,11 @@ def scenario_model_catalog(cli: str, manifest: Path, home: Path, base_url: str, 
         log_path = run_dir / "config" / "codex" / "app-server-daemon" / "daemon.stderr.log"
         wait_file(log_path, "models cache:", 45, "model catalog")
         time.sleep(2)  # a failed refresh logs asynchronously, after the cache probe
+        ms_reset(mockserver)
+        mock_pinned(mockserver, cli, [(prompt, marker)], STREAMING[cli])
+        mock_fallback(mockserver, "ok", FALLBACK_STREAMING[cli])
+        submit(name, cli, prompt)
+        wait_pane_count(name, marker, 2, 120, "catalog turn answer")
     finally:
         finish_cell(name, run_dir)
 
@@ -1119,9 +1156,18 @@ def scenario_model_catalog(cli: str, manifest: Path, home: Path, base_url: str, 
         if "mode" not in policy or "limit" not in policy:
             raise AssertionError(
                 f"model_catalog: {entry.get('slug')} truncation_policy = {policy!r}")
-        if "instructions_template" not in entry["model_messages"]:
+        template = entry.get("model_messages", {}).get("instructions_template")
+        if not isinstance(template, str) or not template:
             raise AssertionError(
-                f"model_catalog: {entry.get('slug')} model_messages carries no instructions_template")
+                f"model_catalog: {entry.get('slug')} instructions_template = {template!r}, "
+                "want non-empty (the client renders an empty one as no instructions)")
+    reqs = turn_requests(ms_requests(mockserver), prompt, cli)
+    if len(reqs) != 1:
+        raise AssertionError(f"model_catalog: upstream turn requests = {len(reqs)}, want exactly 1")
+    if not carries_instructions(reqs[0].get("body")):
+        raise AssertionError(
+            "model_catalog: the client's upstream request carried no instructions "
+            "(empty template renders as empty instructions, never a fallback)")
 
 
 SCENARIOS = {"answer": scenario_answer, "recall": scenario_recall,
