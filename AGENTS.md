@@ -113,10 +113,9 @@ discovers them too. Skills are the map — `docs/` stays the truth.
   substantiated behaviour is not inferred from the known part. The check and
   its source — address, version, date — are recorded with the change.
 - The repository reads as a first version that was never published: ADRs and
-  documentation describe the current state, with no dated addenda, no account
-  of earlier behaviour and no version history, no mention of AI agents,
-  planning or conversations, and requirements state what the software must
-  do. Completed commits stay as they are.
+  documentation describe the current state and name their reasons, with no
+  dated addenda, no account of earlier behaviour, no version history and no
+  references to internal planning. Completed commits stay as they are.
 - Tests derive from the golden fixtures and from the specifications, never
   from this implementation's own output. A test that only reproduces current
   behaviour is a defect.
