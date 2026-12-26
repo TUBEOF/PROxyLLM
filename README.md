@@ -15,7 +15,7 @@ unless you configured the provider that receives it.
 
 ## Why PROxyLLM
 
-- **One binary and one data directory.** Go, SQLite, an embedded React
+- **One binary, one database.** Go, PostgreSQL via `pgx`, an embedded React
   console, CGO-free static builds. No gateway cluster, no Redis, no sidecar.
 - **OAuth stays server-side.** Codex device sign-in and Anthropic
   Teams/Enterprise browser sign-in happen in the console; access and refresh

@@ -58,7 +58,11 @@ func TestModels_PutWithoutCompatPreservesBlob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get model: %v", err)
 	}
-	if string(row.Compat) != `{"thinking_handling":"block"}` {
+	var explicit map[string]any
+	if err := json.Unmarshal(row.Compat, &explicit); err != nil {
+		t.Fatalf("explicit compat blob: %v", err)
+	}
+	if len(explicit) != 1 || explicit["thinking_handling"] != "block" {
 		t.Fatalf("explicit compat lost: %s", row.Compat)
 	}
 }

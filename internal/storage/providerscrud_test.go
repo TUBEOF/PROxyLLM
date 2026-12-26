@@ -35,8 +35,8 @@ func TestProvider_GetAndList(t *testing.T) {
 	if got.Type != "custom" || got.Name != "My OpenAI-compat" {
 		t.Errorf("round-trip: got %+v", got)
 	}
-	if string(got.Config) != `{"base_url":"https://api.example.com/v1"}` {
-		t.Errorf("config: got %s, want verbatim JSON", got.Config)
+	if !jsonEquivalent(t, got.Config, []byte(`{"base_url":"https://api.example.com/v1"}`)) {
+		t.Errorf("config: got %s, want the same JSON value", got.Config)
 	}
 
 	list, err := s.ListProviders(ctx)

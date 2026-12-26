@@ -97,14 +97,14 @@ func (s *Store) PutRequestPayload(ctx context.Context, p RequestPayload) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO request_payloads
 			(owner_kind, owner_id, ts, client_request, client_response, payload_bytes, truncated)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		VALUES ($1, $2, to_timestamp($3::bigint), $4, $5, $6, $7)
 		ON CONFLICT(owner_kind, owner_id) DO UPDATE SET
 			ts = excluded.ts,
 			client_request = excluded.client_request,
 			client_response = excluded.client_response,
 			payload_bytes = excluded.payload_bytes,
 			truncated = excluded.truncated`,
-		p.OwnerKind, p.OwnerID, p.TS, nullIfEmpty(req), nullIfEmpty(resp), total, boolToInt(reqCut || respCut))
+		p.OwnerKind, p.OwnerID, p.TS, nullIfEmpty(req), nullIfEmpty(resp), total, reqCut || respCut)
 	if err != nil {
 		return fmt.Errorf("storage: put request payload: %w", err)
 	}
@@ -116,10 +116,10 @@ func (s *Store) PutRequestPayload(ctx context.Context, p RequestPayload) error {
 func (s *Store) GetRequestPayload(ctx context.Context, ownerKind string, ownerID int64) (RequestPayload, bool, error) {
 	var p RequestPayload
 	var req, resp sql.NullString
-	var truncated int
+	var truncated bool
 	err := s.db.QueryRowContext(ctx, `
-		SELECT owner_kind, owner_id, ts, client_request, client_response, payload_bytes, truncated
-		FROM request_payloads WHERE owner_kind = ? AND owner_id = ?`,
+		SELECT owner_kind, owner_id, EXTRACT(EPOCH FROM ts)::bigint, client_request, client_response, payload_bytes, truncated
+		FROM request_payloads WHERE owner_kind = $1 AND owner_id = $2`,
 		ownerKind, ownerID).
 		Scan(&p.OwnerKind, &p.OwnerID, &p.TS, &req, &resp, &p.Bytes, &truncated)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -130,7 +130,7 @@ func (s *Store) GetRequestPayload(ctx context.Context, ownerKind string, ownerID
 	}
 	p.ClientRequest = req.String
 	p.ClientResponse = resp.String
-	p.Truncated = truncated != 0
+	p.Truncated = truncated
 	return p, true, nil
 }
 
@@ -139,7 +139,7 @@ func (s *Store) GetRequestPayload(ctx context.Context, ownerKind string, ownerID
 // is the record that a request happened, and it must outlive the conversation
 // that was captured beside it.
 func (s *Store) PruneRequestPayloads(ctx context.Context, olderThan int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM request_payloads WHERE ts < ?`, olderThan)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM request_payloads WHERE ts < to_timestamp($1::bigint)`, olderThan)
 	if err != nil {
 		return 0, fmt.Errorf("storage: prune request payloads: %w", err)
 	}
@@ -155,11 +155,4 @@ func nullIfEmpty(s string) any {
 		return nil
 	}
 	return s
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/tubeof/proxyllm/internal/auth"
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/server/httpapi"
 	"github.com/tubeof/proxyllm/internal/storage"
@@ -47,7 +48,7 @@ func newConfig(t *testing.T) config.Config {
 	// t.TempDir, so LIFO runs it BEFORE that RemoveAll; the same pattern
 	// the httpapi and e2e suites use.
 	t.Cleanup(func() { httpapi.WaitForPendingCaptures(5 * time.Second) })
-	return config.Config{Storage: config.StorageConfig{Path: t.TempDir() + "/test.db"}}
+	return config.Config{Storage: config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()}}
 }
 
 // 1. Routing rules persist in the store and are loaded by New: a rule

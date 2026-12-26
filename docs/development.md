@@ -53,6 +53,7 @@ the list as `GO_PKGS` and CI uses the same value.
 ```bash
 make test                     # the suite
 make test-race                # required for anything streaming-adjacent
+make test-backup              # backup/restore round trip (needs DATABASE_URL)
 make vet                      # go vet on the scoped packages
 make fmt                      # go fmt on the scoped packages
 make lint                     # golangci-lint (see the pin above)
@@ -60,9 +61,20 @@ make check-tests              # guards the suite against erosion
 go test ./internal/routing -run TestResolveChain -v   # one package, one test
 ```
 
-Without a local JRE, `make test-e2e-container` starts MockServer through
-testcontainers (`MOCKSERVER_CONTAINER=1`, needs Docker) and runs the matrix;
-without Docker the suite keeps its documented skip (ADR-027d).
+Storage tests run against PostgreSQL: each test creates its own schema in
+the database `DATABASE_URL` names and drops it afterwards, so parallel
+packages never share tables. Without the variable the tests fall back to
+the local development instance
+(`postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable`)
+and fail — never skip — when no database answers. `make run` needs the
+same variable.
+
+`make test-e2e-container` needs Docker: it brings up the disposable
+PostgreSQL 18 and Redis 8 from the `test` profile in `docker/compose.yaml`
+(host ports 55432 and 56379, tmpfs data), points `DATABASE_URL` and
+`REDIS_URL` at them, starts MockServer through testcontainers
+(`MOCKSERVER_CONTAINER=1`) and runs the matrix; without Docker the suite
+keeps its documented skip (ADR-027d).
 
 A contributor stack with no Go toolchain:
 `PROXYLLM_DEV_KEY=pk_... docker compose -f docker/dev-compose.yaml up --build`
@@ -77,9 +89,13 @@ schema fails unless listed with a reason in `docs/api/openapi-removals.txt`;
 schema changes are reported). Both run locally with the same commands.
 
 The `installer` CI job runs `scripts/test-install.sh` against a freshly built
-proxy and a temporary `HOME` (ADR-024); the lint job runs ShellCheck over
-`scripts/*.sh` with a pinned release. Run the same test locally with
-`bash scripts/test-install.sh`.
+proxy and a temporary `HOME` (ADR-024), and `scripts/test-backup.sh` (via
+`make test-backup`) against its PostgreSQL service: a temporary database is
+dumped with `scripts/backup.sh`, restored into a fresh one and read back.
+The job installs the PostgreSQL 18 client because the runner's preinstalled
+v16 `pg_dump` refuses a newer server. The lint job runs ShellCheck over
+`scripts/*.sh` with a pinned release. Run the same tests locally with
+`bash scripts/test-install.sh` and `make test-backup`.
 
 Golden expectations: `GOLDEN_UPDATE=1 go test ./internal/translate/...`
 rewrites **derived** `.expected.json` files locally only; with `CI` set the

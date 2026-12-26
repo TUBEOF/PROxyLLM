@@ -61,7 +61,7 @@ func (s *Store) PutModel(ctx context.Context, m Model) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO models (id, provider_id, name, capabilities, compat, priority, origin)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT(id) DO UPDATE SET
 			provider_id   = excluded.provider_id,
 			name          = excluded.name,
@@ -79,7 +79,7 @@ func (s *Store) GetModel(ctx context.Context, id string) (Model, error) {
 	var caps, compat string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, provider_id, name, capabilities, compat, priority, origin
-		FROM models WHERE id = ?`, id).
+		FROM models WHERE id = $1`, id).
 		Scan(&m.ID, &m.ProviderID, &m.Name, &caps, &compat, &m.Priority, &m.Origin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Model{}, fmt.Errorf("storage: model %s: %w", id, ErrNotFound)
@@ -102,7 +102,7 @@ func (s *Store) ListModels(ctx context.Context) ([]Model, error) {
 // drawer). Empty result is valid — a provider may have no models yet.
 func (s *Store) ListModelsByProvider(ctx context.Context, providerID string) ([]Model, error) {
 	return s.queryModels(ctx, `SELECT id, provider_id, name, capabilities, compat, priority, origin
-		FROM models WHERE provider_id = ? ORDER BY id ASC`, providerID)
+		FROM models WHERE provider_id = $1 ORDER BY id ASC`, providerID)
 }
 
 // queryModels is the shared row scanner for the model list surfaces.
@@ -140,21 +140,17 @@ func (s *Store) DeleteModelsNotIn(ctx context.Context, providerID string, keepID
 	if keepIDs == nil {
 		keepIDs = []string{}
 	}
-	keep, err := json.Marshal(keepIDs)
-	if err != nil {
-		return fmt.Errorf("storage: encode keep set: %w", err)
-	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err := s.db.ExecContext(ctx, `
 		DELETE FROM models
-		WHERE provider_id = ? AND origin = ?
-		  AND id NOT IN (SELECT value FROM json_each(?))`,
-		providerID, origin, string(keep))
+		WHERE provider_id = $1 AND origin = $2
+		  AND id <> ALL($3::text[])`,
+		providerID, origin, keepIDs)
 	return err
 }
 
 // DeleteModel removes one model. Missing rows are ErrNotFound.
 func (s *Store) DeleteModel(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM models WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM models WHERE id = $1`, id)
 	if err != nil {
 		return err
 	}
@@ -199,7 +195,7 @@ func (s *Store) GetModelByProviderAndName(ctx context.Context, providerID, name 
 	var caps, compat string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, provider_id, name, capabilities, compat, priority, origin
-		FROM models WHERE provider_id = ? AND name = ?`, providerID, name).
+		FROM models WHERE provider_id = $1 AND name = $2`, providerID, name).
 		Scan(&m.ID, &m.ProviderID, &m.Name, &caps, &compat, &m.Priority, &m.Origin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Model{}, fmt.Errorf("storage: model %s/%s: %w", providerID, name, ErrNotFound)
@@ -238,8 +234,11 @@ func (s *Store) MergeLearnedCapability(ctx context.Context, providerID, wireName
 	defer func() { _ = tx.Rollback() }()
 
 	var caps string
+	// FOR UPDATE holds the row against the operator's model save for the
+	// duration of the read-modify-write: without it, a concurrent save could
+	// commit between this read and the update below and be silently reverted.
 	err = tx.QueryRowContext(ctx, `
-		SELECT capabilities FROM models WHERE provider_id = ? AND name = ?`,
+		SELECT capabilities FROM models WHERE provider_id = $1 AND name = $2 FOR UPDATE`,
 		providerID, wireName).Scan(&caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // no row to learn into — nothing to do
@@ -274,7 +273,7 @@ func (s *Store) MergeLearnedCapability(ctx context.Context, providerID, wireName
 	if err != nil {
 		return fmt.Errorf("storage: encode learned capabilities: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE models SET capabilities = ? WHERE provider_id = ? AND name = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE models SET capabilities = $1 WHERE provider_id = $2 AND name = $3`,
 		string(raw), providerID, wireName); err != nil {
 		return err
 	}

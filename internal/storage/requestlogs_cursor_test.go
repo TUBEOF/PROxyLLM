@@ -6,13 +6,12 @@ package storage
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 )
 
 func TestListRequestLogsAfter(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(testCfg(filepath.Join(t.TempDir(), "test.db")))
+	st, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

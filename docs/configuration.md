@@ -14,8 +14,9 @@ while it serves.
 | 4 | Database overrides | the settings key/value store, written by the console or the [admin API](api/admin.md#settings) | the runtime settings in [Database overrides](#database-overrides-layer-4) |
 
 The database layer does not restate the process settings: no key there
-changes `server.addr`, `storage.path` or the log settings, which resolve at
-startup from layers 1–3.
+changes `server.addr`, `storage.data_dir` or the log settings, which resolve
+at startup from layers 1–3. The PostgreSQL connection string is environment
+only ([Database](#database)).
 
 ## Config file
 
@@ -34,7 +35,7 @@ The file carries the non-secret process settings and nothing else:
 ```json
 {
   "server":    { "addr": ":8080" },
-  "storage":   { "path": "data/proxyllm.db", "master_key_path": "data/master.key" },
+  "storage":   { "data_dir": "data", "master_key_path": "data/master.key" },
   "log":       { "level": "info", "format": "json" },
   "firecrawl": { "base_url": "https://api.firecrawl.dev" }
 }
@@ -52,9 +53,13 @@ silently reroute traffic under a default.
   check may honor; empty (the default) trusts no one. An invalid entry is
   a startup failure. See [deployment](deployment.md#reverse-proxy) for the
   full setup.
-- `storage.path` — the SQLite database file. Its directory is the server's
-  writable state: uploaded provider logos live under `logos/` beside it.
+- `storage.data_dir` — the server's writable state directory: uploaded
+  provider logos live under `logos/` beside the master key file. It holds
+  no database; the rows live in PostgreSQL.
 - `storage.master_key_path` — the envelope key file (see [Master key](#master-key)).
+- The database connection string is **not** a file key. It can embed a
+  password, so it resolves from `DATABASE_URL` only; an unknown
+  `storage.url` key fails startup like any other typo.
 - `log.level`, `log.format` — the logger, see the [defaults](#defaults) for accepted values.
 - Authentication is **not** configurable here. An `auth` group in the file
   is a startup failure naming `PROXYLLM_AUTH_DISABLED`, the environment
@@ -70,8 +75,9 @@ leak them; both resolve from the environment or a keyfile, and provider
 credentials live encrypted in the database.
 
 In the container the working directory is `/` and `/data` is the bind
-mount, so the relative defaults resolve to `/data/proxyllm.db` and
-`/data/master.key`.
+mount, so the relative data-directory defaults resolve to `/data` and
+`/data/master.key`. The database is not a file: it is reached over the
+network through `DATABASE_URL`.
 
 ## Defaults
 
@@ -79,7 +85,7 @@ mount, so the relative defaults resolve to `/data/proxyllm.db` and
 |---|---|---|
 | `server.addr` | `:8080` | HTTP listen address |
 | `server.trusted_proxies` | *(empty)* | reverse-proxy CIDRs whose `X-Forwarded-*` the console trusts ([deployment](deployment.md#reverse-proxy)); empty trusts no one |
-| `storage.path` | `data/proxyllm.db` | SQLite file; its directory is created on first start |
+| `storage.data_dir` | `data` | writable state directory (master key, logos); created on first start |
 | `storage.master_key_path` | `data/master.key` | envelope key file, mode 0600 |
 | `log.level` | `info` | `debug`, `info`, `warn`, `error`; any other value fails startup |
 | `log.format` | `json` | `text` selects the human-readable handler; anything else is `json` |
@@ -92,7 +98,7 @@ mount, so the relative defaults resolve to `/data/proxyllm.db` and
 | `PROXYLLM_CONFIG_FILE` | config file path | an empty value falls back to `config.json` |
 | `PROXYLLM_SERVER_ADDR` | `server.addr` | e.g. `:9090`; also the fallback probe target of `proxyllm -healthcheck` |
 | `PROXYLLM_SERVER_TRUSTED_PROXIES` | `server.trusted_proxies` | comma-separated CIDRs or IPs, e.g. `10.0.0.0/8,192.168.1.7` |
-| `PROXYLLM_STORAGE_PATH` | `storage.path` | |
+| `DATABASE_URL` | the database | **required**; PostgreSQL connection string, e.g. `postgres://user:pass@host:5432/proxyllm?sslmode=disable` |
 | `PROXYLLM_MASTER_KEY_PATH` | `storage.master_key_path` | |
 | `PROXYLLM_LOG_LEVEL` | `log.level` | |
 | `PROXYLLM_LOG_FORMAT` | `log.format` | |
@@ -110,6 +116,27 @@ without authentication on a network you do not control.
 Test-time variables (`PROXYLLM_SMOKE*`, `PROXYLLM_PERF_BUDGETS`) are not
 runtime configuration; they are documented in
 [development](development.md#smoke-tests).
+
+## Database
+
+All rows live in one PostgreSQL database, reached through `DATABASE_URL`.
+There is no default connection string: startup fails when the variable is
+missing rather than guessing a local server. The string is environment-only
+because it can embed a password; the config file refuses a `storage.url`
+key.
+
+- The schema is created and upgraded at startup. The applied version is
+  tracked in `schema_migrations`, and migrations are an append-only ordered
+  list — an upgrade never drops or rewrites existing rows.
+- Unix-second fields are `timestamptz` columns, JSON blobs are `jsonb`,
+  flags are `boolean` and row ids are `bigint`. The driver is `pgx`; the
+  store is tested against PostgreSQL 18.
+- `sslmode` follows the deployment: `disable` is for a local or otherwise
+  protected link, and managed databases normally require `require` or
+  stricter with a CA.
+- The data directory holds the master key and uploaded logos, not the rows,
+  so a database backup and a data-directory backup are both needed
+  ([Deployment](deployment.md#operations)).
 
 ## Database overrides (layer 4)
 

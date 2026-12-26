@@ -2,31 +2,46 @@
 
 PROxyLLM is one binary serving three client surfaces — OpenAI-compatible,
 Anthropic-compatible and native Ollama — with translation and routing in
-between, plus the operator console on the same port. All state lives in one
-data directory.
+between, plus the operator console on the same port. Rows live in
+PostgreSQL; a small data directory holds the envelope master key and
+uploaded logos. The recommended compose stack runs PostgreSQL and Redis
+alongside the proxy and keeps their state in host bind mounts.
 
 ## What you need
 
 | Path | Requirements |
 |---|---|
-| Container (recommended) | Docker with Compose v2 — no checkout, no toolchain |
-| From source | Go 1.27 or newer, and Node 26 or newer to build the console |
-| Prebuilt binary | A release archive for your OS/arch, see [deployment](deployment.md#binary-archives) |
+| Container (recommended) | Docker with Compose v2 — no checkout, no toolchain; the compose stack includes PostgreSQL and Redis |
+| From source | Go 1.27 or newer, Node 26 or newer to build the console, and a reachable PostgreSQL 18 database |
+| Prebuilt binary | A release archive for your OS/arch, plus PostgreSQL, see [deployment](deployment.md#binary-archives) |
+
+A small installation starts at about 2 GB of RAM and 10 GB of free disk;
+the breakdown and the growth drivers are in
+[deployment](deployment.md#the-compose-stack).
 
 ## Run it
 
 ### Container
 
-The deployment compose file runs the published multi-arch image:
+The deployment compose file runs the published multi-arch proxy image plus
+PostgreSQL 18 and Redis 8. Copy the environment template and edit it — the
+database credentials live there, and the proxy image tag can be overridden
+there too:
 
 ```bash
 curl -O https://raw.githubusercontent.com/TUBEOF/PROxyLLM/main/docker/compose.yaml
+curl -O https://raw.githubusercontent.com/TUBEOF/PROxyLLM/main/docker/.env.example
+cp .env.example .env    # edit the credentials
 docker compose up -d
 ```
 
-It publishes port 8080 and bind-mounts `./data` into the container, which
-is the only writable path. From a source checkout, `make docker` builds the
-image locally and runs the same file against it.
+Compose reads `.env` from the compose file's directory, so the two files
+must stay together. It publishes port 8080 and bind-mounts `./data`,
+`./pgdata` and `./redisdata` beside them — the master key, the database
+cluster and Redis's snapshot. `./data` is the proxy container's only
+writable path. The proxy starts after the database and Redis are healthy;
+every service pulls its image on each start. From a source checkout,
+`make docker` builds the image locally and runs the same file against it.
 
 ### From source
 
@@ -66,12 +81,16 @@ first request through.
 On first start the process creates its data directory under the working
 directory it was started from (in the container, inside the bind mount):
 
-- `data/proxyllm.db` — the SQLite database, journal mode WAL, so
-  `-wal` and `-shm` sidecar files may appear next to it;
-- `data/master.key` — the envelope master key, generated with mode 0600.
+- `data/master.key` — the envelope master key, generated with mode 0600;
+- `data/logos/` — uploaded provider logos, once the operator adds them.
 
-Both paths are configuration (see [configuration](configuration.md)); both
-belong in the backup.
+The database schema is created and migrated at startup; there is no SQL
+file to import. The database is configured with `DATABASE_URL` from
+`docker/.env` (`postgres://user:pass@host:5432/proxyllm?sslmode=disable`);
+the compose stack wires it to the PostgreSQL service it starts. The master
+key and the database belong in the backup together — one without the other
+is not a restore — while the Redis cache is not backed up
+([backup and restore](deployment.md#backup-and-restore)).
 
 ## Create an API key
 
@@ -165,9 +184,11 @@ editing and testing accounts is covered in
 
 - **Keep the master key.** It seals provider credentials at rest, signs
   console sessions and derives the client-key MAC, so it must survive every
-  upgrade and it is immutable in this release. Back up the data directory
-  and the key together — one without the other is not a restore. See
-  [the master key](configuration.md#master-key).
+  upgrade and it is immutable in this release. Back up the PostgreSQL
+  database and the data directory holding the key together — one without
+  the other is not a restore; the Redis cache is not part of the backup. See
+  [the master key](configuration.md#master-key) and
+  [backup and restore](deployment.md#backup-and-restore).
 - **Web-tool emulation needs an account.** `web_search`/`web_fetch`
   emulation is inactive until a web-tool account exists in the console or
   `PROXYLLM_FIRECRAWL_API_KEY` is set; without either, emulated tool

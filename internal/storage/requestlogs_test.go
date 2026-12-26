@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"testing"
 )
 
@@ -33,7 +32,7 @@ func TestRequestLog_InsertAndFetch(t *testing.T) {
 		t.Fatalf("InsertRequestLog: %v", err)
 	}
 	if id <= 0 {
-		t.Errorf("log id = %d, want a positive autoincrement id", id)
+		t.Errorf("log id = %d, want a positive generated id", id)
 	}
 
 	logs, err := s.ListRequestLogs(ctx, 10)
@@ -49,10 +48,10 @@ func TestRequestLog_InsertAndFetch(t *testing.T) {
 		got.LatencyMS != in.LatencyMS {
 		t.Errorf("round-trip mismatch: got %+v want %+v", got, in)
 	}
-	if string(got.Usage) != string(in.Usage) {
+	if !jsonEquivalent(t, got.Usage, in.Usage) {
 		t.Errorf("usage round-trip: %s", got.Usage)
 	}
-	if string(got.RouteTrace) != string(in.RouteTrace) {
+	if !jsonEquivalent(t, got.RouteTrace, in.RouteTrace) {
 		t.Errorf("route_trace round-trip: %s", got.RouteTrace)
 	}
 }
@@ -144,7 +143,7 @@ func TestRequestLog_NewColumnsRoundTrip(t *testing.T) {
 		got.Protocol != in.Protocol {
 		t.Errorf("conversation/conv_key/protocol round-trip: got %+v", got)
 	}
-	if string(got.Features) != string(in.Features) {
+	if !jsonEquivalent(t, got.Features, in.Features) {
 		t.Errorf("features round-trip: %s", got.Features)
 	}
 
@@ -159,7 +158,7 @@ func TestRequestLog_NewColumnsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total != 1 || len(page) != 1 || page[0].Features == nil || string(page[0].Features) != string(in.Features) {
+	if total != 1 || len(page) != 1 || page[0].Features == nil || !jsonEquivalent(t, page[0].Features, in.Features) {
 		t.Errorf("paged lister round-trip: total=%d page=%+v", total, page)
 	}
 }
@@ -180,11 +179,10 @@ func TestRequestLog_FeaturesDefaultsToEmptyObject(t *testing.T) {
 }
 
 func TestStore_MigrateReopenIsNoop(t *testing.T) {
-	// A second store opened on the same DB file must re-run migrate as a
+	// A second store opened on the same database must re-run migrate as a
 	// no-op (append-only invariant) — new columns stay readable.
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "reopen.db")
-	s1, err := Open(testCfg(dbPath))
+	cfg := testCfg(t)
+	s1, err := Open(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +197,7 @@ func TestStore_MigrateReopenIsNoop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s2, err := Open(testCfg(dbPath))
+	s2, err := Open(cfg)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}

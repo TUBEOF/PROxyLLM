@@ -4,13 +4,12 @@ package storage
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 )
 
 func TestAccountUsageBlob_RoundTrip(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(testCfg(filepath.Join(t.TempDir(), "test.db")))
+	st, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -67,7 +66,7 @@ func TestAccountUsageBlob_RoundTrip(t *testing.T) {
 // UI-facing reading, used percent is the source-native one.
 func TestAccountUsageBlob_WindowsAndLegacyMirrors(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(testCfg(filepath.Join(t.TempDir(), "test.db")))
+	st, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -117,7 +116,7 @@ func TestAccountUsageBlob_WindowsAndLegacyMirrors(t *testing.T) {
 // they must decode without a migration and expose derived windows.
 func TestAccountUsageBlob_LegacyJSONDecodes(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(testCfg(filepath.Join(t.TempDir(), "test.db")))
+	st, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

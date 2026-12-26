@@ -215,6 +215,14 @@ pane tail, upstream request count, declared tool names, and the request-log
 rows since the cell's baseline. A deliberate fault row from one cell can
 therefore never poison a later cell's clean-row check.
 
+The request log lives in PostgreSQL. The driver creates a schema per run,
+passes its DSN to the proxy through `DATABASE_URL`, and reads the rows back
+with the `psql` client (`-t --csv`), so the harness stays dependency-free.
+A local run needs `psql` (`postgresql-client`) and a reachable `DATABASE_URL`
+— it falls back to the local development instance
+(`postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable`);
+the `cli-plain` job provides a PostgreSQL 18 service and installs the client.
+
 **Why continue is not in the matrix.** cn 1.5.47's plain-start TUI never
 mounts its composer on `ubuntu-24.04` runners: Ink paints exactly two stdout
 frames, then the render loop emits nothing for the whole 45 s window while

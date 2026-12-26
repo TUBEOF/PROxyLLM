@@ -11,12 +11,17 @@ coverage.txt
 
 # Data & secrets — never commit
 /data/
-*.db
-*.db-shm
-*.db-wal
+/backups/
 *.key
 .env
 .env.*
+# The compose stack's documented template is the one exception.
+!docker/.env.example
+
+# Compose stack state (bind mounts beside docker/compose.yaml)
+/docker/data/
+/docker/pgdata/
+/docker/redisdata/
 
 # Node / WebUI
 node_modules/

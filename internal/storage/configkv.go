@@ -21,7 +21,7 @@ type ConfigEntry struct {
 // for the layering resolution.
 func (s *Store) GetConfigValue(ctx context.Context, key string) (string, bool, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM config WHERE key = ?`, key).Scan(&v)
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM config WHERE key = $1`, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -35,7 +35,7 @@ func (s *Store) GetConfigValue(ctx context.Context, key string) (string, bool, e
 // path).
 func (s *Store) SetConfigValue(ctx context.Context, key, value string) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO config (key, value) VALUES (?, ?)
+		`INSERT INTO config (key, value) VALUES ($1, $2)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
 }
@@ -44,7 +44,7 @@ func (s *Store) SetConfigValue(ctx context.Context, key, value string) error {
 // key reconciles toward "fall through to the lower layers" — the target
 // state is achieved either way, so no ErrNotFound.
 func (s *Store) DeleteConfigValue(ctx context.Context, key string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, key)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM config WHERE key = $1`, key)
 	return err
 }
 

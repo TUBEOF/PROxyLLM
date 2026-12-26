@@ -5,7 +5,7 @@ BINARY := proxyllm
 # vet/test/lint runs. The explicit list is also what CI uses.
 GO_PKGS := ./cmd/... ./internal/... ./webui
 
-.PHONY: build test test-race lint lint-tool fmt vet run clean docker webui-install webui-build webui-lint webui-typecheck webui-test webui-assets check-tests
+.PHONY: build test test-race test-backup lint lint-tool fmt vet run clean docker webui-install webui-build webui-lint webui-typecheck webui-test webui-assets check-tests
 
 # The golangci-lint version CI pins (ci.yml, golangci-lint-action). Bumped
 # together with that pin or not at all: a linter newer or older than the gate
@@ -23,10 +23,25 @@ test:
 test-race:
 	go test -race $(GO_PKGS)
 
+# Backup/restore round trip against the live PostgreSQL DATABASE_URL names.
+# psql, pg_dump and pg_restore must be the server's major version; the role
+# needs CREATEDB. No Docker; the CI "installer" job runs it too.
+test-backup:
+	bash scripts/test-backup.sh
+
 # Conformance matrix against a MockServer started by testcontainers (needs
-# Docker; MOCKSERVER_URL/JAR are not consulted). ADR-027d.
+# Docker; MOCKSERVER_URL/JAR are not consulted). The disposable PostgreSQL and
+# Redis come from the compose `test` profile on ports that do not collide with
+# a development instance. ADR-027d.
+TEST_COMPOSE := docker compose -p proxyllm-test -f docker/compose.yaml --profile test
+TEST_DATABASE_URL := postgres://proxyllm:proxyllm@127.0.0.1:55432/proxyllm?sslmode=disable
+TEST_REDIS_URL := redis://127.0.0.1:56379/0
+
 test-e2e-container:
-	MOCKSERVER_CONTAINER=1 go test -race ./internal/e2e -run 'TestMatrix' -count=1
+	$(TEST_COMPOSE) up -d --wait postgres-test redis-test
+	@trap '$(TEST_COMPOSE) down -v --remove-orphans' EXIT; \
+		DATABASE_URL='$(TEST_DATABASE_URL)' REDIS_URL='$(TEST_REDIS_URL)' \
+		MOCKSERVER_CONTAINER=1 go test -race ./internal/e2e -run 'TestMatrix' -count=1
 
 # Installs the pinned linter into $(go env GOPATH)/bin. Needed once per machine
 # (and after every GOLANGCI_VERSION bump); `make lint` then works.
@@ -56,10 +71,12 @@ clean:
 	rm -f $(BINARY) $(BINARY).exe
 
 # Development: build the image from source and run the deployment compose
-# file against it (IMAGE overrides the pinned registry image).
+# file against it (IMAGE overrides the pinned registry image). `--pull
+# missing` keeps the stack's pull_policy from trying to fetch the local
+# proxyllm:dev tag from a registry.
 docker:
 	docker build -f docker/Dockerfile -t proxyllm:dev .
-	IMAGE=proxyllm:dev docker compose -f docker/compose.yaml up
+	IMAGE=proxyllm:dev docker compose -f docker/compose.yaml up --pull missing
 
 # --- WebUI (dist is embedded via webui/embed.go) ----------------------
 

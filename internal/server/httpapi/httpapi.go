@@ -491,7 +491,7 @@ const rollingConversationWindow = int64(1800) // 30 min, see conversation.go
 // conversation) rides the request context (logmeta.go) — written here,
 // where the outcome is known, from fields captured at decode time. The
 // in-flight entry (if any) is finished here, exactly once, carrying the
-// real rowid to the live stream.
+// real id to the live stream.
 // logInsertFailures counts request-log row inserts that failed (rowID 0):
 // the row write never retries, but the skip of the dependent writes is
 // observable instead of silent.

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -126,6 +127,42 @@ class PrepareTests(unittest.TestCase):
         # BASE_URL, CLIENT_KEY and MODEL are render values, not paths: they
         # must not materialise as directories beside the run dir.
         self.assertEqual(top, {"manifest.json", "run"})
+
+
+class PostgresEvidenceTests(unittest.TestCase):
+    """The request-log helpers read PostgreSQL through psql: the CSV parse
+    yields the row shape the cells assert on (int id/status, text error), and
+    a database failure is loud, never an empty row list that a cell could
+    read as "nothing to see"."""
+
+    def test_csv_rows_keep_int_and_text_columns(self) -> None:
+        out = '1,200,\n2,500,"upstream, error"\n3,200,"line one\nline two"\n'
+        self.assertEqual(cli_plain.parse_rows(out, 2), [
+            (1, 200, ""),
+            (2, 500, "upstream, error"),
+            (3, 200, "line one\nline two"),
+        ])
+
+    @unittest.skipUnless(shutil.which("psql"), "psql client not installed")
+    def test_unreachable_database_is_a_hard_error(self) -> None:
+        with self.assertRaises(SystemExit) as caught:
+            cli_plain.psql(
+                "postgres://proxyllm:proxyllm@127.0.0.1:1/proxyllm?sslmode=disable&connect_timeout=2",
+                "SELECT 1")
+        self.assertIn("psql failed", str(caught.exception))
+
+    @unittest.skipUnless(os.environ.get("DATABASE_URL") and shutil.which("psql"),
+                         "needs DATABASE_URL and psql")
+    def test_run_schema_is_created_and_dropped(self) -> None:
+        cli_plain.open_database()
+        schema = cli_plain.DATABASE_SCHEMA
+        try:
+            self.assertIn("search_path=" + schema, cli_plain.DATABASE_URL)
+            cli_plain.db_query("CREATE TABLE probe (id bigint)")
+        finally:
+            cli_plain.close_database()
+        with self.assertRaises(SystemExit):
+            cli_plain.db_query("SELECT count(*) FROM probe")
 
 
 class WordingGateTests(unittest.TestCase):
