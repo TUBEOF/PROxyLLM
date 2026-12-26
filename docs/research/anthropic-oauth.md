@@ -1,9 +1,8 @@
 # Anthropic OAuth wire facts
 
-Read on 2026-11-26 for ADR-022. This note records only what the sources below
-state; anything marked **unverified** must be confirmed against a Teams /
-Enterprise test account before it is treated as a contract (work order
-OQ-1…OQ-5).
+Wire facts behind ADR-022. This note records only what the sources below
+state; anything marked **unverified** (OQ-1…OQ-5) must be confirmed against a
+Teams / Enterprise test account before it is treated as a contract.
 
 ## Endpoints and client
 
@@ -26,7 +25,7 @@ OQ-1…OQ-5).
 | Beta on all endpoints | **unverified** (OQ-5); apply it uniformly to `/v1/messages`, `count_tokens` and `models` | — |
 | Scopes | minimal `user:profile user:inference`; Claude Code also uses `org:create_api_key`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload` | `akashmohan.com`; leaked `oauth.ts`. Minimal set **unverified** (OQ-2) |
 | Third-party use of the client id | **unverified** (OQ-1). No org-owned OAuth app is documented. | — |
-| Arbitrary localhost ports | **unverified** (OQ-3); Claude Code uses 53692 (newer) / 54545 (older) | work order, `zot` notes |
+| Arbitrary localhost ports | **unverified** (OQ-3); Claude Code uses 53692 (newer) / 54545 (older) | `zot` notes |
 
 ## Consumer-plan restriction (verified)
 
