@@ -29,21 +29,20 @@ environment:
    chosen model; a failed start surfaces here, not in the CLI's first
    session.
 7. **Closing page** — the start command per CLI: `claude`, `codex` (which
-   reads `PROXYLLM_API_KEY` from the environment), `opencode`.
+   reads the key from `~/.codex/auth.json`), `opencode`.
 
 ## What it writes
 
 | CLI | File | What is written |
 |---|---|---|
 | Claude Code | `~/.claude/settings.json` | `env`: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` |
-| Codex | `~/.codex/config.toml` | `model`, `model_provider = "proxyllm"`, `model_reasoning_effort`, `[model_providers.proxyllm]` (`base_url`, `wire_api = "responses"`, `env_key = "PROXYLLM_API_KEY"`, `model_catalog_url`), `[features] api_key_model_discovery = true` |
+| Codex | `~/.codex/config.toml`, `~/.codex/auth.json` | config: `model`, `model_provider = "proxyllm"`, `model_reasoning_effort`, `[model_providers.proxyllm]` (`base_url`, `wire_api = "responses"`, `requires_openai_auth = true`, `model_catalog_url`), `[features] api_key_model_discovery = true`; auth: `OPENAI_API_KEY` and `auth_mode = "apikey"` |
 | OpenCode | `~/.config/opencode/opencode.json` | `provider.proxyllm` (`npm: "@ai-sdk/openai-compatible"`, `options.baseURL`, `options.apiKey`, `models`, max 20) and the default `model` |
 
-The client key is written to Claude Code's settings and to the OpenCode
-provider block — both files are `chmod 600` and carry the credential by
-design. Codex reads `PROXYLLM_API_KEY` from the environment (its
-`env_key`): the installer offers to append the export to the shell startup
-file (`~/.bashrc` / `~/.zshrc`), and never writes the key into `config.toml`.
+The client key is written to Claude Code's settings, to Codex's
+`~/.codex/auth.json` and to the OpenCode provider block — all three files are
+`chmod 600` and carry the credential by design. Codex reads the key from its
+credential store (`requires_openai_auth`), so no shell export is needed.
 
 Choices (URL, models, effort, the selected CLIs — never the key) persist in
 `~/.config/proxyllm/installer.json` and come back preselected.
@@ -77,7 +76,9 @@ PROXYLLM_CLIS=claude,codex bash install.sh --yes
   `model_reasoning_effort` lines are replaced, the `[model_providers.proxyllm]`
   table is replaced, and `api_key_model_discovery` is set under `[features]`.
   All other tables and keys survive. The managed block is marked
-  `# managed by PROxyLLM: begin/end`.
+  `# managed by PROxyLLM: begin/end`. `~/.codex/auth.json` is parsed as JSON
+  and only `OPENAI_API_KEY` and `auth_mode` are written; every other key
+  survives.
 - **OpenCode**: the `providers.proxyllm` object and the default `model` are
   replaced using the documented shape (`providers` / `package` /
   `settings`, verified against the OpenCode provider docs —
@@ -85,6 +86,8 @@ PROXYLLM_CLIS=claude,codex bash install.sh --yes
 - Every write starts with `file.bak.<epoch>`, and files carrying the key are
   `chmod 600`.
 - A second run is byte-identical (idempotent).
+- `--uninstall` removes the two Codex `auth.json` fields and leaves the file
+  and its other keys in place.
 
 ## Limits
 

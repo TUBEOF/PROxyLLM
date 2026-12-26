@@ -88,11 +88,23 @@ web_search = true
 model = "gpt-5"
 EOF
 
+# A credential store with a key of the user's own: the installer may replace
+# OPENAI_API_KEY and auth_mode and must leave the rest of the file alone.
+cat >"$HOME_DIR/.codex/auth.json" <<'EOF'
+{
+  "user_field": {
+    "nested": "keep me"
+  }
+}
+EOF
+chmod 644 "$HOME_DIR/.codex/auth.json"
+
 # --- install ---
 run_installer --yes >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log"; cat "$WORK/proxy.log" | tail -5; fail "installer failed"; }
 
 CLAUDE="$HOME_DIR/.claude/settings.json"
 CODEX="$HOME_DIR/.codex/config.toml"
+CODEX_AUTH="$HOME_DIR/.codex/auth.json"
 OPENCODE="$HOME_DIR/.config/opencode/opencode.json"
 for f in "$CLAUDE" "$CODEX" "$OPENCODE"; do
   [ -f "$f" ] || fail "missing $f"
@@ -106,8 +118,19 @@ grep -q '^model = "anthropic/glm-5.3"' "$CODEX" || fail "Codex model not written
 grep -q '^\[model_providers.proxyllm\]' "$CODEX" || fail "Codex provider table missing"
 grep -q "model_catalog_url = \"$BASE/v1/model_catalog\"" "$CODEX" || fail "Codex catalog URL missing"
 grep -q '^api_key_model_discovery = true' "$CODEX" || fail "Codex discovery switch missing"
-grep -q 'env_key = "PROXYLLM_API_KEY"' "$CODEX" || fail "Codex env_key missing"
+grep -q '^requires_openai_auth = true' "$CODEX" || fail "Codex provider does not require OpenAI auth"
+if grep -q 'env_key' "$CODEX"; then fail "Codex config still uses env_key"; fi
 if grep -q "$KEY" "$CODEX"; then fail "Codex config contains the client key"; fi
+[ -f "$CODEX_AUTH" ] || fail "missing $CODEX_AUTH"
+auth_mode=$(stat -c %a "$CODEX_AUTH") || fail "cannot stat $CODEX_AUTH"
+[ "$auth_mode" = 600 ] || fail "Codex auth.json is mode $auth_mode, want 600"
+python3 - "$CODEX_AUTH" "$KEY" <<'PY' || fail "Codex auth.json does not carry the key in the apikey shape"
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data.get("OPENAI_API_KEY") == sys.argv[2], "OPENAI_API_KEY missing or wrong"
+assert data.get("auth_mode") == "apikey", "auth_mode is not apikey"
+assert data.get("user_field") == {"nested": "keep me"}, "an unrelated auth.json key was lost"
+PY
 [ "$(grep -c '^\[features\]' "$CODEX")" = 1 ] || fail "Codex [features] table duplicated"
 awk '/^approval_policy = "never"/{a=NR} /^\[model_providers\.proxyllm\]/{p=NR} END{exit !(a && p && a<p)}' "$CODEX" \
   || fail "Codex: a user top-level key ended up inside the provider table"
@@ -127,16 +150,16 @@ perms=$(stat -c %a "$OPENCODE" 2>/dev/null || stat -f %p "$OPENCODE")
 pass "installer wrote the three configs"
 
 # --- idempotency ---
-before=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
+before=$(sha256sum "$CLAUDE" "$CODEX" "$CODEX_AUTH" "$OPENCODE")
 run_installer --yes >"$WORK/install2.log" 2>&1 || { cat "$WORK/install2.log"; fail "second run failed"; }
-after=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
+after=$(sha256sum "$CLAUDE" "$CODEX" "$CODEX_AUTH" "$OPENCODE")
 [ "$before" = "$after" ] || fail "a second run changed the files"
 pass "second run is idempotent"
 
 # --- dry run writes nothing ---
-before=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
+before=$(sha256sum "$CLAUDE" "$CODEX" "$CODEX_AUTH" "$OPENCODE")
 run_installer --yes --dry-run >"$WORK/dry.log" 2>&1 || { cat "$WORK/dry.log"; fail "dry run failed"; }
-after=$(sha256sum "$CLAUDE" "$CODEX" "$OPENCODE")
+after=$(sha256sum "$CLAUDE" "$CODEX" "$CODEX_AUTH" "$OPENCODE")
 [ "$before" = "$after" ] || fail "--dry-run wrote files"
 grep -q '^--- ' "$WORK/dry.log" || { echo '--- dry.log:'; cat "$WORK/dry.log"; fail "--dry-run printed no diff"; }
 pass "--dry-run writes nothing"
@@ -174,7 +197,62 @@ if grep -q 'model_providers.proxyllm' "$CODEX"; then fail "uninstall left the Co
 if grep -q '"proxyllm"' "$OPENCODE"; then fail "uninstall left the OpenCode provider"; fi
 grep -q '^approval_policy = "never"' "$CODEX" || fail "uninstall removed a user top-level key"
 grep -q '^model = "gpt-5"' "$CODEX" || fail "uninstall removed a profile's model key"
+[ -f "$CODEX_AUTH" ] || fail "uninstall removed auth.json"
+python3 - "$CODEX_AUTH" <<'PY' || fail "uninstall left the Codex auth.json fields"
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "OPENAI_API_KEY" not in data, "OPENAI_API_KEY survived uninstall"
+assert "auth_mode" not in data, "auth_mode survived uninstall"
+assert data.get("user_field") == {"nested": "keep me"}, "uninstall removed an unrelated auth.json key"
+PY
 pass "uninstall removed the managed blocks"
+
+# Copies of auth.json hold the key: the copy of the pre-write file that the
+# installer keeps beside it (auth.json.bak.<seconds>), plus the one the
+# uninstall makes before removing the key. Once the uninstall succeeded none
+# of them may be left, or the key stays on the computer after the removal.
+for bak in "$CODEX_AUTH".bak.*; do
+  [ -e "$bak" ] || continue
+  if grep -q "$KEY" "$bak"; then
+    fail "a backup copy of auth.json keeps the key after the uninstall: $bak"
+  fi
+done
+if compgen -G "$CODEX_AUTH.bak.*" >/dev/null; then
+  fail "the uninstall left the restore copies of auth.json behind"
+fi
+pass "no copy of auth.json outlives a successful uninstall"
+
+# --- a failed permission change stops the installer with a message ---
+# The chmod that restricts the file carrying the key must not be ignored:
+# a silent failure leaves the file at the creating process's default mode,
+# i.e. readable by others, with nothing naming it. A chmod stub that fails
+# stands in for a real permission failure (a read-only mount or immutable
+# bit, which the test user cannot arrange).
+chmodhome="$WORK/home-chmod"
+mkdir -p "$chmodhome/.codex"
+printf '{"user_field":{"nested":"keep me"}}' >"$chmodhome/.codex/auth.json"
+if PROXYLLM_INSTALLER_NO_RUN=1 HOME="$chmodhome" bash -c '
+  source "'"$ROOT"'/scripts/install.sh"
+  chmod() { return 1; }
+  PROXY_KEY=pk_chmodtest propose "$HOME/.codex/auth.json" codex_auth_merge
+' >"$WORK/chmod-install.log" 2>"$WORK/chmod-install.err"; then
+  fail "a failed chmod on install did not stop it (auth.json mode: $(stat -c %a "$chmodhome/.codex/auth.json"))"
+fi
+grep -q 'permissions' "$WORK/chmod-install.err" ||
+  { cat "$WORK/chmod-install.err"; fail "the failed chmod on install printed no message"; }
+
+printf '{"OPENAI_API_KEY":"pk_chmodtest","auth_mode":"apikey"}' >"$chmodhome/.codex/auth.json"
+if PROXYLLM_INSTALLER_NO_RUN=1 HOME="$chmodhome" bash -c '
+  source "'"$ROOT"'/scripts/install.sh"
+  chmod() { return 1; }
+  have_python=1
+  PROXY_KEY=pk_chmodtest uninstall_codex
+' >"$WORK/chmod-uninstall.log" 2>"$WORK/chmod-uninstall.err"; then
+  fail "a failed chmod on uninstall did not stop it"
+fi
+grep -q 'permissions' "$WORK/chmod-uninstall.err" ||
+  { cat "$WORK/chmod-uninstall.err"; fail "the failed chmod on uninstall printed no message"; }
+pass "a failed chmod stops the installer with a message"
 
 # --- keyboard menus driven from a file (the key fd reads a file, not a tty) ---
 echo "debug: reached menu section"
@@ -272,5 +350,309 @@ for f in "$WORK/install.log" "$WORK/install2.log" "$WORK/dry.log" "$WORK/uninsta
   if grep -q "$KEY" "$f" 2>/dev/null; then fail "the key reached $f"; fi
 done
 pass "the key stayed in its own files"
+
+# --- the menu redraws in place on a real terminal ---
+# A pty driver (python3 standard library) runs the installer against a local
+# model-list stub, sends arrow keys and replays every output byte through a
+# small screen model: each keypress must leave exactly one menu on screen,
+# and the reverse-video highlight must arrive as a control sequence, not as
+# the literal text "\033[7m". A menu that never appears ends the driver on
+# its own timeout, so CI does not wait on it.
+cat >"$WORK/pty-menu.py" <<'PY'
+#!/usr/bin/env python3
+"""Drive scripts/install.sh on a pty and check that its menu redraws in place.
+
+The installer is started in a pseudo-terminal, the menu is waited for, arrow
+keys are sent, and every output byte is replayed through a small screen model
+(cursor movement, erase, carriage return, line feed). After each keypress the
+screen must hold exactly one menu, and the reverse-video highlight must arrive
+as a control sequence rather than as the literal text "\\033[7m".
+"""
+import errno
+import fcntl
+import http.server
+import os
+import pty
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+
+MENU = "Select the CLIs to configure (space toggles, Enter confirms):"
+ROWS, COLS = 24, 200
+MENU_TIMEOUT = 20.0
+EXIT_TIMEOUT = 5.0
+
+
+class Screen:
+    """Minimal terminal screen: cursor moves, erases and printable cells."""
+
+    def __init__(self, width=COLS):
+        self.width = width
+        self.rows = [[]]
+        self.r = self.c = 0
+
+    def _row(self, r):
+        while len(self.rows) <= r:
+            self.rows.append([])
+        return self.rows[r]
+
+    def _erase(self, r, c0):
+        row = self._row(r)
+        if c0 < len(row):
+            row[c0:] = " " * (len(row) - c0)
+
+    def feed(self, text):
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if ch == "\x1b":
+                i = self._escape(text, i)
+                continue
+            i += 1
+            if ch == "\r":
+                self.c = 0
+            elif ch == "\n":
+                self.r += 1
+                self._row(self.r)
+            elif ch == "\b":
+                self.c = max(0, self.c - 1)
+            elif ch == "\t":
+                self.c = min(self.width - 1, (self.c // 8 + 1) * 8)
+            elif " " <= ch < "\x7f":
+                row = self._row(self.r)
+                while len(row) <= self.c:
+                    row.append(" ")
+                row[self.c] = ch
+                self.c = min(self.width - 1, self.c + 1)
+
+    def _escape(self, text, i):
+        j = i + 1
+        if j >= len(text):
+            return j
+        if text[j] == "[":
+            k = j + 1
+            while k < len(text) and not ("\x40" <= text[k] <= "\x7e"):
+                k += 1
+            if k >= len(text):
+                return k
+            self._csi(text[j + 1:k], text[k])
+            return k + 1
+        if text[j] == "]":
+            k = j + 1
+            while k < len(text):
+                if text[k] == "\x07":
+                    return k + 1
+                if text[k] == "\x1b" and k + 1 < len(text) and text[k + 1] == "\\":
+                    return k + 2
+                k += 1
+            return k
+        return j + 1
+
+    def _csi(self, params, final):
+        if params.startswith("?"):
+            return  # private modes (cursor visibility) do not move cells
+        if final in "ABCD":
+            n = int(params) if params.isdigit() and params else 1
+            n = max(n, 1)
+            if final == "A":
+                self.r = max(0, self.r - n)
+            elif final == "B":
+                self.r += n
+            elif final == "C":
+                self.c = min(self.width - 1, self.c + n)
+            else:
+                self.c = max(0, self.c - n)
+        elif final == "J":
+            mode = int(params) if params.isdigit() and params else 0
+            if mode == 2:
+                self.rows = [[]]
+                self.r = self.c = 0
+            elif mode == 0:
+                self._erase(self.r, self.c)
+                del self.rows[self.r + 1:]
+        elif final == "K":
+            mode = int(params) if params.isdigit() and params else 0
+            if mode == 2:
+                self._row(self.r)[:] = []
+            elif mode == 0:
+                self._erase(self.r, self.c)
+
+    def text(self):
+        return "\n".join("".join(row).rstrip() for row in self.rows)
+
+
+class Driver:
+    def __init__(self, script):
+        self.script = script
+        self.raw = bytearray()
+        self.screen = Screen()
+        self.problems = []
+
+    def note(self, message):
+        self.problems.append(message)
+        print("FAIL: " + message, file=sys.stderr)
+
+    def pump(self, quiet=0.2, limit=2.0):
+        """Read output until the pty is quiet for `quiet` seconds."""
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            wait = min(quiet, end - time.monotonic())
+            ready, _, _ = select.select([self.master], [], [], max(wait, 0))
+            if not ready:
+                return
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError as exc:
+                if exc.errno == errno.EIO:
+                    return
+                raise
+            if not chunk:
+                return
+            self.raw += chunk
+            self.screen.feed(chunk.decode("utf-8", "replace"))
+
+    def wait_for_menu(self, deadline):
+        while True:
+            text = self.screen.text()
+            if MENU in text and "claude" in text:
+                break
+            if time.monotonic() > deadline:
+                self.note(
+                    "the installer menu %r did not appear within %.0fs; output so far: %r"
+                    % (MENU, MENU_TIMEOUT, text[-600:]))
+                return False
+            self.pump(0.2)
+        self.pump(0.3)
+        return True
+
+    def check(self, label):
+        text = self.screen.text()
+        count = text.count(MENU)
+        if count != 1:
+            self.note("%s: the menu header appears %d times on screen, want exactly 1"
+                      % (label, count))
+            for line in text.splitlines():
+                if MENU in line:
+                    print("  screen: %r" % line, file=sys.stderr)
+        literal = [line for line in text.splitlines()
+                   if "\\033[" in line or "\\x1b[" in line]
+        if literal:
+            self.note("%s: a highlight escape is printed as text, not interpreted: %r"
+                      % (label, literal[0].strip()))
+        if b"\x1b[7m" not in self.raw:
+            self.note("%s: the highlighted item was not drawn with the reverse-video "
+                      "sequence \\x1b[7m" % label)
+
+    def send(self, data):
+        os.write(self.master, data)
+        self.pump(0.3)
+
+    def run(self):
+        tmp = tempfile.mkdtemp(prefix="pty-menu-")
+        master = slave = None
+        proc = None
+        server = None
+        try:
+            home = os.path.join(tmp, "home")
+            bindir = os.path.join(tmp, "bin")
+            os.makedirs(home)
+            os.makedirs(bindir)
+            stub = os.path.join(bindir, "claude")
+            with open(stub, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\nexit 0\n")
+            os.chmod(stub, 0o755)
+
+            class Models(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    body = b'{"data":[{"id":"pty-test-model"}]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Models)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+            env = {k: v for k, v in os.environ.items()
+                   if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
+                   and k != "PROXYLLM_CLIS"}
+            env.update({
+                "HOME": home,
+                "PATH": bindir + os.pathsep + env.get("PATH", ""),
+                "PROXYLLM_URL": "http://127.0.0.1:%d" % port,
+                "PROXYLLM_API_KEY": "pk_pty_test",
+                "NO_PROXY": "*",
+                "TERM": "xterm",
+            })
+
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+            proc = subprocess.Popen(
+                ["bash", self.script], stdin=slave, stdout=slave, stderr=slave,
+                cwd=os.path.dirname(os.path.dirname(os.path.abspath(self.script))),
+                env=env, start_new_session=True)
+            os.close(slave)
+            slave = None
+            self.master = master
+
+            if not self.wait_for_menu(time.monotonic() + MENU_TIMEOUT):
+                return 1
+            self.check("after the first draw")
+
+            self.send(b"\x1b[B")
+            self.check("after Arrow Down")
+            self.send(b"\x1b[A")
+            self.check("after Arrow Up")
+
+            self.send(b"\x1b")  # Escape: the menu cancels, "Nothing selected."
+            try:
+                proc.wait(timeout=EXIT_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                self.note("the installer did not exit within %.0fs after Escape"
+                          % EXIT_TIMEOUT)
+            return 1 if self.problems else 0
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+            if master is not None:
+                os.close(master)
+            if slave is not None:
+                os.close(slave)
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: pty-menu.py INSTALL_SCRIPT", file=sys.stderr)
+        return 2
+    return Driver(argv[1]).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+PY
+python3 -I -m py_compile "$WORK/pty-menu.py" || fail "the pty driver does not compile"
+timeout 60 python3 -I "$WORK/pty-menu.py" "$ROOT/scripts/install.sh" ||
+  fail "the menu does not redraw in place on a pty (see the driver output)"
+pass "the menu redraws in place on a pty"
 
 printf 'installer test: OK\n'
