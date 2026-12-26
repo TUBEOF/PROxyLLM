@@ -75,7 +75,8 @@ runners only execute it.
 cross-protocol scenarios, the tool-call round trip, the thinking round trip
 (enabled thinking reaches a thinking-capable upstream; the reasoning trace
 surfaces beside the final answer), upstream 429/Retry-After, the 529
-overload status (fail over, never a same-provider retry), mid-stream
+overload status (a server error, so the same-provider retries come first and
+the failover only follows once the retry budget is spent), mid-stream
 truncation (must surface as a terminal error), MockServer's stateful quota window (the first request is served, the next one
 over the limit is 429), the proxy's `insufficient_quota` cooldown (the first
 call surfaces 402, the next is refused with 503 + Retry-After and never

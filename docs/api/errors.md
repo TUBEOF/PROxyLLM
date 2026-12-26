@@ -82,9 +82,11 @@ A request that ends because an upstream announced a wait carries that wait on
 the surfaces whose reference documents one: `Retry-After`, in whole seconds
 rounded up and at least one, on the Anthropic and OpenAI surfaces. It is the
 wait the upstream reported — not the routing backoff ceiling — and it rides the
-response also when the 429 arrived through an exhausted chain. The native
-Ollama error reference documents only the `{"error":"…"}` body and no wait
-header, so `/api/chat` answers with that body alone.
+response also when the 429 arrived through an exhausted chain. The Ollama
+error reference documents a `Retry-After` header on a 429 response — wait its
+seconds before the next request — so a 429 from the Ollama endpoints carries
+that header when the upstream announced one, and the error body stays the
+documented `{"error":"…"}` string on `/api/chat`.
 
 ## Failure classification
 
