@@ -317,7 +317,7 @@ func TestImplicitRoute_CapabilitySkipStaysNoRoute(t *testing.T) {
 }
 
 func TestImplicitRoute_NoLookupOptionUnchanged(t *testing.T) {
-	// A router built without WithModelLookup keeps the exact pre-ADR-011
+	// A router built without WithModelLookup keeps the no-route
 	// behavior: no rule → no route (harnesses and tests that never opted
 	// in are untouched).
 	reg := provider.NewRegistry()

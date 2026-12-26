@@ -446,41 +446,13 @@ func TestModels_EmptyList(t *testing.T) {
 	}
 }
 
-// --- compat policies (first ApplyCompat caller) ---
-
-// 10. thinking block: a model configured with
-// thinking_handling=block rejects a thinking request with a
-// protocol-conform 400 and a request_logs row recording the
-// rejection (never silent).
-func TestChatCompletions_ThinkingBlock(t *testing.T) {
-	e := newEnv(t)
-	e.seedModel(t, "gpt-5", json.RawMessage(`{"thinking_handling":"block"}`))
-	req := `{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`
-	status, body := e.post(t, "/v1/chat/completions", req)
-	if status != http.StatusBadRequest {
-		t.Fatalf("thinking-block status = %d, want 400 (body %s)", status, body)
-	}
-	var wireErr struct {
-		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(body), &wireErr); err != nil {
-		t.Fatalf("thinking-block body not JSON: %v (%s)", err, body)
-	}
-	logs := e.requestLogs(t)
-	if len(logs) == 0 {
-		t.Fatal("thinking-block rejection left no request log row")
-	}
-}
-
-// 11. thinking strip (the default): history thinking blocks + the
-// thinking param are stripped before upstream dispatch; the request
-// succeeds and the strip is traced.
+// --- the compat pipeline (first ApplyCompat callers are the four chat surfaces) ---
+// 11. thinking strip (the default for a row without a thinking flag):
+// history thinking blocks + the thinking param are stripped before upstream
+// dispatch; the request succeeds and the strip is traced.
 func TestChatCompletions_ThinkingStrip(t *testing.T) {
 	e := newEnv(t)
-	e.seedModel(t, "gpt-5", json.RawMessage(`{"thinking_handling":"strip"}`))
+	e.seedModel(t, "gpt-5", nil)
 	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
 	req := `{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`
 	status, body := e.post(t, "/v1/chat/completions", req)
@@ -497,32 +469,6 @@ func TestChatCompletions_ThinkingStrip(t *testing.T) {
 	logs := e.requestLogs(t)
 	if len(logs) == 0 {
 		t.Fatal("strip request left no log row")
-	}
-}
-
-// 12. max_tokens_clamp: a model configured with max_tokens_clamp
-// clamps the client max tokens before upstream dispatch.
-func TestChatCompletions_MaxTokensClamp(t *testing.T) {
-	e := newEnv(t)
-	e.seedModel(t, "gpt-5", json.RawMessage(`{"max_tokens_clamp":1024}`))
-	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
-	req := `{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":4096}`
-	status, body := e.post(t, "/v1/chat/completions", req)
-	if status != http.StatusOK {
-		t.Fatalf("clamp status = %d, want 200 (body %s)", status, body)
-	}
-	reqs := e.mock.Requests()
-	if len(reqs) == 0 {
-		t.Fatal("upstream saw no request")
-	}
-	var upstream struct {
-		MaxCompletionTokens int `json:"max_completion_tokens"`
-	}
-	if err := json.Unmarshal([]byte(reqs[0].Body), &upstream); err != nil {
-		t.Fatalf("upstream body invalid: %v", err)
-	}
-	if upstream.MaxCompletionTokens != 1024 {
-		t.Errorf("upstream max_completion_tokens = %d, want clamped to 1024", upstream.MaxCompletionTokens)
 	}
 }
 

@@ -111,16 +111,16 @@ type ExecutorConfig struct {
 	KeepaliveInterval time.Duration
 
 	// CapabilityFallbacks are the model-level fallback chain entries
-	// (ADR-014): the vision models used
-	// to DESCRIBE an image when the rule chain exhausted with capability_gap
-	// failures only. Each entry is a fully resolved (provider, wire-model)
-	// pair — the httpapi layer resolves the stored model IDs before Execute.
-	// Nil/empty disables image captioning (the request terminates with the
-	// last gap error). Swappable at runtime via SetCapabilityFallbacks.
+	// (ADR-014): the vision models that DESCRIBE an image when the rule chain
+	// exhausted with capability_gap failures only. Each entry is a fully
+	// resolved (provider, wire-model) pair — the httpapi layer resolves the
+	// stored model IDs before Execute. Nil/empty disables image captioning
+	// (the request terminates with the last gap error). Swappable at runtime
+	// via SetCapabilityFallbacks.
 	//
-	// Since ADR-014 these models never receive the conversation, only the
-	// image and the caption instruction, so their own context window is
-	// irrelevant to whether they can serve.
+	// These models never receive the conversation (ADR-014), only the image
+	// and the caption instruction, so their own context window is irrelevant
+	// to whether they can serve.
 	CapabilityFallbacks []ChainEntry
 
 	// Caption tunes the image-captioning step (ADR-014). The zero value is

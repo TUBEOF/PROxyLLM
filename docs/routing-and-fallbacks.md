@@ -84,7 +84,8 @@ whose message names the model ([errors](api/errors.md#model-not-found-404)).
    credentialed account of that type in stable registry order, so a newly
    added account joins the chain without a rule edit. Accounts without a
    credential (an abandoned OAuth draft) are excluded from the expansion and
-   the exclusion is traced.
+   the exclusion is traced. An entry that names neither a known provider type
+   nor an existing account is refused at save time.
 6. **Strategy** — how requests spread across the expanded chain, per rule
    with a global default (`routing_strategy`, default `round_robin`):
    - **Round robin** rotates the chain by one position per request, using a
@@ -258,7 +259,7 @@ in one codec.
 tool call surfaces only the CLIENT's calls; the vision call is dropped and
 traced (reason "not answered: mixed with client tool calls") — an unknown
 `tool_use` must never reach a client. The ask survives as an `analyze_image`
-trace event with the decline.
+trace event with the refusal.
 
 **Toggles.** `vision_tool=0` degrades to plain pre-dispatch caption
 substitution (no tool); `vision_placeholder_template` changes the placeholder

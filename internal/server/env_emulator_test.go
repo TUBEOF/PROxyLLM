@@ -60,7 +60,6 @@ func TestServer_EnvEmulatorSurvivesProviderReload(t *testing.T) {
 	}
 	if err := st.PutModel(ctx, storage.Model{
 		ID: "gpt-5", ProviderID: "prov-a", Name: "gpt-5",
-		Compat: json.RawMessage(`{"server_tool_emulation":"emulate-firecrawl"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}

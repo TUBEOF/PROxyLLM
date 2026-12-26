@@ -82,59 +82,15 @@ function sourceLabel(source: string | undefined): string {
       return 'Codex headers';
     case 'codex_sse':
       return 'Codex stream';
-    case 'legacy':
-      return 'cached reading';
     default:
       return source ?? '';
   }
 }
 
-// accountWindows falls back to the legacy session/weekly/credits fields when
-// an older server does not send the uniform windows list (rolling deploy).
+// accountWindows is the card's live reading: the provider-neutral windows
+// list the server stores.
 function accountWindows(a: AccountUsage): UsageWindow[] {
-  const live = a.live;
-  if (live?.windows !== undefined && live.windows.length > 0) return live.windows;
-  const out: UsageWindow[] = [];
-  if (!live) return out;
-  if (live.session_pct !== undefined || (live.session_reset ?? 0) > 0) {
-    out.push({
-      key: 'session',
-      label: 'Session',
-      kind: 'percent',
-      used_pct: live.session_pct ?? null,
-      remaining_pct: live.session_pct === undefined || live.session_pct === null
-        ? null
-        : 100 - live.session_pct,
-      reset_at: live.session_reset,
-      source: 'legacy',
-    });
-  }
-  if (live?.weekly_pct !== undefined || (live?.weekly_reset ?? 0) > 0) {
-    out.push({
-      key: 'weekly',
-      label: 'Weekly',
-      kind: 'percent',
-      used_pct: live.weekly_pct ?? null,
-      remaining_pct: live.weekly_pct === undefined || live.weekly_pct === null
-        ? null
-        : 100 - live.weekly_pct,
-      reset_at: live.weekly_reset,
-      source: 'legacy',
-    });
-  }
-  if (live?.credits) {
-    out.push({
-      key: 'credits',
-      label: 'Credits',
-      kind: 'credits',
-      unit: 'credits',
-      remaining: live.credits.remaining ?? null,
-      limit: live.credits.limit ?? null,
-      reset_at: live.credits.reset,
-      source: 'legacy',
-    });
-  }
-  return out;
+  return a.live?.windows ?? [];
 }
 
 function groupSource(windows: UsageWindow[]): string {

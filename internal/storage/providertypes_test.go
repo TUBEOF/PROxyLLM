@@ -167,7 +167,7 @@ func TestRoutingRules_MigrationFromV2(t *testing.T) {
 		t.Errorf("migrated rule ID = %q, want rule-pre", rules[0].ID)
 	}
 	if rules[0].Strategy != "" {
-		t.Errorf("pre-v3 rule strategy = %q, want \"\" (inherit)", rules[0].Strategy)
+		t.Errorf("rule strategy = %q, want \"\" (inherit)", rules[0].Strategy)
 	}
 	if len(rules[0].Chain) != 2 || rules[0].Chain[0] != "codex-1" {
 		t.Errorf("chain did not survive migration: %v", rules[0].Chain)
@@ -183,7 +183,7 @@ func TestRoutingStrategyKV_DefaultRoundRobin(t *testing.T) {
 
 	// ADR-009 decision 3: the global default is round_robin, and a
 	// missing/invalid override must fall back to it — never fail closed,
-	// never silently pick fill_first (the pre-ADR-009 behavior).
+	// never silently pick fill_first (the ordered pin is an explicit choice).
 	got, err := s.GetRoutingStrategy(context.Background())
 	if err != nil {
 		t.Fatalf("GetRoutingStrategy: %v", err)

@@ -13,7 +13,7 @@ internet-scale multi-tenant exposure (documented hardening guidance only).
 ## Decision
 
 1. **AuthN default-ON**: WebUI login (Argon2id) + client API keys (256-bit,
-   display-once, keyed-MAC hash; legacy Argon2id rows upgrade on verify) on
+   display-once, keyed-MAC hash; existing Argon2id rows upgrade on verify) on
    every client surface. Opt-out only via explicit ENV
    (`PROXYLLM_AUTH_DISABLED=1`, with a loud startup warning) — never
    default-off.

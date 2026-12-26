@@ -5,18 +5,18 @@
 
 ## Context
 
-Three classes of defect currently reach `main` because no gate sees them:
+Three defect classes need a gate:
 
-- shell scripts (the installer, the test harness) are unlinted;
-- the admin API surface (`docs/api/openapi.json`) can lose or change an
-  operation without a failing check, even though the embedded console is its
-  first consumer;
-- the OpenAI surfaces are validated against hand-maintained schemas only, not
-  against the official OpenAPI document.
+- shell scripts (the installer, the test harness) need a lint gate;
+- the admin API surface (`docs/api/openapi.json`) needs a gate against losing
+  or changing an operation, even though the embedded console is its first
+  consumer;
+- the OpenAI surfaces need validation against the official OpenAPI document,
+  not only hand-maintained schemas.
 
-The work order also adds a third way to run the MockServer-based matrix
-(testcontainers) for contributors, keeping the existing skip path when Docker
-is absent.
+A local path runs the MockServer-based matrix through testcontainers; the
+existing environment-variable/JAR path and the skip when Docker is absent
+stay.
 
 ## Criteria
 
@@ -46,19 +46,19 @@ is absent.
    against a pinned copy of the official `openai/openai-openapi` document
    (only the chat and responses parts, with `.meta.json` source, commit and
    date), and the Ollama surface against a pinned derivation of its OpenAPI.
-   `kin-openapi` is evaluated against a `jsonschema`-derived extract; the
-   decision and its cost are recorded in the work-package report. A local
-   schema that disagrees with the pinned official document is a bug.
+   The cells compile the extracts with `santhosh-tekuri/jsonschema/v6`. A
+   local schema that disagrees with the pinned official document is a bug.
 4. **testcontainers-go** module for the MockServer as a third local path. The
    existing environment-variable/JAR path and its skip behaviour are
    unchanged; Docker being absent keeps the existing skip.
 
 ## Consequences
 
-- `ci.yml` gains two steps, `matrix.yml` gains cells, `Makefile` gains targets
-  and `docs/development.md` explains all of them.
-- A new Go dependency is possible for the spec-sync cell; the `go.mod` diff is
-  kept minimal and justified in the PR.
+- `ci.yml` runs the two gates, `matrix.yml` carries the spec-sync cells, the
+  `Makefile` carries the targets and `docs/development.md` explains them.
+- The spec-sync cell adds `santhosh-tekuri/jsonschema/v6` and the MockServer
+  path adds `testcontainers-go`; `go.mod` keeps both dependencies direct and
+  minimal.
 - The contract gate protects the admin API consumers (the console first) from
   accidental removals; intentional removals land with the `openapi.json`
   change in the same PR.

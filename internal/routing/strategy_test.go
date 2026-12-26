@@ -74,11 +74,11 @@ func TestResolveChain_TypeExpansion(t *testing.T) {
 	}
 }
 
-// An exact provider ID wins over the type of the same name: legacy rows
+// An exact provider ID wins over the type of the same name. A provider row
 // whose id equals a type string keep their single-provider behavior.
 func TestResolveChain_ExactIDWinsOverType(t *testing.T) {
 	reg, _ := seededTypeRegistry(2)
-	// A legacy provider whose ID collides with the type string.
+	// A provider row whose ID collides with the type string.
 	reg.Register(&typedStub{stubProvider: stubProvider{id: "ollama-cloud", caps: provider.Capabilities{}}, typ: "ollama-cloud"})
 
 	r := routing.NewRouter(routing.Config{

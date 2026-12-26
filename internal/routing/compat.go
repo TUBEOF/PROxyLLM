@@ -10,10 +10,10 @@ import (
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
 
-// Compat is the per-model compatibility policy (storage: models.compat JSON,
-// WebUI "Models & Compatibility" editor). It governs how requests for a
-// target model are adapted before dispatch — every application is recorded in
-// the Trace, never silent.
+// Compat is the per-model compatibility policy (storage: models.compat JSON;
+// a stored blob overrides the derived policy per field). It governs how
+// requests for a target model are adapted before dispatch — every application
+// is recorded in the Trace, never silent.
 type Compat struct {
 	// ThinkingHandling governs the thinking parameter and thinking blocks
 	// in history: strip / map-to-reasoning-effort / block ("" = strip,
@@ -476,9 +476,8 @@ var emulatedToolSchema = map[string]string{
 //
 //   - native: server-tool defs ride untouched — only correct for an
 //     upstream that speaks the dated server-tool wire itself. No policy
-//     resolution produces it (the derived default is emulate-firecrawl, a
-//     stored legacy `native` reads as emulate), so it is reachable by a
-//     direct ApplyCompat caller only.
+//     resolution produces it (the derived default is emulate-firecrawl), so
+//     it is reachable by a direct ApplyCompat caller only.
 //   - emulate-firecrawl: each server-tool def becomes an emulated CLIENT
 //     tool (Emulated marker, family name, family input schema, knobs
 //     preserved for executor enforcement); the dated type string and any

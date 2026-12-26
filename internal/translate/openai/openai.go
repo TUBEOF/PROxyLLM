@@ -50,7 +50,7 @@ func (Codec) DecodeRequest(raw []byte) (ir.Request, error) {
 		req.StreamOptions, _ = json.Marshal(w.StreamOptions)
 	}
 	if req.MaxTokens == 0 {
-		req.MaxTokens = w.MaxTokens // legacy field name
+		req.MaxTokens = w.MaxTokens // the chat-wire field name
 	}
 	for _, wm := range w.Messages {
 		switch wm.Role {

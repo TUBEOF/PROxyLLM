@@ -26,7 +26,8 @@ var (
 	// Credential-header values: x-api-key, x-auth-token, api-key,
 	// authorization — including an optional scheme word (Token, Basic,
 	// Digest, …; Bearer is handled by bearerRe). Anchored to the header
-	// name so unprefixed prose survives.
+	// name so prose that only happens to carry the word "api-key"
+	// survives.
 	credHeaderRe = regexp.MustCompile(`(?i)\b(x-api-key|x-auth-token|api-key|authorization)\s*[:=]\s*['"]?(?:(?:token|basic|digest|apikey)\s+)?([A-Za-z0-9\-._~+/=]{16,})`)
 	// AWS-style access key IDs (AKIA/ASIA + 16 uppercase alphanumerics).
 	awsKeyRe = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)

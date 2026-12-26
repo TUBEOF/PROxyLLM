@@ -9,7 +9,7 @@ Everything on this page is edited in the console's **Models** page and
 applied per request. Every application is recorded in the request's
 `route_trace` — an adaptation is never silent.
 
-Since [ADR-018](../adr/ADR-018-vision-passthrough-and-analyze-image.md) a
+Under [ADR-018](../adr/ADR-018-vision-passthrough-and-analyze-image.md) a
 learned or pinned `vision: false` does more than reorder candidates: on a
 chain whose entries are all known blind, images are substituted pre-dispatch
 and the `analyze_image` tool is injected, so the model can interrogate the
@@ -43,10 +43,8 @@ an explicit `false` is a statement that the model cannot see images.
 | Setting | Values | Effect |
 |---|---|---|
 | `thinking_handling` | `strip` (default off-Anthropic), `map-to-reasoning-effort`, `block` | How the `thinking` parameter and thinking blocks in history are handled, and (see below) what happens to thinking an upstream volunteers |
-| `server_tool_emulation` | `emulate-firecrawl` (default for every target), `native`, `off` | Whether the request's web tools — dated server-tool definitions (`web_search_*`, `web_fetch_*`) and the client's own tools the `client_web_tools` mapping claims (Claude Code's `WebFetch`/`WebSearch`) — are converted into emulated tools served by a web-tool account, ride to the upstream, or are removed. `off` is the only reachable pin: the derived default is emulation, and a stored legacy `native` reads as emulation (no provider type in this proxy speaks the server-tool wire) |
-| `max_tokens_clamp` | integer, `0` = off | Caps `max_tokens` for a target with a lower output limit. Operator-set only — the proxy never guesses a target's limit |
+| `server_tool_emulation` | `emulate-firecrawl` for every target | Whether the request's web tools — dated server-tool definitions (`web_search_*`, `web_fetch_*`) and the client's own tools the `client_web_tools` mapping claims (Claude Code's `WebFetch`/`WebSearch`) — are converted into emulated tools served by a web-tool account or ride to the upstream. Every request derives emulation in this proxy: no provider type speaks the dated server-tool wire, so nothing rides native or is removed by a stored pin |
 | `context_window` | integer tokens, `0` = unknown | Feeds the capability filter and the token estimate. Detected from upstream metadata, overridable by the operator |
-| `cache_control` | `forward` (Anthropic→Anthropic only), anything else = drop | Whether `cache_control` markers survive translation |
 
 Two of these have a second, subtler half:
 
@@ -125,12 +123,15 @@ on the next run (operator edits survive; the row becomes tracked again).
 An ID the upstream never offers — a hand-written alias-style ID — stays
 manual permanently.
 
-## Legacy compat blobs
+## Compat blobs
 
-The compat knobs used to be edited directly. Rows that still carry such a
-blob keep working as read-only overrides: the stored value wins where it is
-set, and the derived policy fills the rest. Newly saved rows do not send a
-compat blob at all, so there is nothing to drift.
+A row can carry a stored compat blob. The only knob it carries today is the
+`context_window` the model sync detected — a fact about the row, persisted
+and picked up by the capability filter. A save in the console writes no
+compat blob (an absent field preserves the stored blob, so an operator save
+cannot wipe the detected window), and the write boundary refuses a blob
+that tries to pin a policy knob: the policy derives from the row's
+capabilities, not from a stored override with no writer.
 
 ## Where the policy is applied
 
@@ -141,9 +142,9 @@ compat blob at all, so there is nothing to drift.
   dropping to the defaults. That resolution is the same one the router performs,
   shared through `Router.AliasTarget` — the policy and the routed model can never
   name different models.
-- **Routing**: `max_tokens_clamp` and `context_window` participate in the
-  capability filter; `server_tool_emulation` decides whether the emulation
-  loop runs at all.
+- **Routing**: `context_window` participates in the capability filter.
+- **Request path**: the emulation loop over the web-tool families (the
+  derived `emulate-firecrawl` policy).
 - **Response path**: the unsolicited-thinking filter and the streamed
   variant of it.
 

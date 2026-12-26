@@ -62,9 +62,9 @@ func (s *Store) GetClientKey(ctx context.Context, id string) (ClientKey, error) 
 }
 
 // ListClientKeys returns the CURRENT keys for the WebUI /keys area —
-// deleted keys are hard-deleted (DeleteClientKey), and the migration that
-// introduced that behavior purged the old soft-deleted rows. Newest first:
-// the key an operator just created is the one they need to see.
+// deleted keys are hard-deleted (DeleteClientKey), so no soft-deleted row
+// survives. Newest first: the key an operator just created is the one they
+// need to see.
 func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, key_hash, key_prefix, scopes,
@@ -131,16 +131,6 @@ func (s *Store) TouchClientKey(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE client_keys SET last_used_at = to_timestamp($1) WHERE id = $2 AND NOT revoked`,
 		time.Now().Unix(), id)
-	return err
-}
-
-// UpdateClientKeyHash rewrites one row's stored hash — the transparent upgrade
-// of a legacy Argon2id hash to the keyed-MAC scheme, done on the first
-// successful verify of that key. The secret is never stored, so a
-// row that is never used again simply stays on the scheme it was written with;
-// both schemes verify (see VerifyClientKeyHash).
-func (s *Store) UpdateClientKeyHash(ctx context.Context, id, keyHash string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE client_keys SET key_hash = $1 WHERE id = $2`, keyHash, id)
 	return err
 }
 

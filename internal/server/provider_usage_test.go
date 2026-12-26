@@ -22,27 +22,28 @@ func TestPersistRateLimits_WritesTheUsageBlob(t *testing.T) {
 	defer func() { _ = st.Close() }()
 
 	persistRateLimits(st, "acct-codex", codex.RateLimits{
-		PrimaryUsedPct:   ptrFloat(25),
-		PrimaryResetAt:   1771000000,
-		SecondaryUsedPct: ptrFloat(75),
-		SecondaryResetAt: 1772000000,
+		Families: []codex.RateLimitFamily{
+			{ID: "codex", Name: "Codex",
+				Primary:   &codex.RateLimitWindow{UsedPct: ptrFloat(25), ResetAt: 1771000000},
+				Secondary: &codex.RateLimitWindow{UsedPct: ptrFloat(75), ResetAt: 1772000000},
+			},
+		},
 	})
 
 	blob, ok, err := st.GetAccountUsage(t.Context(), "acct-codex")
 	if err != nil || !ok {
 		t.Fatalf("get usage: ok=%v err=%v", ok, err)
 	}
-	if blob.SessionPct == nil || *blob.SessionPct != 25 {
-		t.Errorf("session pct = %v, want 25", blob.SessionPct)
+	if len(blob.Windows) != 2 {
+		t.Fatalf("windows = %+v, want primary+secondary", blob.Windows)
 	}
-	if blob.SessionReset != 1771000000 {
-		t.Errorf("session reset = %d, want 1771000000", blob.SessionReset)
+	if blob.Windows[0].Key != "codex.primary" || blob.Windows[0].UsedPct == nil ||
+		*blob.Windows[0].UsedPct != 25 || blob.Windows[0].ResetAt != 1771000000 {
+		t.Errorf("primary window = %+v, want 25 used / 1771000000", blob.Windows[0])
 	}
-	if blob.WeeklyPct == nil || *blob.WeeklyPct != 75 {
-		t.Errorf("weekly pct = %v, want 75", blob.WeeklyPct)
-	}
-	if blob.WeeklyReset != 1772000000 {
-		t.Errorf("weekly reset = %d, want 1772000000", blob.WeeklyReset)
+	if blob.Windows[1].Key != "codex.secondary" || blob.Windows[1].UsedPct == nil ||
+		*blob.Windows[1].UsedPct != 75 || blob.Windows[1].ResetAt != 1772000000 {
+		t.Errorf("secondary window = %+v, want 75 used / 1772000000", blob.Windows[1])
 	}
 	if blob.FetchedAt == 0 {
 		t.Error("fetched_at must record when the snapshot arrived")
@@ -96,10 +97,6 @@ func TestPersistRateLimits_WritesWindowsFamiliesAndCredits(t *testing.T) {
 	if blob.Windows[3].Key != "codex.credits" || blob.Windows[3].Remaining == nil ||
 		*blob.Windows[3].Remaining != 12.5 {
 		t.Errorf("credits window = %+v, want 12.5 credits", blob.Windows[3])
-	}
-	if blob.SessionPct == nil || *blob.SessionPct != 12.5 ||
-		blob.WeeklyPct == nil || *blob.WeeklyPct != 40 {
-		t.Errorf("legacy mirrors = %v/%v, want 12.5/40", blob.SessionPct, blob.WeeklyPct)
 	}
 }
 

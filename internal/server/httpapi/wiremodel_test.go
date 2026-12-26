@@ -87,19 +87,19 @@ func TestWireModel_LastSlashFallbackWithoutRow(t *testing.T) {
 	}
 }
 
-func TestWireModel_LegacyUnprefixedIDUnchanged(t *testing.T) {
-	// A legacy unprefixed ID must keep routing exactly as before: the
+func TestWireModel_HandEnteredIDWithoutStoreRowPassesThrough(t *testing.T) {
+	// An operator-entered ID with no models row keeps its shape: the
 	// model string reaches the upstream unchanged.
 	e := newEnvWithRules(t, routing.Rule{
-		MatchModel: "legacy-model",
+		MatchModel: "hand-typed-model",
 		Chain:      []string{"mock-main"},
 		Priority:   100,
 		Enabled:    true,
 	})
-	e.mock.Enqueue(mockprovider.NewScript().JSONResponse(200, `{"id":"x","object":"chat.completion","created":1,"model":"legacy-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, nil))
+	e.mock.Enqueue(mockprovider.NewScript().JSONResponse(200, `{"id":"x","object":"chat.completion","created":1,"model":"hand-typed-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, nil))
 
 	status, _ := e.post(t, "/v1/chat/completions",
-		`{"model":"legacy-model","messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"hand-typed-model","messages":[{"role":"user","content":"hi"}]}`)
 	if status != 200 {
 		t.Fatalf("status %d", status)
 	}
@@ -111,8 +111,8 @@ func TestWireModel_LegacyUnprefixedIDUnchanged(t *testing.T) {
 	if err := json.Unmarshal([]byte(rec.Body), &upstream); err != nil {
 		t.Fatal(err)
 	}
-	if upstream.Model != "legacy-model" {
-		t.Errorf("upstream model = %q, want unchanged legacy-model", upstream.Model)
+	if upstream.Model != "hand-typed-model" {
+		t.Errorf("upstream model = %q, want unchanged hand-typed-model", upstream.Model)
 	}
 }
 

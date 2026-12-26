@@ -34,8 +34,8 @@ type Store struct {
 	envelope atomic.Pointer[Envelope]
 
 	// keyHasher hashes client keys (see keyhash.go). Nil until main derives it
-	// from the master key — verification then falls back to the legacy Argon2id
-	// scheme, which is also what a store with no master key can offer.
+	// from the master key — verification fails closed and key creation is
+	// refused, because a hash without its MAC key can never be verified.
 	keyHasher atomic.Pointer[KeyHasher]
 }
 
@@ -108,33 +108,29 @@ func (s *Store) SetKeyHasher(h *KeyHasher) {
 	s.keyHasher.Store(h)
 }
 
-// HashClientKey hashes a client key for storage: the keyed MAC when the store
-// has a master-key-derived hasher, otherwise the legacy Argon2id scheme (a store
-// with no master key — tests, and any embedding that never configured one).
+// HashClientKey hashes a client key for storage: the keyed MAC under the
+// master-key-derived hasher. A store with no hasher (never configured —
+// main sets one at startup) REFUSES the write: a hash without its MAC
+// key cannot be verified, so storing anything is pointless.
 func (s *Store) HashClientKey(secret string) (string, error) {
-	if h := s.keyHasher.Load(); h != nil {
-		return h.Hash(secret)
+	h := s.keyHasher.Load()
+	if h == nil {
+		return "", fmt.Errorf("storage: no client-key hasher configured (master key missing): %w", ErrInvalid)
 	}
-	return NewArgon2Hasher().Hash(secret)
+	return h.Hash(secret)
 }
 
-// VerifyClientKeyHash reports whether secret produced stored, and whether the
-// stored hash is in the LEGACY scheme — the caller then rewrites that row (see
-// auth.verifyKey), so an existing installation migrates itself as its keys are
-// used instead of needing every key reissued.
-//
-// Dispatch is by the hash's own prefix, so a table holding both schemes verifies
-// both.
-func (s *Store) VerifyClientKeyHash(stored, secret string) (ok bool, legacy bool) {
-	if strings.HasPrefix(stored, argon2HashPrefix) {
-		return NewArgon2Hasher().Verify(stored, secret), true
-	}
+// VerifyClientKeyHash reports whether secret produced stored. Only the
+// keyed-MAC scheme verifies: a hash in the earlier Argon2id procedure is
+// REFUSED (fail-closed on any stored value the scheme prefix does not
+// match — nothing the server writes today can be re-verified that way).
+func (s *Store) VerifyClientKeyHash(stored, secret string) bool {
 	h := s.keyHasher.Load()
 	if h == nil {
 		// A keyed-MAC row with no MAC key cannot be verified. Fail closed.
-		return false, false
+		return false
 	}
-	return h.Verify(stored, secret), false
+	return h.Verify(stored, secret)
 }
 
 // Close releases the database handle.

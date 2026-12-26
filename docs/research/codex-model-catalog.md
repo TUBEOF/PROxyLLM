@@ -1,6 +1,6 @@
 # Codex model catalog wire shape
 
-Read on 2026-11-26 for ADR-023. Codex reads a catalog from
+Wire facts behind ADR-023. Codex reads a catalog from
 `model_providers.<id>.model_catalog_url` when `[features]
 api_key_model_discovery = true` is set, appending `client_version=<its
 version>` to the request. The answer is a document with a **top-level
@@ -26,7 +26,7 @@ leaves the picker on Codex's bundled models.
 | `use_responses_lite` | bool | same |
 
 Sources: `github.com/openai/codex` (`codex-rs/protocol/src/openai_models.rs`
-at `rust-v0.166.0` and `rust-v0.177.1`, re-read 2026-12-15),
+at `rust-v0.166.0` and `rust-v0.177.1`),
 `docs.litellm.ai/docs/proxy/client_setup/codex_cli` (top-level `models` key,
 `model_catalog_url`, `api_key_model_discovery`), and the public Codex catalog
 implementations (`claurst` `CodexCatalogModel`, `sub2api`

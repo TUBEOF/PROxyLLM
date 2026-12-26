@@ -98,6 +98,9 @@ func newAdminEnv(t *testing.T) *adminEnv {
 		t.Fatalf("NewEnvelope: %v", err)
 	}
 	st.SetEnvelope(e)
+	// Key creation is refused without the master-key hasher (the same
+	// derivation main performs).
+	st.SetKeyHasher(storage.NewKeyHasher([]byte("0123456789abcdef0123456789abcdef")))
 
 	env := &adminEnv{st: st, now: 1_000_000}
 	env.api = NewAdminAPI(AdminParams{
@@ -336,10 +339,10 @@ func TestProviders_CRUDAndSecretConfigRejected(t *testing.T) {
 	assertStatus(t, w, http.StatusNotFound, "delete missing provider")
 }
 
-// Models carry per-model compatibility settings (compat
-// JSON) — the "Models & Compatibility" editor's persistence backend. The
-// provider FK guarantee must surface as 400.
-func TestModels_CRUDAndCompatRoundTrip(t *testing.T) {
+// Models carry per-model compatibility settings (compat JSON) — a stored
+// blob is a per-field override. The provider FK guarantee must surface as
+// 400.
+func TestModels_CRUDRoundTrip(t *testing.T) {
 	env := newAdminEnv(t)
 	s := env.bootstrap(t, "operator")
 	w := env.authedCall(t, http.MethodPut, "/api/admin/providers/prov-a",
@@ -348,7 +351,7 @@ func TestModels_CRUDAndCompatRoundTrip(t *testing.T) {
 
 	w = env.authedCall(t, http.MethodPut, "/api/admin/models/gpt-5",
 		`{"provider_id":"prov-a","name":"gpt-5","capabilities":{"vision":true},`+
-			`"compat":{"thinking_handling":"strip","max_tokens_clamp":32000},"priority":5}`, s)
+			`"compat":{"context_window":131072},"priority":5}`, s)
 	assertStatus(t, w, http.StatusOK, "put model")
 
 	// FK guarantee: a model cannot reference a provider that does not exist.
@@ -375,7 +378,7 @@ func TestModels_CRUDAndCompatRoundTrip(t *testing.T) {
 	if list.Models[0].ProviderID != "prov-a" || list.Models[0].Priority != 5 {
 		t.Errorf("model fields not round-tripped: %+v", list.Models[0])
 	}
-	if !strings.Contains(string(list.Models[0].Compat), `"thinking_handling":"strip"`) {
+	if !strings.Contains(string(list.Models[0].Compat), `"context_window":131072`) {
 		t.Errorf("per-model compat not round-tripped: %s", list.Models[0].Compat)
 	}
 
@@ -586,7 +589,7 @@ func TestClientKeys_DisplayOnceAndHashFreeList(t *testing.T) {
 		t.Errorf("deleted key still listed: %+v", list.Keys)
 	}
 
-	// The old /revoke route is a compatibility alias for the hard delete.
+	// The /revoke route is a compatibility alias for the hard delete.
 	if _, _, err := auth.CreateClientKey(ctx, env.api.store, "alias delete"); err != nil {
 		t.Fatalf("create second key: %v", err)
 	}

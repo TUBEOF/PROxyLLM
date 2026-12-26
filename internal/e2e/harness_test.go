@@ -143,10 +143,7 @@ func newEnvWithUpstreams(t *testing.T, rules []routing.Rule, ups ...mockUpstream
 	h := httpapi.New(httpapi.Params{Store: st, Router: router, Executor: exec})
 
 	// Production parity: main derives the client-key hasher from
-	// the master key, so a store without one would write legacy Argon2id rows and
-	// every authenticated request in this suite would pay the KDF — a cost no
-	// production request pays, and one that made the latency budgets measure the
-	// wrong thing entirely.
+	// the master key; without one, key creation is refused.
 	st.SetKeyHasher(storage.NewKeyHasher([]byte(testMasterKey)))
 	_, key, err := auth.CreateClientKey(ctx, st, "e2e-test")
 	if err != nil {

@@ -92,8 +92,8 @@ func TestCapabilityFallbacks_UnsetReadsEmptyArrays(t *testing.T) {
 	}
 }
 
-// A provider TYPE entry (the v1.0.2 shape) is no
-// longer a valid vision fallback — entries are model IDs.
+// A provider TYPE entry is not a valid vision fallback — entries are model
+// IDs.
 func TestCapabilityFallbacks_RefusesProviderTypeAsVision(t *testing.T) {
 	e := newAdminEnv(t)
 	s := e.bootstrap(t, "admin")

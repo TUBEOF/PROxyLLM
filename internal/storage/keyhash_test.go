@@ -1,14 +1,13 @@
 package storage
 
 // Client-key hashing: a keyed MAC derived from the master key for
-// 256-bit client secrets, Argon2id still for admin passwords, and a legacy
-// Argon2id row that keeps verifying.
+// 256-bit client secrets, Argon2id for admin passwords only.
 //
-// Spec: the per-request cost of the Argon2id verify (19 MiB, t=2) is the
-// throughput ceiling once several hundred clients talk to the proxy, and a
-// 256-bit CSPRNG secret has nothing for a KDF to protect. What must NOT change
-// is that guessing offline stays impossible from a stolen table alone, and that
-// no already-issued key stops working.
+// Spec: a 256-bit CSPRNG secret has nothing for a KDF to protect, and a
+// keyed MAC verifies in microseconds. What must hold: guessing offline
+// stays impossible from a stolen table alone, and a hash in the earlier
+// Argon2id procedure verifies through NO path — the write side refuses
+// it, and verification fail-closes on it.
 
 import (
 	"strings"
@@ -59,8 +58,7 @@ func TestKeyHasher_RoundTripAndRejects(t *testing.T) {
 	if h.Verify(tampered, secret) {
 		t.Error("Verify accepted a tampered MAC")
 	}
-	// Anything malformed fails closed, including a row in the OTHER scheme —
-	// dispatch happens one level up (VerifyClientKeyHash), not here.
+	// Anything malformed fails closed.
 	for _, bad := range []string{
 		"",
 		"secret",
@@ -90,21 +88,11 @@ func TestKeyHasher_KeyIDIsStableAndDistinct(t *testing.T) {
 	}
 }
 
-// The store's dispatch: a keyed-MAC row when it has the master-key-derived
-// hasher, the legacy scheme when it does not, and a legacy row that keeps
-// verifying — and is reported as legacy so it can be rewritten.
-func TestStoreClientKeyHashing_DispatchAndLegacyUpgrade(t *testing.T) {
+// The store's write/verify boundary: a keyed-MAC row under the
+// master-key-derived hasher; a store with no hasher REFUSES the write; and
+// a hash in the earlier Argon2id procedure verifies through NO path.
+func TestStoreClientKeyHashing_MACOnlyAndEarlierFormRefused(t *testing.T) {
 	s := openTokenStore(t)
-
-	// No hasher attached: the legacy scheme (a store with no master key).
-	legacy, err := s.HashClientKey("a-client-secret")
-	if err != nil {
-		t.Fatalf("HashClientKey: %v", err)
-	}
-	if !strings.HasPrefix(legacy, argon2HashPrefix) {
-		t.Fatalf("hash without a master key = %q, want the legacy scheme", legacy)
-	}
-
 	s.SetKeyHasher(NewKeyHasher([]byte("master-key-material-for-tests")))
 
 	mac, err := s.HashClientKey("a-client-secret")
@@ -114,20 +102,30 @@ func TestStoreClientKeyHashing_DispatchAndLegacyUpgrade(t *testing.T) {
 	if !strings.HasPrefix(mac, "$hmacsha256$v=1$") {
 		t.Fatalf("hash with a master key = %q, want the keyed-MAC scheme", mac)
 	}
-	if ok, isLegacy := s.VerifyClientKeyHash(mac, "a-client-secret"); !ok || isLegacy {
-		t.Errorf("MAC row verify = (%v, legacy %v), want (true, false)", ok, isLegacy)
+	if !s.VerifyClientKeyHash(mac, "a-client-secret") {
+		t.Error("mac row rejected its own secret")
 	}
-	if ok, _ := s.VerifyClientKeyHash(mac, "wrong"); ok {
-		t.Error("MAC row verified a wrong secret")
+	if s.VerifyClientKeyHash(mac, "wrong") {
+		t.Error("mac row verified a wrong secret")
 	}
 
-	// The legacy row still verifies, and says so — that flag is what triggers
-	// the rewrite on the request path.
-	if ok, isLegacy := s.VerifyClientKeyHash(legacy, "a-client-secret"); !ok || !isLegacy {
-		t.Errorf("legacy row verify = (%v, legacy %v), want (true, true)", ok, isLegacy)
+	// A hash in the earlier Argon2id procedure is refused: nothing verifies
+	// it, so no row of the earlier form can ever authenticate.
+	earlier := "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA"
+	if s.VerifyClientKeyHash(earlier, "a-client-secret") {
+		t.Error("the earlier Argon2id hash verified")
 	}
-	if ok, _ := s.VerifyClientKeyHash(legacy, "wrong"); ok {
-		t.Error("legacy row verified a wrong secret")
+
+	// An earlier-form write is refused at the boundary: a store with no
+	// hasher cannot emit any hash, so no row of the earlier form can be
+	// created (every client-key write goes through HashClientKey).
+	bare, err := Open(testCfg(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = bare.Close() })
+	if _, err := bare.HashClientKey("a-client-secret"); err == nil {
+		t.Error("a store with no hasher must refuse the key-hash write")
 	}
 }
 
@@ -146,7 +144,7 @@ func TestStoreClientKeyHashing_MACRowWithoutKeyFailsClosed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = bare.Close() })
 
-	if ok, _ := bare.VerifyClientKeyHash(mac, "a-client-secret"); ok {
+	if bare.VerifyClientKeyHash(mac, "a-client-secret") {
 		t.Error("a store without the MAC key verified a MAC row")
 	}
 }

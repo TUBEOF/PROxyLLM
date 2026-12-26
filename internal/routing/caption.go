@@ -87,7 +87,7 @@ type CaptionConfig struct {
 	// VisionTool controls the analyze_image injection (ADR-018): nil means
 	// enabled — on an all-blind chain the substituted placeholders come with
 	// the tool, so the model can ask its own questions about the image.
-	// Explicit false disables the injection (the pre-ADR-018 caption-only
+	// Explicit false disables the injection (the caption-only
 	// behavior).
 	VisionTool *bool
 

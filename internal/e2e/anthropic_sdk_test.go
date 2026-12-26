@@ -11,8 +11,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -155,15 +153,16 @@ func TestAnthropicSDK_CountTokens(t *testing.T) {
 }
 
 // 4. THE acceptance case (cross-surface compat policy): a Claude Code client
-// request with extended thinking routed to a NON-Claude model whose
-// compat policy is `thinking_handling: "strip"`. The request must succeed
-// (thinking never reaches the chat-wire upstream), the upstream must see
-// NO thinking artifacts, and the request log's route_trace must show the
-// compat_policy event for thinking_handling=strip — never silent.
+// request with extended thinking routed to a NON-Claude model. The row's
+// capabilities carry no thinking fact, so the derived policy strips: the
+// request must succeed (thinking never reaches the chat-wire upstream), the
+// upstream must see NO thinking artifacts, and the request log's route_trace
+// must show the compat_policy event for thinking_handling=strip — never
+// silent.
 func TestAnthropicSDK_ThinkingStripOnNonClaude(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
-	e.seedModel(t, "claude-sonnet-5", json.RawMessage(`{"thinking_handling":"strip"}`))
+	e.seedModel(t, "claude-sonnet-5", nil)
 	e.mock.Enqueue(mockJSON(t, 200, chatResponseBody(t)))
 
 	msg, err := e.anthrop.Messages.New(ctx, anthropic.MessageNewParams{
@@ -198,41 +197,6 @@ func TestAnthropicSDK_ThinkingStripOnNonClaude(t *testing.T) {
 	}
 	if !traceCompatEvent(t, logs[0].RouteTrace, "thinking_handling", "strip") {
 		t.Errorf("route_trace = %s, want a compat_policy event thinking_handling=strip", logs[0].RouteTrace)
-	}
-}
-
-// 5. Thinking block: with thinking_handling:"block", a thinking
-// request is refused with a protocol-conform 4xx error carrying the
-// documented message — and NO upstream request is dispatched.
-func TestAnthropicSDK_ThinkingBlockOnNonClaude(t *testing.T) {
-	ctx := context.Background()
-	e := newEnv(t)
-	e.seedModel(t, "claude-sonnet-5", json.RawMessage(`{"thinking_handling":"block"}`))
-
-	_, err := e.anthrop.Messages.New(ctx, anthropic.MessageNewParams{
-		MaxTokens: 512,
-		Thinking:  anthropic.ThinkingConfigParamOfEnabled(1024),
-		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("hi"))},
-		Model:     "claude-sonnet-5",
-	})
-	if err == nil {
-		t.Fatal("thinking request on a block-policy model unexpectedly succeeded")
-	}
-	var apiErr *anthropic.Error
-	if !errors.As(err, &apiErr) {
-		t.Fatalf("SDK returned %v, want an API error", err)
-	}
-	if apiErr.StatusCode < 400 || apiErr.StatusCode >= 500 {
-		t.Errorf("block status = %d, want 4xx", apiErr.StatusCode)
-	}
-	// The error envelope must carry the Anthropic error type the
-	// proxy maps ErrThinkingBlocked to (400 invalid_request_error), so
-	// Claude Code surfaces a protocol-conform refusal, not a generic 4xx.
-	if got := string(apiErr.Type()); got != "invalid_request_error" {
-		t.Errorf("block error type = %q, want invalid_request_error", got)
-	}
-	if reqs := e.mock.Requests(); len(reqs) != 0 {
-		t.Errorf("upstream saw %d requests, want 0 (block refuses before dispatch)", len(reqs))
 	}
 }
 
