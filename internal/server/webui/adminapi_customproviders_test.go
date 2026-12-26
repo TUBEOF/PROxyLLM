@@ -8,11 +8,14 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/tubeof/proxyllm/internal/storage"
 )
 
 func TestPostCustomProvider_CreatesProviderWithOwnEndpoint(t *testing.T) {
@@ -602,5 +605,64 @@ func TestPostCustomProvider_ParallelSameTagStoresOneRow(t *testing.T) {
 	}
 	if len(rows) != 1 {
 		t.Fatalf("stored %d rows with the same tag, want exactly 1", len(rows))
+	}
+}
+
+// A custom provider is a group of rows sharing a tag; a hand-entered model
+// row belongs to the provider, not to the key row it was entered on.
+// Deleting one key of a group keeps the group's model rows — they move to a
+// remaining row in the same transaction as the delete.
+func TestDeleteProvider_MovesGroupModelsToTheRemainingRow(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+	ctx := context.Background()
+
+	for _, id := range []string{"key-a", "key-b"} {
+		if err := e.st.PutProvider(ctx, storage.Provider{
+			ID: id, Type: ProviderTypeCustomOpenAI, Name: id,
+			Config: json.RawMessage(`{"base_url":"https://api.openai.com/v1","tag":"grp"}`),
+		}); err != nil {
+			t.Fatalf("put provider %s: %v", id, err)
+		}
+	}
+	if err := e.st.PutModel(ctx, storage.Model{
+		ID: "grp/hand", ProviderID: "key-a", Name: "hand", Origin: storage.ModelManualOrigin,
+	}); err != nil {
+		t.Fatalf("put model: %v", err)
+	}
+
+	w := e.authedCall(t, http.MethodDelete, "/api/admin/providers/key-a", "", s)
+	assertStatus(t, w, http.StatusOK, "delete one key of the group")
+
+	if _, err := e.st.GetProvider(ctx, "key-a"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("deleted provider row still readable: %v", err)
+	}
+	if _, err := e.st.GetModel(ctx, "grp/hand"); err != nil {
+		t.Fatalf("the hand-entered model was deleted with its key: %v", err)
+	}
+	moved, err := e.st.ListModelsByProvider(ctx, "key-b")
+	if err != nil {
+		t.Fatalf("list remaining key's models: %v", err)
+	}
+	found := false
+	for _, m := range moved {
+		if m.ID == "grp/hand" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the model did not land on the remaining row: %+v", moved)
+	}
+
+	// Deleting the LAST row of a group still cascades its model rows.
+	if err := e.st.PutModel(ctx, storage.Model{
+		ID: "grp/last", ProviderID: "key-b", Name: "last", Origin: storage.ModelManualOrigin,
+	}); err != nil {
+		t.Fatalf("put last model: %v", err)
+	}
+	w = e.authedCall(t, http.MethodDelete, "/api/admin/providers/key-b", "", s)
+	assertStatus(t, w, http.StatusOK, "delete the last key of the group")
+	if _, err := e.st.GetModel(ctx, "grp/last"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("the last row's models must not outlive the provider: %v", err)
 	}
 }

@@ -102,7 +102,7 @@ func TestProvider_DeleteCascadesInOneTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.DeleteProvider(ctx, "p"); err != nil {
+	if err := s.DeleteProvider(ctx, "p", ""); err != nil {
 		t.Fatalf("DeleteProvider: %v", err)
 	}
 	if _, err := s.GetProvider(ctx, "p"); !errors.Is(err, ErrNotFound) {
@@ -122,7 +122,7 @@ func TestProvider_DeleteUnknownNotFound(t *testing.T) {
 	// Typed-row deletes surface ErrNotFound (unlike config-KV deletes): a
 	// delete the caller believed to exist but doesn't indicates a wiring
 	// bug or a lost race — loud, not silent.
-	if err := s.DeleteProvider(context.Background(), "ghost"); !errors.Is(err, ErrNotFound) {
+	if err := s.DeleteProvider(context.Background(), "ghost", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("delete unknown: got %v, want ErrNotFound", err)
 	}
 }

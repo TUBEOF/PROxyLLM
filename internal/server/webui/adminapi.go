@@ -714,7 +714,23 @@ func (a *AdminAPI) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	// A custom provider's uploaded image lives on disk: when the last row of
 	// the group goes, its file goes with it.
 	logoName := a.lastCustomProviderLogoName(r.Context(), id)
-	if err := a.store.DeleteProvider(r.Context(), id); err != nil {
+	// A custom provider is a group of key rows sharing one tag; a model
+	// entered on one key belongs to the provider, not the key. When a
+	// remaining row keeps the group, the delete moves the model rows to it
+	// (same transaction, storage side). Deleting a group's last row cascades
+	// its models, like every other provider type.
+	reassignTo := ""
+	if row, err := a.store.GetProvider(r.Context(), id); err == nil && row.Type == ProviderTypeCustomOpenAI {
+		if group, gerr := a.customProviderGroup(r.Context(), *row); gerr == nil {
+			for _, member := range group {
+				if member.ID != id {
+					reassignTo = member.ID
+					break
+				}
+			}
+		}
+	}
+	if err := a.store.DeleteProvider(r.Context(), id, reassignTo); err != nil {
 		writeStoreError(w, err)
 		return
 	}
