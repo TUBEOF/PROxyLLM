@@ -6,7 +6,7 @@ process serves OpenAI-compatible (`/v1/chat/completions`, `/v1/responses`,
 `/v1/models`), Anthropic-compatible (`/v1/messages`,
 `/v1/messages/count_tokens`) and native Ollama (`/api/chat`, `/api/tags`),
 with a canonical IR between the protocol families (ADR-021 defines the
-supported provider and surface set; see docs/release-migration.md).
+supported provider and surface set).
 Any supported client protocol can reach any
 supported upstream protocol; Claude Code is one supported client, not the
 product's scope.

@@ -243,15 +243,15 @@ same metric the release job compares against.
 
 **One honest caveat on the 10 ms ceiling.** It is the one number a shared,
 loaded container cannot calibrate. Re-measured on such a machine, the same
-code that the release runner historically measured at 2.6-5.9 ms reads
+code that measures 2.6-5.9 ms on the release runner reads
 **16.98 ms** best-of-five batches (individual batches 17.0, 19.6, 26.3, 17.4
 and 25.9 ms), while the first-byte budget stays far under its ceiling at
-6.3 µs. That is the host's scheduling noise, not a regression and not a
-property of the proxy — the p99 is hostage to a handful of stalls, and the
-measurement takes the best of several batches to isolate the proxy's own
-cost. Recalibrating the ceiling needs a pass on a quiet runner; until then
-the release gate is where it bites, and the main-branch benchmark job runs
-in report mode ([performance](development.md#performance)).
+6.3 µs. That is the host's scheduling noise, not a property of the proxy —
+the p99 is hostage to a handful of stalls, and the measurement takes the
+best of several batches to isolate the proxy's own cost. Recalibrating the
+ceiling needs a pass on a quiet runner; until then the release gate is where
+it bites, and the main-branch benchmark job runs in report mode
+([performance](development.md#performance)).
 
 ### The request log at scale
 

@@ -49,7 +49,7 @@ from before the field existed, which are read as version 1.
 | `image_caption` | An image was replaced by a description | `provider_id`, `latency_ms`, `usage`, `cache_hit` |
 | `emulated_tool` | A server-tool call was answered by a web-tool account (`to` names the tool), or a status notice about the emulation loop itself (`to` is `emulation_loop`: a mixed response, the round cap, or the loop's time budget — rendered as "Emulation", not a web-tool call). The `provider_id` names the answering account; the legacy ENV-configured emulator has no account row and is named by its fixed identity `env-firecrawl`. A failed call names the accounts the walk reached in its `reason` ("(tried accounts: …)") | `provider_id`, `to`, `reason` |
 | `emulated_tool_attempt` | One account's outcome inside an emulated call (v7) | `provider_id`, `to`, `reason` |
-| `analyze_image` | The vision `analyze_image` tool answered (ADR-018): the image + the model's own prompt went to a vision model. A declined call (mixed with client tool calls) carries the decline in `reason` instead of a model | `provider_id`, `model`, `latency_ms`, `usage`, `reason` |
+| `analyze_image` | The vision `analyze_image` tool answered (ADR-018): the image + the model's own prompt went to a vision model. A refused call (mixed with client tool calls) carries the refusal in `reason` instead of a model | `provider_id`, `model`, `latency_ms`, `usage`, `reason` |
 | `rejected` | The request ended without an answer, with the reason | `reason` |
 
 `failure_position` distinguishes a failure **before** the first streamed

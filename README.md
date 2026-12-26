@@ -227,7 +227,7 @@ the client sees only the answer text.
 
 | | |
 |---|---|
-| **Try it** | [Getting started](docs/getting-started.md) · [Deployment](docs/deployment.md) · [Upgrading from v1](docs/release-migration.md) |
+| **Try it** | [Getting started](docs/getting-started.md) · [Deployment](docs/deployment.md) |
 | **Run it** | [Configuration](docs/configuration.md) · [Operating the console](docs/operating.md) · [Security](docs/security.md) · [Routing and fallbacks](docs/routing-and-fallbacks.md) |
 | **Call it** | [API reference](docs/api/README.md) · [CLI setup](docs/cli-setup.md) · [Translation matrix](docs/reference/translation-matrix.md) |
 | **Build it** | [Development](docs/development.md) · [Architecture decision records](docs/adr/README.md) · [Test matrix](docs/test-matrix.md) |

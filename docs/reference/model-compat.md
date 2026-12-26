@@ -9,7 +9,7 @@ Everything on this page is edited in the console's **Models** page and
 applied per request. Every application is recorded in the request's
 `route_trace` — an adaptation is never silent.
 
-Since [ADR-018](../adr/ADR-018-vision-passthrough-and-analyze-image.md) a
+Under [ADR-018](../adr/ADR-018-vision-passthrough-and-analyze-image.md) a
 learned or pinned `vision: false` does more than reorder candidates: on a
 chain whose entries are all known blind, images are substituted pre-dispatch
 and the `analyze_image` tool is injected, so the model can interrogate the
@@ -125,12 +125,12 @@ on the next run (operator edits survive; the row becomes tracked again).
 An ID the upstream never offers — a hand-written alias-style ID — stays
 manual permanently.
 
-## Legacy compat blobs
+## Compat blobs
 
-The compat knobs used to be edited directly. Rows that still carry such a
-blob keep working as read-only overrides: the stored value wins where it is
-set, and the derived policy fills the rest. Newly saved rows do not send a
-compat blob at all, so there is nothing to drift.
+A row can carry a stored compat blob. Such a blob is a read-only override:
+the stored value wins where it is set, and the derived policy fills the
+rest. A save in the console writes no compat blob, so there is nothing to
+drift.
 
 ## Where the policy is applied
 
