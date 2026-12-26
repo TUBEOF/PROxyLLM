@@ -751,8 +751,9 @@ func (e *Executor) executeEmulatedAsStream(ctx context.Context, chain []ChainEnt
 		// The loop blocks on work that holds no upstream connection: an
 		// emulated tool call runs locally, and a walk between rounds may wait
 		// out an announced window. Attach the stream's keepalive writer so
-		// those stretches are not silence; the complete path never attaches
-		// one, so its behavior is unchanged.
+		// those stretches are not silence. The plain path carries the same
+		// keepalive duty through the caller's wire write while its walk waits
+		// inside ExecuteStream.
 		ctx = withKeepalive(ctx, func() bool {
 			return emit(ir.StreamEvent{Type: ir.Ping})
 		})
@@ -835,23 +836,48 @@ func streamedWithTheRound(part ir.Part) bool {
 	}
 }
 
-// keepaliveCtxKey carries the stream's keepalive writer. Only the emulated
+// keepaliveCtxKey carries the stream's keepalive writer. The emulated
 // streaming path attaches one: it is the path that spends time working with
-// no upstream connection open.
+// no upstream connection open, and its events flow through the channel the
+// writer sends on.
 type keepaliveCtxKey struct{}
+
+// keepaliveWriterCtxKey carries the client-facing keepalive write a streaming
+// caller attaches before ExecuteStream: the plain path's walk runs inside the
+// call, its event channel does not exist yet, and the caller's write is the
+// only way a keepalive reaches the client while the walk waits out an
+// announced window before the first byte.
+type keepaliveWriterCtxKey struct{}
 
 // withKeepalive attaches emit to ctx for keepaliveWhile.
 func withKeepalive(ctx context.Context, emit func() bool) context.Context {
 	return context.WithValue(ctx, keepaliveCtxKey{}, emit)
 }
 
-// keepaliveWhile runs fn to completion and, when ctx carries a keepalive
-// writer, emits one every KeepaliveInterval until fn returns. The caller's
-// result variables are written before the work signal closes, and the ticker
-// is stopped before the return, so no liveness event follows the work it
-// covered.
+// WithKeepaliveWriter attaches a wire keepalive write to a streaming
+// ExecuteStream call. Called from the request handlers while the response
+// stream is open but the executor has not handed back its event channel; the
+// executor's walk then calls it while it waits out an announced window.
+func WithKeepaliveWriter(ctx context.Context, keepalive func() error) context.Context {
+	return context.WithValue(ctx, keepaliveWriterCtxKey{}, keepalive)
+}
+
+// keepaliveWhile runs fn to completion and, when a keepalive writer rides
+// ctx, emits one every KeepaliveInterval until fn returns: the emulated
+// stream's own event emit (keepaliveCtxKey), or the attached wire write
+// (keepaliveWriterCtxKey) while the walk runs inside ExecuteStream. The
+// caller's result variables are written before the work signal closes, and
+// the ticker is stopped before the return, so no liveness event follows the
+// work it covered.
 func (e *Executor) keepaliveWhile(ctx context.Context, fn func()) {
 	emit, ok := ctx.Value(keepaliveCtxKey{}).(func() bool)
+	if !ok {
+		if write, hasWire := ctx.Value(keepaliveWriterCtxKey{}).(func() error); hasWire {
+			// The wire write reports a lost client on its own error; a
+			// failed keepalive never fails the walk over it.
+			emit, ok = func() bool { return write() == nil }, true
+		}
+	}
 	if !ok || e.cfg.KeepaliveInterval <= 0 {
 		fn()
 		return

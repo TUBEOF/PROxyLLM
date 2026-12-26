@@ -150,6 +150,56 @@ func TestExecuteStream_EmulatedSendsKeepalivesWhileWaitingForSlot(t *testing.T) 
 	}
 }
 
+// TestExecuteStream_PlainSendsKeepalivesWhileWaitingForSlot: a plain stream
+// (no emulated tools) that pays an announced window before its first byte
+// does not sit silent during the wait either: the caller's wire writer, once
+// attached, keeps the client alive for the length of the wait.
+func TestExecuteStream_PlainSendsKeepalivesWhileWaitingForSlot(t *testing.T) {
+	p := &scriptedProvider{id: "plain",
+		streamErr: []error{announcedWaitErr(100 * time.Millisecond)},
+		streamScript: [][]ir.StreamEvent{nil, {
+			{Type: ir.Start, Response: &ir.Response{ID: "m1"}},
+			{Type: ir.BlockStart, Index: 0, Part: ir.TextPart{}},
+			{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "served"}},
+			{Type: ir.BlockStop, Index: 0},
+			{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+			{Type: ir.Done},
+		}}}
+	// BackoffCeiling below the announced window routes the attempt into the
+	// announced-wait pass, which pays the wait with the real timer (the
+	// injected sleeper is reserved for tests that do not want to wait).
+	e := keepaliveExecutor(p, nil, routing.ExecutorConfig{BackoffCeiling: time.Millisecond})
+
+	writes := 0
+	ctx := routing.WithKeepaliveWriter(context.Background(), func() error {
+		writes++
+		return nil
+	})
+	ch, cancel, _, err := e.ExecuteStream(ctx,
+		chain("plain"), ir.Request{Model: "m", Stream: true})
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+	events := drainStream(t, ch)
+
+	if writes == 0 {
+		t.Fatal("no keepalive while the plain stream paid its announced wait")
+	}
+	servedAt := -1
+	for i, ev := range events {
+		if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaText && ev.Delta.Text == "served" {
+			servedAt = i
+		}
+	}
+	if servedAt < 0 {
+		t.Fatalf("the re-queried dispatch's answer is missing: %v", streamEventTypes(events))
+	}
+	if last := events[len(events)-1]; last.Type != ir.Done {
+		t.Errorf("last event = %s, want Done (nothing after the terminal event)", last.Type)
+	}
+}
+
 // TestExecuteStream_EmulatedForwardsUpstreamPing: an upstream keepalive in the
 // middle of a round is not swallowed by the emulation pump; the client
 // receives it, in its own line form, between the round's normal events.

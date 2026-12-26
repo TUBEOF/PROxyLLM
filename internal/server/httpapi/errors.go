@@ -11,6 +11,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -38,6 +39,19 @@ func writeSSEHeaders(w http.ResponseWriter) {
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
+}
+
+// writeSSEKeepalive writes one comment line — the keepalive every SSE surface
+// uses while no event is available — and flushes it, so bytes reach the
+// client before the executor's first event exists.
+func writeSSEKeepalive(w http.ResponseWriter) error {
+	if _, err := io.WriteString(w, ":\n\n"); err != nil {
+		return err
+	}
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	return nil
 }
 
 // errorType codes the surfaces emit for internal (non-upstream) failures.
@@ -196,6 +210,18 @@ func (a *api) writeRouteError(w http.ResponseWriter, ew errorWriter, err error) 
 	}
 	ew.write(w, status, errType, message)
 	return status, message
+}
+
+// streamErrorFields maps a route failure the way writeRouteError maps it, for
+// a failure path that must deliver the error as the stream's terminal error
+// event because a keepalive already opened the response body. The overload
+// case keeps its own status, type and message; no header rides the open body.
+func streamErrorFields(ew errorWriter, err error) (int, string, string) {
+	if errors.Is(err, routing.ErrChainOverloaded) && ew.overloadStatus > 0 {
+		msg, _ := overloadMessage(err)
+		return ew.overloadStatus, ew.overloadType, msg
+	}
+	return mapRouteError(err)
 }
 
 // announcedRetryAfterSeconds renders the wait an upstream announced for the

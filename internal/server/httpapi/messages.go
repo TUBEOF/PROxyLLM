@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/auth"
@@ -144,9 +145,25 @@ func (a *api) streamMessages(w http.ResponseWriter, r *http.Request, keyID strin
 	ctx := r.Context()
 
 	start := time.Now()
+	// The walk (its announced wait above all) runs inside the call below, so
+	// a keepalive during it can only reach the client through a wire write:
+	// once one went out the SSE body is open, and a later walk failure ends
+	// the stream as its error event, not as an HTTP error.
+	var keptAlive atomic.Bool
+	ctx = routing.WithKeepaliveWriter(ctx, func() error {
+		keptAlive.Store(true)
+		return writeSSEKeepalive(w)
+	})
 	ch, cancel, execTrace, err := a.executor.ExecuteStream(ctx, chain, req)
 	if err != nil {
-		_, msg := a.writeRouteError(w, ew, err)
+		_, errType, msg := streamErrorFields(ew, err)
+		if keptAlive.Load() {
+			enc := anthropic.NewStreamEncoder(w)
+			_ = enc.Write(ctx, ir.StreamEvent{Type: ir.Error,
+				Error: &ir.UpstreamError{Type: errType, Message: msg}})
+		} else {
+			_, msg = a.writeRouteError(w, ew, err)
+		}
 		a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
 			ew.errorStatus(err), time.Since(start).Milliseconds(), nil,
 			routeTrace(append(traces, execTrace)...), msg)

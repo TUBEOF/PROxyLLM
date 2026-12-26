@@ -639,6 +639,48 @@ func responsesEventAddress(t *testing.T, ev map[string]json.RawMessage) string {
 	return string(raw)
 }
 
+// TestWSConn_FailedPingDoesNotEndTheTurn: the keepalive is best effort. A
+// peer that never pongs (the test dials and reads nothing, so the client's
+// own pong never goes out) must not surface as a Comment error: a comment
+// error would end the turn with neither an error event nor a frame, and the
+// client would wait out its own timeout with no reason.
+func TestWSConn_FailedPingDoesNotEndTheTurn(t *testing.T) {
+	old := wsPingTimeout
+	wsPingTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { wsPingTimeout = old })
+
+	serverErr := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		// The result goes out before the close, whose handshake wait must
+		// never hold this channel back.
+		err = (&wsConn{c: c}).Comment("")
+		serverErr <- err
+		_ = c.CloseNow()
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	conn, _, err := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			t.Fatalf("a keepalive ping without a pong ended the Comment: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the failed keepalive ping never returned")
+	}
+}
+
 // TestWSConn_KeepalivePingFrame: the WebSocket transport has no comment
 // frame, so a keepalive comment (an executor liveness ping, or an upstream
 // SSE comment relayed downstream) goes out as the protocol's Ping frame.
