@@ -6,9 +6,25 @@ package translate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"strconv"
+	"time"
 
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
+
+// MintID returns prefix followed by 12 random bytes in hex — the id a stream
+// encoder stamps when the upstream named no message. crypto/rand keeps it
+// unguessable like an upstream id; the clock fallback keeps it unique enough
+// when the random source fails (an id is never worth failing a stream over).
+func MintID(prefix string) string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return prefix + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	return prefix + hex.EncodeToString(b[:])
+}
 
 // RequestDecoder decodes a protocol wire request body into the IR.
 type RequestDecoder interface {

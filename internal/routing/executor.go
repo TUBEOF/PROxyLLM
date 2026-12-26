@@ -2,11 +2,8 @@ package routing
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +101,13 @@ type ExecutorConfig struct {
 	// Zero means the default (5 min).
 	EmulationTotalBudget time.Duration
 
+	// KeepaliveInterval is the cadence of the liveness events the emulated
+	// streaming path sends while the proxy works with no upstream connection
+	// open: an emulated tool call, and an announced wait between rounds. Zero
+	// means the default (10 s). Only that path has these silent stretches;
+	// ordinary streams relay the provider's own events.
+	KeepaliveInterval time.Duration
+
 	// CapabilityFallbacks are the model-level fallback chain entries
 	// (ADR-014): the vision models used
 	// to DESCRIBE an image when the rule chain exhausted with capability_gap
@@ -189,6 +193,11 @@ const (
 	// defaultEmulationTotalBudget bounds the whole emulation loop for a request
 	// (see ExecutorConfig.EmulationTotalBudget).
 	defaultEmulationTotalBudget = 5 * time.Minute
+
+	// defaultKeepaliveInterval is the liveness cadence on the emulated
+	// streaming path (see ExecutorConfig.KeepaliveInterval): well inside the
+	// idle timeouts that sit in front of a proxied stream.
+	defaultKeepaliveInterval = 10 * time.Second
 
 	// maxAnnouncedWait caps the one announced window the executor waits out
 	// after the chain is exhausted: a longer window is a quota refill, not a
@@ -310,6 +319,9 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 	}
 	if cfg.EmulationTotalBudget <= 0 {
 		cfg.EmulationTotalBudget = defaultEmulationTotalBudget
+	}
+	if cfg.KeepaliveInterval <= 0 {
+		cfg.KeepaliveInterval = defaultKeepaliveInterval
 	}
 	defaultSleeper := cfg.RetrySleeper == nil
 	if cfg.RetrySleeper == nil {
@@ -726,13 +738,22 @@ func (e *Executor) executeEmulatedAsStream(ctx context.Context, chain []ChainEnt
 		}
 		// The stream opens before the model is asked anything: an emulated
 		// request spends a whole loop's latency on tool calls, and clients
-		// otherwise wait without a byte. The snapshot carries what the
-		// request itself decides: the generated id that names the whole
-		// stream (the writers relay it verbatim) and the request's model;
-		// the usage arrives with the model's answers.
-		if !emit(ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: newMessageID(), Model: req.Model}}) {
+		// otherwise wait without a byte. The snapshot carries the request's
+		// model; the id is left to each wire's writer, which mints its own
+		// prefix (chatcmpl-, resp_, msg_), and the usage arrives with the
+		// model's answers.
+		if !emit(ir.StreamEvent{Type: ir.Start, Response: &ir.Response{Model: req.Model}}) {
 			return
 		}
+		// The loop blocks on work that holds no upstream connection: an
+		// emulated tool call runs locally, and a walk between rounds may wait
+		// out an announced window. Attach the stream's keepalive writer so
+		// those stretches are not silence. The plain path carries the same
+		// keepalive duty through the caller's wire write while its walk waits
+		// inside ExecuteStream.
+		ctx = withKeepalive(ctx, func() bool {
+			return emit(ir.StreamEvent{Type: ir.Ping})
+		})
 		// rounds.next is the next wire block index; consumed is the position
 		// the next round (or the final answer) takes in the finished response.
 		rounds := &roundStream{forward: emit}
@@ -788,18 +809,6 @@ func (e *Executor) executeEmulatedAsStream(ctx context.Context, chain []ChainEnt
 	return ch, cancel, trace, nil
 }
 
-// newMessageID mints the id an emulated stream's Start event carries on every
-// surface: crypto/rand keeps it unguessable like an upstream message id, and
-// the clock fallback keeps the id unique enough when the random source fails
-// (an id is never worth failing the request over).
-func newMessageID() string {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "msg_" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	}
-	return "msg_" + hex.EncodeToString(b[:])
-}
-
 // streamedWithTheRound reports whether the part reached the client while its
 // round was still streaming: the round pump forwards text and thinking live,
 // so a later emission must not repeat them.
@@ -812,23 +821,90 @@ func streamedWithTheRound(part ir.Part) bool {
 	}
 }
 
+// keepaliveCtxKey carries the stream's keepalive writer. The emulated
+// streaming path attaches one: it is the path that spends time working with
+// no upstream connection open, and its events flow through the channel the
+// writer sends on.
+type keepaliveCtxKey struct{}
+
+// keepaliveWriterCtxKey carries the client-facing keepalive write a streaming
+// caller attaches before ExecuteStream: the plain path's walk runs inside the
+// call, its event channel does not exist yet, and the caller's write is the
+// only way a keepalive reaches the client while the walk waits out an
+// announced window before the first byte.
+type keepaliveWriterCtxKey struct{}
+
+// withKeepalive attaches emit to ctx for keepaliveWhile.
+func withKeepalive(ctx context.Context, emit func() bool) context.Context {
+	return context.WithValue(ctx, keepaliveCtxKey{}, emit)
+}
+
+// WithKeepaliveWriter attaches a wire keepalive write to a streaming
+// ExecuteStream call. Called from the request handlers while the response
+// stream is open but the executor has not handed back its event channel; the
+// executor's walk then calls it while it waits out an announced window.
+func WithKeepaliveWriter(ctx context.Context, keepalive func() error) context.Context {
+	return context.WithValue(ctx, keepaliveWriterCtxKey{}, keepalive)
+}
+
+// keepaliveWhile runs fn to completion and, when a keepalive writer rides
+// ctx, emits one every KeepaliveInterval until fn returns: the emulated
+// stream's own event emit (keepaliveCtxKey), or the attached wire write
+// (keepaliveWriterCtxKey) while the walk runs inside ExecuteStream. The
+// caller's result variables are written before the work signal closes, and
+// the ticker is stopped before the return, so no liveness event follows the
+// work it covered.
+func (e *Executor) keepaliveWhile(ctx context.Context, fn func()) {
+	emit, ok := ctx.Value(keepaliveCtxKey{}).(func() bool)
+	if !ok {
+		if write, hasWire := ctx.Value(keepaliveWriterCtxKey{}).(func() error); hasWire {
+			// The wire write reports a lost client on its own error; a
+			// failed keepalive never fails the walk over it.
+			emit, ok = func() bool { return write() == nil }, true
+		}
+	}
+	if !ok || e.cfg.KeepaliveInterval <= 0 {
+		fn()
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	ticker := time.NewTicker(e.cfg.KeepaliveInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if emit != nil && !emit() {
+				// The client is gone; the work must still finish (its own
+				// context carries the cancellation) before this returns.
+				emit = nil
+			}
+		}
+	}
+}
+
 // streamRound dispatches one emulation round through the provider's stream
 // path (the stream retry/failover discipline, dispatch failures included) and
 // assembles the complete response the loop needs for its next decision.
-func (e *Executor) streamRound(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, rounds *roundStream) (ir.Response, error) {
+func (e *Executor) streamRound(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, rounds *roundStream, sources *[]ir.Source) (ir.Response, error) {
 	ch, cancel, err := e.walkChainStream(ctx, chain, req, trace, true)
 	if err != nil {
 		return ir.Response{}, err
 	}
 	defer cancel()
-	return e.pumpRound(ctx, ch, req, trace, rounds)
+	return e.pumpRound(ctx, ch, req, trace, rounds, sources)
 }
 
 // pumpRound consumes one round's canonical events. Text and thinking blocks
 // go to the client as they arrive, the thinking rule applied per event;
 // tool calls stay back — only a finished round tells whether the proxy
 // answers a call or the client does.
-func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req ir.Request, trace *Trace, rounds *roundStream) (ir.Response, error) {
+func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req ir.Request, trace *Trace, rounds *roundStream, sources *[]ir.Source) (ir.Response, error) {
 	var resp ir.Response
 	type blockState struct {
 		part    ir.Part
@@ -982,7 +1058,13 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 					content = append(content, b.part)
 				}
 				if idx, forwarded := wire[ev.Index]; forwarded {
-					if !rounds.forward(ir.StreamEvent{Type: ir.BlockStop, Index: idx}) {
+					stop := ir.StreamEvent{Type: ir.BlockStop, Index: idx}
+					if _, isText := b.part.(ir.TextPart); isText {
+						// The block's text is final here: resolve its
+						// citations against what the proxy answered so far.
+						stop.Annotations = ir.SourceAnnotations(b.text.String(), *sources)
+					}
+					if !rounds.forward(stop) {
 						return ir.Response{}, ctx.Err()
 					}
 				}
@@ -990,6 +1072,12 @@ func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req 
 				if ev.MessageDelta != nil {
 					resp.StopReason = ev.MessageDelta.StopReason
 					resp.Usage = mergeUsage(resp.Usage, ev.MessageDelta.Usage)
+				}
+			case ir.Ping, ir.Comment:
+				// Upstream keepalives relay in the client's own line form;
+				// the round must not swallow them.
+				if !rounds.forward(ev) {
+					return ir.Response{}, ctx.Err()
 				}
 			case ir.Error:
 				ue := &provider.UpstreamError{}
@@ -1327,14 +1415,17 @@ func (e *Executor) sleepAnnouncedWait(ctx context.Context, d time.Duration) erro
 		e.cfg.RetrySleeper(d)
 		return nil
 	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	var err error
+	e.keepaliveWhile(ctx, func() {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return err
 }
 
 // announcedReset returns the reset window the upstream named, or zero when it

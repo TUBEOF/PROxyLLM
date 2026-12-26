@@ -44,8 +44,11 @@ fragments by stray reasoning bytes.
 ## `POST /v1/responses`
 
 The OpenAI Responses shape, with the semantic event stream:
-`response.created`, `response.output_text.delta`, `response.output_item.*`,
-and `response.completed` (usage on the terminal event). A turn that fails
+`response.created` / `response.in_progress`, `response.output_item.*`,
+`response.content_part.*`, `response.output_text.delta` / `.done`,
+`response.reasoning_summary_part.*`, `response.reasoning_summary_text.*`,
+`response.web_search_call.*`, and `response.completed` (usage on the
+terminal event). A turn that fails
 after it started ends the SSE stream with the flat `error` event; over the
 WebSocket transport it ends with `response.failed`, which closes the turn —
 the socket stays open for the next `response.create`, so an error frame alone
@@ -85,12 +88,32 @@ The **Codex-native catalog** (ADR-023), not the OpenAI list shape: a
 top-level `models` array, each entry carrying `slug`, `display_name`,
 `description`, `supported_in_api`, `visibility`, `priority`,
 `context_window` / `max_context_window` (when the row declares one),
-`supported_reasoning_levels` (always an array — Codex 0.153 rejects a
-document whose entries omit it), `input_modalities` and `use_responses_lite`.
+`shell_type`, `support_verbosity`, `truncation_policy`,
+`experimental_supported_tools`, `model_messages`, `supported_reasoning_levels`
+(always an array — Codex 0.153 rejects a document whose entries omit it),
+`input_modalities` and `use_responses_lite`.
+
+Codex's catalog decoder applies no default to `shell_type`,
+`support_verbosity`, `truncation_policy` or `experimental_supported_tools`,
+so an entry that omits one is rejected. The proxy states them on every
+entry: `shell_type` is `unified_exec`, `support_verbosity` is `false`,
+`truncation_policy` is `{"mode":"tokens","limit":10000}`, and
+`experimental_supported_tools` is empty.
+
+An entry must also carry `model_messages.instructions_template` (or the
+deprecated top-level `base_instructions`); the catalog decoder rejects the
+whole document when an entry has neither. The template is what the client
+renders as its instructions — it renders an empty one as empty instructions
+and adds no default — so the proxy serves the base instructions the client
+itself falls back to for a model its catalog names nothing about.
 
 ```json
 {"models":[{"slug":"ollamacloud/glm-5.3","display_name":"glm-5.3",
             "supported_in_api":true,"visibility":"list","priority":0,
+            "shell_type":"unified_exec","support_verbosity":false,
+            "truncation_policy":{"mode":"tokens","limit":10000},
+            "experimental_supported_tools":[],
+            "model_messages":{"instructions_template":"You are a coding agent…"},
             "supported_reasoning_levels":[],"input_modalities":["text"]}]}
 ```
 

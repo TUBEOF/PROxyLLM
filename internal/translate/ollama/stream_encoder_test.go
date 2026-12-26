@@ -3,6 +3,7 @@ package ollama_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -89,6 +90,31 @@ func TestOllamaStreamEncode_ToolCallRoundTrip(t *testing.T) {
 
 	got := testutil.DrainStreamDecoder(t, ol.NewStreamDecoder(bytes.NewReader(wire)))
 	testutil.AssertEventsEqual(t, "ollama/tool-call round trip", evs, got)
+}
+
+// The native /api/chat response object defines no message id member (it
+// carries model, created_at, message, done and the counters), so a Start
+// without an id has nothing to mint: the framing line is unchanged and the
+// model is the identity it carries.
+func TestStreamEncoder_StartWithoutIDHasNoWireField(t *testing.T) {
+	wire := encodeOllamaAll(t, []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{Model: "llama3.3"}},
+		{Type: ir.Done},
+	})
+	first := lines(t, wire)[0]
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(first), &obj); err != nil {
+		t.Fatalf("framing line not JSON: %v (%s)", err, first)
+	}
+	if _, ok := obj["id"]; ok {
+		t.Errorf("framing line carries an id member the native wire does not define: %s", first)
+	}
+	if string(obj["model"]) != `"llama3.3"` {
+		t.Errorf("framing line model = %s, want llama3.3", obj["model"])
+	}
+	if _, ok := obj["created_at"]; !ok {
+		t.Errorf("framing line missing created_at: %s", first)
+	}
 }
 
 // The wire shape must match the golden fixture's line shapes exactly (after

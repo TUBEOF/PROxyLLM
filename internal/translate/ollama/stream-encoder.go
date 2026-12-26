@@ -26,7 +26,11 @@ import (
 //
 //   - Start → the framing line: message with empty content and done:false.
 //     The wire carries no block-open events; this line announces the model
-//     and starts the stream (the decoder emits Start from it).
+//     and starts the stream (the decoder emits Start from it). The native
+//     response object defines no message id member (model, created_at,
+//     message, done and the counters are the whole shape), so an IR id is
+//     dropped here and nothing is minted — the model is the identity the
+//     wire carries.
 //   - BlockStart(text/thinking) → nothing (framing is payload-driven)
 //   - BlockStart(tool_use) → nothing here; the accumulated tool call rides
 //     the line of its FIRST argument fragment (below)

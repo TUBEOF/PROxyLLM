@@ -1,6 +1,7 @@
 {
   "fixture": "codex_model_catalog.json",
-  "source": "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs",
-  "accessed": "2026-11-26",
-  "notes": "Shape contract for GET /v1/model_catalog. supported_reasoning_levels is required per entry (codex 0.153 rejects its omission)."
+  "source": "https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/openai_models.rs",
+  "version": "0.177.1",
+  "accessed": "2026-12-26",
+  "notes": "Shape contract for GET /v1/model_catalog. supported_reasoning_levels (codex 0.153), shell_type, support_verbosity, truncation_policy and experimental_supported_tools (codex 0.177), and model_messages.instructions_template are required per entry: ModelInfo declares no serde default for the first group, and deserialize_model_infos_with_legacy_base rejects the whole document for an entry carrying neither model_messages.instructions_template nor the deprecated top-level base_instructions (0.166 and 0.177). The template must be non-empty: the client renders an empty template as empty base instructions and adds no default (codex-rs/prompts/src/model_instructions.rs render_model_instructions passes it through; codex-rs/core/src/client.rs sends base instructions only when the text is non-empty), so the proxy serves the instructions the client itself falls back to without a catalog."
 }

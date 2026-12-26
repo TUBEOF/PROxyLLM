@@ -275,6 +275,9 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 		Router:   router,
 		Executor: exec,
 		Stream:   liveLogs,
+		// Operational events the request log cannot carry (a failed
+		// best-effort keepalive frame, for one).
+		Logger: logger,
 		// Client-tool claim (see loadClientWebTools): Claude Code's WebFetch /
 		// WebSearch ride as client tools, so only this claim makes the proxy
 		// serve them. The settings reload refreshes it live.

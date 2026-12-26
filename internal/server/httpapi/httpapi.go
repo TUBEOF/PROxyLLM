@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -56,6 +57,10 @@ type Params struct {
 	// broadcast). nil keeps it disabled — every existing test constructs
 	// api without it and stays green.
 	Stream *reqlog.Stream
+
+	// Logger records operational events the request log cannot carry, such
+	// as a failed best-effort keepalive frame. nil reads as discarding.
+	Logger *slog.Logger
 }
 
 // api holds the wired collaborators.
@@ -64,6 +69,7 @@ type api struct {
 	router   *routing.Router
 	executor *routing.Executor
 	stream   *reqlog.Stream // nil = live log stream disabled
+	log      *slog.Logger   // never nil: New discards when Params.Logger is nil
 
 	// clientWebTools is the live client-tool → family mapping (immutable
 	// snapshot, swapped by SetClientWebTools on settings writes).
@@ -130,8 +136,12 @@ func normalizeClientWebTools(m map[string]string) map[string]string {
 
 // New assembles the client-facing HTTP handler.
 func New(p Params) *API {
+	logger := p.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	a := &api{store: p.Store, router: p.Router, executor: p.Executor, stream: p.Stream,
-		history: newResponseHistory(httpHistoryPerKeyLimit)}
+		log: logger, history: newResponseHistory(httpHistoryPerKeyLimit)}
 	a.history.owner = true
 	a.history.ttl = responseHistoryTTLSeconds
 	a.clientWebTools.Store(normalizeClientWebTools(p.ClientWebTools))

@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -30,11 +31,16 @@ import (
 
 const (
 	wsWriteTimeout = 15 * time.Second
+
 	// responseHistoryLimit bounds remembered responses per connection. Codex keeps
 	// one conversation per connection; a small LRU is enough and keeps a
 	// long-lived socket from growing without bound.
 	responseHistoryLimit = 16
 )
+
+// wsPingTimeout bounds one keepalive Ping's wait for the peer's Pong: the
+// keepalive is best effort, and a silent peer must not hold a write for long.
+var wsPingTimeout = 2 * time.Second
 
 // handleResponsesWS serves the Responses WebSocket upgrade. A plain GET keeps
 // the HTTP method contract (405, Allow: POST).
@@ -58,7 +64,7 @@ func (a *api) handleResponsesWS(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 	conn.SetReadLimit(32 << 20)
 
-	wc := &wsConn{c: conn}
+	wc := &wsConn{c: conn, log: a.log}
 	hist := newResponseHistory(responseHistoryLimit)
 
 	readCtx, readCancel := context.WithCancel(r.Context())
@@ -193,6 +199,12 @@ func (a *api) serveWSResponse(ctx context.Context, wc *wsConn, r *http.Request, 
 	chain = a.resolveChainWireModels(ctx, chain, resolveTrace)
 
 	start := time.Now()
+	// The walk (its announced wait above all) runs inside the call below, so
+	// a keepalive during it reaches the peer as a Ping frame; a later walk
+	// failure is already an error frame, which an open socket carries fine.
+	ctx = routing.WithKeepaliveWriter(ctx, func() error {
+		return wc.Comment("")
+	})
 	ch, cancel, execTrace, err := a.executor.ExecuteStream(ctx, chain, req)
 	if err != nil {
 		status, msg := a.writeRouteErrorWS(wc, err)
@@ -379,10 +391,12 @@ func collectParts(closed map[int]ir.Part) []ir.Part {
 }
 
 // wsConn adapts the websocket to openai.EventSink. Writes are serialized
-// because a response goroutine and a cancel path may overlap.
+// because a response goroutine and a cancel path may overlap. log may be
+// nil; it only records a failed best-effort keepalive ping.
 type wsConn struct {
-	c  *websocket.Conn
-	mu sync.Mutex
+	c   *websocket.Conn
+	mu  sync.Mutex
+	log *slog.Logger
 }
 
 func (w *wsConn) Event(_ string, data string) error {
@@ -393,8 +407,28 @@ func (w *wsConn) Event(_ string, data string) error {
 	return w.c.Write(ctx, websocket.MessageText, []byte(data))
 }
 
-// Comment has no WebSocket equivalent; comments are SSE-only.
-func (w *wsConn) Comment(string) error { return nil }
+// Comment carries an SSE comment or keepalive on the HTTP surfaces; the
+// WebSocket protocol has no comment frame. The proxy sends the protocol's
+// Ping control frame (RFC 6455 sections 5.5.2/5.5.3) and does not treat the
+// frame as part of the transport's contract: the official Responses
+// WebSocket description states only the 60-minute connection limit and no
+// ping, keepalive or idle form at all. The frame exists for liveness alone —
+// the peer this surface serves answers a Ping with a Pong.
+func (w *wsConn) Comment(string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), wsPingTimeout)
+	defer cancel()
+	if err := w.c.Ping(ctx); err != nil {
+		// Best effort: a ping with no pong neither ends the turn nor fails
+		// the relay — the client would only see the connection die after its
+		// own timeout, with no error event naming a reason.
+		if w.log != nil {
+			w.log.Warn("websocket keepalive ping had no pong")
+		}
+	}
+	return nil
+}
 
 // responseHistory is a bounded previous-response store. Keys are scoped by
 // owner (the HTTP surface passes keyID+"\x00"+responseID, the WebSocket one

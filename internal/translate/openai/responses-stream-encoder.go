@@ -15,11 +15,11 @@ import (
 
 // responsesStreamEncoder encodes canonical IR events into the OpenAI
 // Responses-API SSE wire format
-// (developers.openai.com/api/docs/api-reference/responses-streaming, accessed
-// 2026-09-10): named SSE events (`event:` + one `data:` line pair), unlike
-// the chat-completions data-only wire. Wire conformance is pinned by the
-// golden fixture testdata/golden/openai/responses-stream.sse and enforced via
-// round trips through the fixture-verified Responses stream decoder.
+// (developers.openai.com/api/reference/resources/responses/streaming-events,
+// accessed 2026-12-15): named SSE events (`event:` + one `data:` line pair),
+// unlike the chat-completions data-only wire. Wire conformance is pinned by
+// the golden fixture testdata/golden/openai/responses-stream.sse and enforced
+// via round trips through the fixture-verified Responses stream decoder.
 //
 // The encoder is a pure relay: it mints wire item ids and tracks open output
 // items so delta events carry the correct item_id + output_index, but it
@@ -27,27 +27,52 @@ import (
 // encoder's.
 //
 // Mapping (the exact inverse of responsesStreamDecoder.mapEvent):
-//   - Start → response.created with a FULL response snapshot in .response
+//   - Start → response.created, then response.in_progress, each with a FULL
+//     response snapshot in .response
 //     (id, object:"response", status:"in_progress", model, created_at,
 //     usage:null; the IR carries only id+model+usage, so the snapshot's
 //     extra fields are sensible defaults — the decoder consumes only
 //     id/model/usage from it)
 //   - BlockStart(text) → response.output_item.added
 //     {item:{id:"msg_n", type:"message", status:"in_progress",
-//     role:"assistant", content:[]}}
+//     role:"assistant", content:[]}}, then response.content_part.added
+//     {item_id, output_index, content_index:0, part:{type:"output_text",
+//     text:"", annotations:[]}}
 //   - BlockStart(tool_use) → response.output_item.added
 //     {item:{id:"fc_n", type:"function_call", call_id, name}} (function_call
 //     items are FLAT — call_id + name at the item level, no
 //     nested function wrapper)
+//   - BlockStart(server_tool_use web_search) → response.output_item.added
+//     {item:{id:"ws_n", type:"web_search_call", status:"in_progress"}}, then
+//     response.web_search_call.in_progress and
+//     response.web_search_call.searching {item_id, output_index}; a web_fetch
+//     block has no item on this wire
 //   - BlockStart(thinking) → response.output_item.added
-//     {item:{id:"rs_n", type:"reasoning"}}
+//     {item:{id:"rs_n", type:"reasoning", status:"in_progress", summary:[]}},
+//     then response.reasoning_summary_part.added {item_id, output_index,
+//     summary_index:0, part:{type:"summary_text", text:""}}
 //   - Delta(text) → response.output_text.delta
 //     {item_id, output_index, content_index:0, delta}
 //   - Delta(thinking) → response.reasoning_summary_text.delta
 //     {item_id, output_index, summary_index:0, delta}
 //   - Delta(tool_input) → response.function_call_arguments.delta
 //     {item_id, output_index, delta}
-//   - BlockStop → response.output_item.done with the completed item
+//   - BlockStop(text) → response.output_text.done {item_id, output_index,
+//     content_index:0, text}, then one
+//     response.output_text.annotation.added per citation the BlockStop
+//     carries ({item_id, output_index, content_index:0, annotation_index,
+//     annotation:{type:"url_citation", url, title, start_index, end_index}}),
+//     then response.content_part.done with the assembled part, then
+//     response.output_item.done with the completed item
+//   - BlockStop(tool_use) → response.function_call_arguments.done with the
+//     assembled arguments string, then response.output_item.done
+//   - BlockStop(server_tool_use web_search) → response.output_item.done, then
+//     response.web_search_call.completed {item_id, output_index}
+//   - BlockStop(thinking) → response.reasoning_summary_text.done
+//     {item_id, output_index, summary_index:0, text}, then
+//     response.reasoning_summary_part.done with the assembled part, then
+//     response.output_item.done
+//   - BlockStop(other) → response.output_item.done with the completed item
 //   - MessageDelta → response.completed with the FULL final snapshot:
 //     status:"completed", usage mapped from IR
 //     {input_tokens, output_tokens, output_tokens_details:{reasoning_tokens},
@@ -107,13 +132,14 @@ type responsesStreamEncoder struct {
 
 // responsesEncItem is one tracked output item on the encoder side.
 type responsesEncItem struct {
-	wireID   string // minted wire item id (msg_n / fc_n / rs_n / ws_n)
-	kind     string // "message" | "function_call" | "reasoning" | "web_search_call"
-	callID   string // function_call only
-	name     string // function_call only
-	query    string // web_search_call only: the action's search query
-	text     string // accumulated text for message/reasoning items
-	outputIx int    // output_index on the wire
+	wireID      string          // minted wire item id (msg_n / fc_n / rs_n / ws_n)
+	kind        string          // "message" | "function_call" | "reasoning" | "web_search_call"
+	callID      string          // function_call only
+	name        string          // function_call only
+	query       string          // web_search_call only: the action's search query
+	text        string          // accumulated text for message/reasoning items
+	annotations []ir.Annotation // message items only: citations of the text
+	outputIx    int             // output_index on the wire
 }
 
 // NewResponsesStreamEncoder returns the OpenAI Responses-API SSE stream
@@ -162,15 +188,25 @@ func (e *responsesStreamEncoder) Write(ctx context.Context, ev ir.StreamEvent) e
 	switch ev.Type {
 	case ir.Start:
 		if ev.Response != nil {
-			if !e.idFixed {
+			if !e.idFixed && ev.Response.ID != "" {
 				e.id = ev.Response.ID
 			}
 			e.model = ev.Response.Model
 		}
+		// An upstream that names no response (native Ollama's wire has no id
+		// field) still owes the client an addressable one — the HTTP history
+		// keys the turn by it. A transport-minted id (WebSocket, idFixed) and
+		// a set upstream id are relayed verbatim.
+		if !e.idFixed && e.id == "" {
+			e.id = translate.MintID("resp_")
+		}
 		if e.createdAt == 0 {
 			e.createdAt = time.Now().Unix()
 		}
-		return e.emitEvent("response.created", e.createdSnapshot())
+		if err := e.emitEvent("response.created", e.progressSnapshot("response.created")); err != nil {
+			return err
+		}
+		return e.emitEvent("response.in_progress", e.progressSnapshot("response.in_progress"))
 	case ir.BlockStart:
 		return e.emitBlockStart(ev)
 	case ir.Delta:
@@ -236,7 +272,10 @@ func (e *responsesStreamEncoder) emitBlockStart(ev ir.StreamEvent) error {
 		item.wireID = fmt.Sprintf("msg_%d", ix)
 		item.kind = "message"
 		e.openItems = append(e.openItems, item)
-		return e.emitEvent("response.output_item.added", e.outputItemAddedMessage(item))
+		if err := e.emitEvent("response.output_item.added", e.outputItemAddedMessage(item)); err != nil {
+			return err
+		}
+		return e.emitEvent("response.content_part.added", e.contentPartEvent("response.content_part.added", item, ""))
 	case ir.ToolCallPart:
 		item.wireID = fmt.Sprintf("fc_%d", ix)
 		item.kind = "function_call"
@@ -254,7 +293,13 @@ func (e *responsesStreamEncoder) emitBlockStart(ev ir.StreamEvent) error {
 		item.wireID = fmt.Sprintf("rs_%d", ix)
 		item.kind = "reasoning"
 		e.openItems = append(e.openItems, item)
-		return e.emitEvent("response.output_item.added", e.outputItemAddedReasoning(item))
+		if err := e.emitEvent("response.output_item.added", e.outputItemAddedReasoning(item)); err != nil {
+			return err
+		}
+		// The summary part opens before its first delta (streaming-events
+		// reference, accessed 2026-12-15).
+		return e.emitEvent("response.reasoning_summary_part.added",
+			e.reasoningSummaryPartEvent("response.reasoning_summary_part.added", item, ""))
 	case ir.ServerToolUsePart:
 		if p.Name != "web_search" {
 			// web_fetch and friends have no item type this wire defines
@@ -270,7 +315,17 @@ func (e *responsesStreamEncoder) emitBlockStart(ev ir.StreamEvent) error {
 		item.kind = "web_search_call"
 		item.query = in.Query
 		e.openItems = append(e.openItems, item)
-		return e.emitEvent("response.output_item.added", e.outputItemAddedSearch(item))
+		if err := e.emitEvent("response.output_item.added", e.outputItemAddedSearch(item)); err != nil {
+			return err
+		}
+		// The search lifecycle progresses while the call is open: initiated,
+		// then executing (streaming-events reference, accessed 2026-12-15).
+		if err := e.emitEvent("response.web_search_call.in_progress",
+			e.webSearchCallEvent("response.web_search_call.in_progress", item)); err != nil {
+			return err
+		}
+		return e.emitEvent("response.web_search_call.searching",
+			e.webSearchCallEvent("response.web_search_call.searching", item))
 	default:
 		// Unknown part kind: keep an index slot so later IR indices still
 		// line up (deltas address openItems by the IR index), and relay as
@@ -332,11 +387,58 @@ func (e *responsesStreamEncoder) emitBlockStop(ev ir.StreamEvent) error {
 		// A closed slot or an unrepresentable part: nothing to emit.
 		return e.emitComment("")
 	}
+	item.annotations = ev.Annotations
+	if item.kind == "message" {
+		// The text is final once its block closes: close the text and its
+		// part before the item, with the citations between
+		// (developers.openai.com/api/reference/resources/responses/
+		// streaming-events, accessed 2026-12-15).
+		if err := e.emitEvent("response.output_text.done", e.outputTextDone(item)); err != nil {
+			return err
+		}
+		for i, ann := range item.annotations {
+			if err := e.emitEvent("response.output_text.annotation.added",
+				e.annotationAdded(item, i, ann)); err != nil {
+				return err
+			}
+		}
+		if err := e.emitEvent("response.content_part.done", e.contentPartEvent("response.content_part.done", item, item.text)); err != nil {
+			return err
+		}
+	}
+	if item.kind == "function_call" {
+		// The arguments are final once the call closes: finalize them before
+		// the item (streaming-events reference, accessed 2026-12-15).
+		if err := e.emitEvent("response.function_call_arguments.done", e.functionCallArgumentsDone(item)); err != nil {
+			return err
+		}
+	}
+	if item.kind == "reasoning" {
+		// The summary is final once its block closes: close the text and its
+		// part before the item (streaming-events reference, accessed
+		// 2026-12-15).
+		if err := e.emitEvent("response.reasoning_summary_text.done", e.reasoningSummaryTextDone(item)); err != nil {
+			return err
+		}
+		if err := e.emitEvent("response.reasoning_summary_part.done",
+			e.reasoningSummaryPartEvent("response.reasoning_summary_part.done", item, item.text)); err != nil {
+			return err
+		}
+	}
 	// Move to completed for the final output array.
 	e.completedItems = append(e.completedItems, item)
 	// Close the slot; leave a nil placeholder so indices stay stable.
 	e.openItems[ev.Index] = nil
-	return e.emitEvent("response.output_item.done", e.outputItemDone(item))
+	if err := e.emitEvent("response.output_item.done", e.outputItemDone(item)); err != nil {
+		return err
+	}
+	if item.kind == "web_search_call" {
+		// The call is complete once its item is final (streaming-events
+		// reference, accessed 2026-12-15).
+		return e.emitEvent("response.web_search_call.completed",
+			e.webSearchCallEvent("response.web_search_call.completed", item))
+	}
+	return nil
 }
 
 // emitCompleted maps a MessageDelta onto the terminal snapshot event: the
@@ -384,17 +486,17 @@ func (e *responsesStreamEncoder) emitCompleted(ev ir.StreamEvent) error {
 
 // ---- snapshot builders ----
 
-// createdSnapshot builds the response.created payload: full snapshot with
-// status in_progress and usage null.
-func (e *responsesStreamEncoder) createdSnapshot() string {
+// progressSnapshot builds the response.created / response.in_progress payload:
+// full snapshot with status in_progress and usage null (fixture lines 2, 5).
+func (e *responsesStreamEncoder) progressSnapshot(eventType string) string {
 	resp := e.baseSnapshot("in_progress")
-	resp.Usage = nil // response.created carries usage:null (fixture line 2)
+	resp.Usage = nil // both progress events carry usage:null
 	resp.Output = []responsesWireItem{}
 	raw, _ := json.Marshal(struct {
 		Type     string           `json:"type"`
 		Response *respEncSnapshot `json:"response"`
 	}{
-		Type:     "response.created",
+		Type:     eventType,
 		Response: resp,
 	})
 	return string(raw)
@@ -414,7 +516,7 @@ func (e *responsesStreamEncoder) buildCompletedOutput() []responsesWireItem {
 				Status: "completed",
 				Role:   "assistant",
 				Content: &responsesWireContent{
-					Parts: []responsesWirePart{outputTextPart(item.text)},
+					Parts: []responsesWirePart{outputTextPart(item.text, item.annotations)},
 				},
 			})
 		case "function_call":
@@ -628,6 +730,109 @@ func (e *responsesStreamEncoder) outputItemAddedReasoning(item *responsesEncItem
 	return string(raw)
 }
 
+// webSearchCallEvent builds the web_search_call lifecycle events
+// (in_progress / searching / completed) addressing the search item by
+// item_id + output_index; emitEvent stamps the sequence_number.
+func (e *responsesStreamEncoder) webSearchCallEvent(eventType string, item *responsesEncItem) string {
+	raw, _ := json.Marshal(struct {
+		Type        string `json:"type"`
+		ItemID      string `json:"item_id"`
+		OutputIndex int    `json:"output_index"`
+	}{
+		Type:        eventType,
+		ItemID:      item.wireID,
+		OutputIndex: item.outputIx,
+	})
+	return string(raw)
+}
+
+// contentPartEvent builds response.content_part.added / .done for a message
+// item's single output_text part.
+func (e *responsesStreamEncoder) contentPartEvent(eventType string, item *responsesEncItem, text string) string {
+	raw, _ := json.Marshal(struct {
+		Type         string            `json:"type"`
+		ItemID       string            `json:"item_id"`
+		OutputIndex  int               `json:"output_index"`
+		ContentIndex int               `json:"content_index"`
+		Part         responsesWirePart `json:"part"`
+	}{
+		Type:         eventType,
+		ItemID:       item.wireID,
+		OutputIndex:  item.outputIx,
+		ContentIndex: 0,
+		Part:         outputTextPart(text, item.annotations),
+	})
+	return string(raw)
+}
+
+// annotationAdded builds response.output_text.annotation.added for one
+// citation of a message item's output_text part (streaming-events reference
+// and openai-openapi 2.3.0 ResponseOutputTextAnnotationAddedEvent, accessed
+// 2026-12-15). annotation_index orders the citations within the part.
+func (e *responsesStreamEncoder) annotationAdded(item *responsesEncItem, index int, a ir.Annotation) string {
+	raw, _ := json.Marshal(struct {
+		Type            string                  `json:"type"`
+		ItemID          string                  `json:"item_id"`
+		OutputIndex     int                     `json:"output_index"`
+		ContentIndex    int                     `json:"content_index"`
+		AnnotationIndex int                     `json:"annotation_index"`
+		Annotation      responsesWireAnnotation `json:"annotation"`
+	}{
+		Type:            "response.output_text.annotation.added",
+		ItemID:          item.wireID,
+		OutputIndex:     item.outputIx,
+		ContentIndex:    0,
+		AnnotationIndex: index,
+		Annotation: responsesWireAnnotation{
+			Type:       "url_citation",
+			URL:        a.URL,
+			Title:      a.Title,
+			StartIndex: a.Start,
+			EndIndex:   a.End,
+		},
+	})
+	return string(raw)
+}
+
+// outputTextDone builds response.output_text.done with the assembled text of
+// the item (logprobs is schema-required on the event; the IR does not track
+// token logprobs, so it carries the empty array).
+func (e *responsesStreamEncoder) outputTextDone(item *responsesEncItem) string {
+	raw, _ := json.Marshal(struct {
+		Type         string            `json:"type"`
+		ItemID       string            `json:"item_id"`
+		OutputIndex  int               `json:"output_index"`
+		ContentIndex int               `json:"content_index"`
+		Text         string            `json:"text"`
+		Logprobs     []json.RawMessage `json:"logprobs"`
+	}{
+		Type:         "response.output_text.done",
+		ItemID:       item.wireID,
+		OutputIndex:  item.outputIx,
+		ContentIndex: 0,
+		Text:         item.text,
+		Logprobs:     []json.RawMessage{},
+	})
+	return string(raw)
+}
+
+// functionCallArgumentsDone builds response.function_call_arguments.done with
+// the complete assembled arguments string.
+func (e *responsesStreamEncoder) functionCallArgumentsDone(item *responsesEncItem) string {
+	raw, _ := json.Marshal(struct {
+		Type        string `json:"type"`
+		ItemID      string `json:"item_id"`
+		OutputIndex int    `json:"output_index"`
+		Arguments   string `json:"arguments"`
+	}{
+		Type:        "response.function_call_arguments.done",
+		ItemID:      item.wireID,
+		OutputIndex: item.outputIx,
+		Arguments:   item.text,
+	})
+	return string(raw)
+}
+
 func (e *responsesStreamEncoder) textDelta(item *responsesEncItem, text string) string {
 	raw, _ := json.Marshal(struct {
 		Type         string `json:"type"`
@@ -666,6 +871,44 @@ func (e *responsesStreamEncoder) reasoningDelta(item *responsesEncItem, text str
 	return string(raw)
 }
 
+// reasoningSummaryPartEvent builds response.reasoning_summary_part.added /
+// .done for a reasoning item's single summary part.
+func (e *responsesStreamEncoder) reasoningSummaryPartEvent(eventType string, item *responsesEncItem, text string) string {
+	raw, _ := json.Marshal(struct {
+		Type         string            `json:"type"`
+		ItemID       string            `json:"item_id"`
+		OutputIndex  int               `json:"output_index"`
+		SummaryIndex int               `json:"summary_index"`
+		Part         responsesWirePart `json:"part"`
+	}{
+		Type:         eventType,
+		ItemID:       item.wireID,
+		OutputIndex:  item.outputIx,
+		SummaryIndex: 0,
+		Part:         responsesWirePart{Type: "summary_text", Text: text},
+	})
+	return string(raw)
+}
+
+// reasoningSummaryTextDone builds response.reasoning_summary_text.done with
+// the assembled summary text.
+func (e *responsesStreamEncoder) reasoningSummaryTextDone(item *responsesEncItem) string {
+	raw, _ := json.Marshal(struct {
+		Type         string `json:"type"`
+		ItemID       string `json:"item_id"`
+		OutputIndex  int    `json:"output_index"`
+		SummaryIndex int    `json:"summary_index"`
+		Text         string `json:"text"`
+	}{
+		Type:         "response.reasoning_summary_text.done",
+		ItemID:       item.wireID,
+		OutputIndex:  item.outputIx,
+		SummaryIndex: 0,
+		Text:         item.text,
+	})
+	return string(raw)
+}
+
 func (e *responsesStreamEncoder) toolInputDelta(item *responsesEncItem, fragment string) string {
 	raw, _ := json.Marshal(struct {
 		Type        string `json:"type"`
@@ -691,7 +934,7 @@ func (e *responsesStreamEncoder) outputItemDone(item *responsesEncItem) string {
 	case "message":
 		wireItem.Role = "assistant"
 		wireItem.Content = &responsesWireContent{
-			Parts: []responsesWirePart{outputTextPart(item.text)},
+			Parts: []responsesWirePart{outputTextPart(item.text, item.annotations)},
 		}
 	case "function_call":
 		wireItem.CallID = item.callID

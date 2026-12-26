@@ -125,13 +125,18 @@ fix lands with its fixture, matrix row, test and this entry's update.
     Responses usage detail objects (`cached_tokens` / `cache_write_tokens` /
     `reasoning_tokens`) ride explicit zeros the same way. Upstream-reported
     values are mapped through the IR and echoed verbatim.
-12. **Text citations on a replayed assistant block** — the `citations` key
-    carries two shapes: an array on a text block (a client replaying an
-    earlier answer) and the config object `{"enabled":true}` on a document or
-    server-tool definition. Both decode; the array is accepted and the text
-    forwards without it (the IR has no citation field), while the config
-    object still sets `ServerTool.CitationsEnabled`. Pinning the object shape
-    used to fail the whole request with a 500.
+12. **Text citations** — the Anthropic `citations` key carries two shapes: an
+    array on a text block (a client replaying an earlier answer) and the
+    config object `{"enabled":true}` on a document or server-tool definition.
+    Both decode; the replayed array is accepted and the text forwards without
+    it, while the config object still sets `ServerTool.CitationsEnabled`.
+    `TextPart.Annotations` is a different thing: it carries only the citations
+    the proxy itself resolved while serving the request — every address of a
+    web search result or fetched page (the web tools the proxy answered) that
+    appears in an answer's text, at its character span (start inclusive, end
+    exclusive). The OpenAI Responses wire renders them; the other protocols
+    drop the field without touching their wire. Pinning the object shape used
+    to fail the whole request with a 500.
 13. **Tool calls without an id** — native Ollama's `tool_calls` carry no id.
     The official client-facing objects all require one, so the emission mints
     `call_<n>` (OpenAI chat document, Responses `call_id`) or `toolu_<n>`
@@ -139,6 +144,16 @@ fix lands with its fixture, matrix row, test and this entry's update.
     the minted id as `tool_call_id` / `tool_use_id` and the loop stays closed.
     The canonical Anthropic `content_block_start` stream block already carried
     an explicit `"id"` member, so streaming needs no mint.
+14. **Message/response ids on a stream with no upstream id** — native
+    Ollama's stream carries no message id. Each client-facing writer mints
+    one with its own prefix (`chatcmpl-`, `resp_`, `msg_`) from 12 random
+    bytes, keeps it on every following event and terminal snapshot, and
+    relays a set id (an upstream's, or a transport's own per-connection
+    mint) verbatim; the emulator opens its streams with no id at all, so
+    each wire names them with its own prefix. The Responses HTTP surface
+    stores the turn under the id it put on the wire, so
+    `previous_response_id` resolves. The native Ollama response object
+    defines no id member, so nothing is minted there.
 
 ## Request-side mapping
 
@@ -169,7 +184,7 @@ fabricated caption shared by every file id.
 | Cache markers | — | — | `cache_control`, forwarded verbatim |
 | Recorded gateway controls (Claude Code 2.1.337 fixtures) | `output_config.effort` rides the request's effort intent and reaches an OpenAI target as `reasoning_effort` — the gateway's own knob, never swept away by a thinking policy (traced as a `compat_policy` event); `context_management` edits are accepted: the recorded `clear_thinking_20251015` with `keep: all` is the no-op the trace names as such, any other keep traces as not-served and the request runs unchanged; a tool's `defer_loading` flag survives an Anthropic→Anthropic round trip and is dropped (with `UnknownBlockPart`, see below) on a crossing; content blocks the IR does not model (`tool_reference` in a ToolSearch result, recorded verbatim) ride a same-protocol round trip byte-exact and drop with the result's text on a crossing | the same crossing behavior | the same passthrough semantics |
 | `thinking.display` | recorded (`omitted` / `summarized`); `omitted` blanks the answer's thinking text to the client — the thinking block stays with empty text and its signature (verified against the shipped CLI: an empty-text thinking block with a signature is accepted, answered, never retried); `summarized` and the default keep the trace text | text as the target produced it | the display-mapped output |
-| Server tools | — | web search: the Responses `web_search_call` item (`id`, `status`, `action{type:"search",query}`; stream: added→done→completed snapshot; results ride annotations, never the item) | `server_tool_use` blocks, and dated `web_search_*` / `web_fetch_*` definitions whose stable identity is the family name |
+| Server tools | — | web search: the Responses `web_search_call` item (`id`, `status`, `action{type:"search",query}`; stream: item added → `web_search_call.in_progress` → `.searching` → item done → `.completed`; results ride annotations, never the item) | `server_tool_use` blocks, and dated `web_search_*` / `web_fetch_*` definitions whose stable identity is the family name |
 | Request retention | — | `store: false` is always encoded: the proxy never asks an upstream to retain a request, and the ChatGPT/Codex backend rejects a body that leaves the field unset (codex-rs `ResponsesApiRequest.store`, fixture `openai-codex/responses-request.json`) | — |
 | Request streaming | — | `stream: true` is required by the ChatGPT/Codex backend: a body that omits it is answered `400 {"detail":"Stream must be set to true"}` (observed live 2026-10-17; codex-rs always sets it, fixture `openai-codex/responses-request.json`). The codex provider encodes it unconditionally, and its non-streaming callers — routing's non-stream dispatch, image captioning, the Models-page test — are served by an internally streamed round trip assembled into one response | — |
 
@@ -186,9 +201,9 @@ every supported upstream.
 ## Response-side mapping
 | Concept | OpenAI Chat | OpenAI Responses | Anthropic |
 |---|---|---|---|
-| Text | `choices[0].message.content` | `output_text` parts of a message item | `text` block |
-| Tool call | `tool_calls[]`, with `finish_reason: tool_calls` | function-call item | `tool_use` block, with `stop_reason: tool_use` |
-| Thinking | `reasoning` / `reasoning_content` on the message, decoded into a thinking part; the chat encoder has no thinking channel | reasoning item | thinking block with its opaque signature |
+| Text | `choices[0].message.content` | `output_text` parts of a message item; stream: item added → content part added → `output_text.delta`×N → `output_text.done` → `output_text.annotation.added`×N (one per citation the proxy resolved against the web sources it answered for the request; `url_citation` with `start_index`/`end_index` character offsets) → content part done → item done (streaming-events reference and openai-openapi 2.3.0 `ResponseOutputTextAnnotationAddedEvent`/`UrlCitationBody`, accessed 2026-12-15); the completed snapshot and the non-streaming `output_text` part carry the same `annotations` array | `text` block |
+| Tool call | `tool_calls[]`, with `finish_reason: tool_calls` | function-call item; stream: item added → `function_call_arguments.delta`×N → `function_call_arguments.done` (the assembled arguments string) → item done (streaming-events reference, accessed 2026-12-15) | `tool_use` block, with `stop_reason: tool_use` |
+| Thinking | `reasoning` / `reasoning_content` on the message, decoded into a thinking part; the chat encoder has no thinking channel | reasoning item; stream: item added → `reasoning_summary_part.added` → `reasoning_summary_text.delta`×N → `reasoning_summary_text.done` → `reasoning_summary_part.done` → item done (streaming-events reference, accessed 2026-12-15) | thinking block with its opaque signature |
 | Stop reason | `finish_reason` | `status` on the terminal snapshot (`response.incomplete` with `incomplete_details.reason:"max_output_tokens"` for a max-tokens stop — the streaming reference's terminal shape; accessed 2026-12-06) | `stop_reason` |
 | Usage | `prompt_tokens` / `completion_tokens` / `total_tokens` — always emitted (zeros explicit, like the streaming usage chunk; catalog №11) | usage on the terminal `response.completed` event, detail objects always present (`cached_tokens`+`cache_write_tokens`, `reasoning_tokens`) | `input_tokens` / `output_tokens`, plus the cache counters and the `server_tool_use` web-request counters, the `cache_creation` TTL breakdown, `output_tokens_details` and the serving metadata strings (catalog №11) |
 
@@ -208,7 +223,7 @@ IR does not track, rendered with the references' own neutral values:
 | Surface (ir.Response → wire) | Always-present members | Neutral value when untracked |
 |---|---|---|
 | OpenAI Chat `chat.completion` | `created`, per-choice `logprobs`, usage totals | `created` minted at encode; `logprobs: null`; usage zeros |
-| OpenAI Responses `response` (document and stream snapshots) | `access_programs`, `created_at`, `error`, `incomplete_details`, `instructions`, `tools`, `parallel_tool_calls`, `metadata`, `tool_choice`, `temperature`, `top_p`; item ids; output_text `annotations`/`logprobs`; usage detail objects | null / minted at encode / `[]` / `"auto"` / `1.0` / `true` / `{}` / `[]` — exactly the streaming snapshots' values |
+| OpenAI Responses `response` (document and stream snapshots) | `access_programs`, `created_at`, `error`, `incomplete_details`, `instructions`, `tools`, `parallel_tool_calls`, `metadata`, `tool_choice`, `temperature`, `top_p`; item ids; output_text `annotations` (the proxy-resolved web citations) / `logprobs`; usage detail objects | null / minted at encode / `[]` / `"auto"` / `1.0` / `true` / `{}` / `[]` — exactly the streaming snapshots' values |
 | Anthropic Message (document and `message_start`) | `container`, `stop_details`, `diagnostics`, `stop_sequence`, the usage sub-objects and serving strings | explicit nulls; `stop_sequence` rides the IR; serving `standard`/`standard`/`global` (reference defaults) with upstream-reported values echoed through the IR |
 
 ## Known degradations

@@ -195,6 +195,13 @@ func (e *streamEncoder) encode(ev ir.StreamEvent) ([]wireEvent, error) {
 		if ev.Response != nil {
 			resp = *ev.Response
 		}
+		// An upstream that names no message (native Ollama's wire has no id
+		// field) still owes the client an addressable one; a set id — an
+		// upstream's or a transport's own per-connection mint — is relayed
+		// verbatim.
+		if resp.ID == "" {
+			resp.ID = translate.MintID("msg_")
+		}
 		name, data, err := marshal(wireStartEvent{Type: "message_start", Message: wireStartMessage{
 			ID:      resp.ID,
 			Type:    "message",
