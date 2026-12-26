@@ -89,7 +89,6 @@ error shape, streaming events, and the exact sources with their revisions.
 | What does a per-model compatibility setting do? | [Model compatibility](reference/model-compat.md) |
 | What is in a `route_trace`, and which versions exist? | [Route trace](reference/route-trace.md) |
 | How are wire facts captured and tested? | [Golden fixtures](../testdata/golden/README.md) |
-| What does this release provide? | [v0.1.0 release notes](release-notes-v0.1.0.md) |
 | How do I run a release? | [Release checklist](release-checklist.md) |
 | Where are the vendor wire facts and their sources? | [Research notes](research/README.md) |
 
