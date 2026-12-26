@@ -666,3 +666,25 @@ func TestDeleteProvider_MovesGroupModelsToTheRemainingRow(t *testing.T) {
 		t.Errorf("the last row's models must not outlive the provider: %v", err)
 	}
 }
+
+// The custom-openai type entry is hidden from the console catalog (a custom
+// provider is created through its own form), so the console could not repair
+// an account created or viewed through the type surfaces; both routes refuse
+// the type, like an unknown one.
+func TestHiddenType_TypeRouteRefused(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	w := e.authedCall(t, http.MethodGet, "/api/admin/provider-types/custom-openai", "", s)
+	assertStatus(t, w, http.StatusNotFound, "read the hidden type")
+	w = e.authedCall(t, http.MethodPost, "/api/admin/provider-types/custom-openai/accounts",
+		`{"name":"Acc","api_key":"k"}`, s)
+	assertStatus(t, w, http.StatusNotFound, "create an account under the hidden type")
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("the refused create left %d provider row(s) behind", len(rows))
+	}
+}

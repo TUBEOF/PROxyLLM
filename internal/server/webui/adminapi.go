@@ -1043,7 +1043,11 @@ func (a *AdminAPI) riskAck(w http.ResponseWriter, r *http.Request) {
 // server does not know.
 func (a *AdminAPI) getProviderType(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
-	if _, ok := providerTypeByID(typ); !ok {
+	desc, ok := providerTypeByID(typ)
+	// A type hidden from the catalog (a custom provider is created through
+	// its own form) is not a console-manageable resource either: an account
+	// reached through the type surface could not be repaired in the console.
+	if !ok || desc.Hidden {
 		writeError(w, http.StatusNotFound, "unknown provider type")
 		return
 	}
@@ -1155,7 +1159,10 @@ func (a *AdminAPI) putProviderTypeSettings(w http.ResponseWriter, r *http.Reques
 func (a *AdminAPI) postProviderTypeAccount(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
 	desc, ok := providerTypeByID(typ)
-	if !ok {
+	// A type hidden from the catalog has no console-managed forms either: an
+	// account created here (no tag, no endpoint of its own, nothing the type
+	// settings could fill) is dead state the console cannot repair.
+	if !ok || desc.Hidden {
 		writeError(w, http.StatusNotFound, "unknown provider type")
 		return
 	}
