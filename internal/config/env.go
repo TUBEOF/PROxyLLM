@@ -24,6 +24,11 @@ func applyEnv(cfg *Config) (*Config, error) {
 	if v, ok := os.LookupEnv("DATABASE_URL"); ok {
 		cfg.Storage.URL = v
 	}
+	// Like DATABASE_URL, the Redis URL is environment-only: it can embed a
+	// password, so the config file must never carry it.
+	if v, ok := os.LookupEnv("REDIS_URL"); ok {
+		cfg.Cache.URL = v
+	}
 	if v, ok := os.LookupEnv("PROXYLLM_MASTER_KEY_PATH"); ok {
 		cfg.Storage.MasterKeyPath = v
 	}
