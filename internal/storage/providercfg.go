@@ -203,11 +203,11 @@ func (s *Store) DeleteProvider(ctx context.Context, id, reassignTo string) error
 		// same model identity, and the deleted row's version survives below.
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM models
-			WHERE provider_id = ? AND id IN (SELECT id FROM models WHERE provider_id = ?)`,
+			WHERE provider_id = $1 AND id IN (SELECT id FROM models WHERE provider_id = $2)`,
 			reassignTo, id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE models SET provider_id = ? WHERE provider_id = ?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE models SET provider_id = $1 WHERE provider_id = $2`,
 			reassignTo, id); err != nil {
 			return err
 		}
@@ -239,7 +239,7 @@ func (s *Store) DeleteProvider(ctx context.Context, id, reassignTo string) error
 // model-identity tag in the same transaction: a tag lives inside the
 // config blob, so a UNIQUE column cannot express it. The guard scans the
 // sibling rows of the same provider type inside one immediate transaction
-// — SQLite admits one writer at a time — and refuses a tag any of them
+// and refuses a tag any of them
 // already carries (rows in exempt belong to the same provider group and
 // are skipped). Two parallel same-tag calls can therefore never both store
 // a row: the loser gets ErrConflict, never a silent duplicate.
@@ -262,7 +262,15 @@ func (s *Store) PutProviderTagExclusive(ctx context.Context, p Provider, exempt 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id, config FROM providers WHERE type = ?`, p.Type)
+	// The sibling scan alone cannot serialize two parallel guards on
+	// PostgreSQL: both read the siblings before either commits. The advisory
+	// lock keys the guard on the provider type, so the losers re-read and
+	// take ErrConflict instead of double-storing the tag.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, p.Type); err != nil {
+		return err
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, config FROM providers WHERE type = $1`, p.Type)
 	if err != nil {
 		return err
 	}
@@ -293,7 +301,7 @@ func (s *Store) PutProviderTagExclusive(ctx context.Context, p Provider, exempt 
 	_ = rows.Close()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO providers (id, type, name, config) VALUES (?, ?, ?, ?)
+		INSERT INTO providers (id, type, name, config) VALUES ($1, $2, $3, $4)
 		ON CONFLICT(id) DO UPDATE SET
 			type   = excluded.type,
 			name   = excluded.name,
