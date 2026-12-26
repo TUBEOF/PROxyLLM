@@ -12,13 +12,13 @@ Working markup: `design/examples/components.html`.
 |---|---|
 | `.appshell` | two-column grid: sidebar + content, `min-height: 100vh` |
 | `.sidebar`, `.sidebar.collapsed` | 240px rail, 64px icon-only; sticky, full height, glass, 1px right border |
-| `.sidebar-brand` | the accent dot + the wordmark; the row is 72px and is a link to `/` |
-| `.sidebar-section` | a nav group label (`Monitor`, `Configuration`, `Access`) |
+| `.sidebar-brand` | the neutral brand dot + the wordmark; the row is 72px and is a link to `/` |
+| `.sidebar-section` | a task-group label: `Monitor` (Overview, Logs, Quota), `Configuration` (Providers, Models, Routing), `Access` (API keys, Connect a CLI) |
 | `.sidebar-link`, `.sidebar-link.active` | a nav item: icon + label, accent left indicator when active |
 | `.content` | the routed area under the topbar |
 | `.topbar` | 72px sticky glass bar: collapse toggle, actions on the right |
 | `.avatar`, `.iconbtn` | round 36px buttons; `.avatar` opens the user menu |
-| `.user-menu`, `.user-menu-head`, `.user-menu-name`, `.user-menu-item`, `.user-menu-signout` | the account menu: identity, `Account settings`, `Sign out` (warn colour) |
+| `.user-menu`, `.user-menu-head`, `.user-menu-name`, `.user-menu-item`, `.user-menu-signout` | the account menu: identity, `Account settings`, `Sign out` (an action, so it keeps the text colour) |
 | `.collapse-toggle` | the sidebar toggle inside the topbar |
 
 ## Page frame
@@ -30,7 +30,7 @@ Working markup: `design/examples/components.html`.
 | `.widget`, `.widget-head`, `.widget-head .title`, `.widget-body` | the content unit: glass card, header with title and actions, body |
 | `.filterbar`, `.seg`, `.select`, `.filter-input` | segmented filter, selects and text filters above a table |
 | `.table-toolbar`, `.count`, `.pg-nav` | the row above a table: count on the left, page size and paging on the right |
-| `.table-wrap`, `.table-scroll`, `.table` | the glass table container; the scroll wrapper keeps a wide table inside the page |
+| `.table-wrap`, `.table-tools`, `.table-search`, `.table-filters`, `.table-count`, `.table-scroll`, `.table` | the long-list pattern: glass card, search/filter row, then the scroll wrapper that owns the horizontal axis and keeps a wide table inside the page; `--table-max-height` keeps the sticky head visible |
 
 ## Data display
 
@@ -41,15 +41,15 @@ Working markup: `design/examples/components.html`.
 | `.badge`, `.badge.up/.warn/.down/.paused/.info`, `.b-dot` | a status badge with a coloured dot; `.b-dot-spin` pulses while a request runs |
 | `.status-dot`, `.mini`, `.status-grid` | dot indicator, tile grid of statuses |
 | `.health`, `.health-ring`, `.health-num`, `.health-lab` | the health score ring |
-| `.spark`, `.spark-area`, `.spark-line`, `.spark-pt` | a sparkline: filled area, accent line, last point |
+| `.spark`, `.spark-area`, `.spark-line`, `.spark-pt` | a sparkline: filled area, neutral line, last point |
 | `.bars`, `.bar-row`, `.bar-lab`, `.bar-val`, `.bar-track`, `.bar-fill`, `.bar-fill.alt` | horizontal bars; `.alt` is the neutral comparison series |
 | `.ring`, `.ring-track`, `.ring-seg` | a donut |
 | `.usage-summary`, `.usage-summary-tile`, `.usage-summary-foot` | the Quota page's three honest totals (accounts, reporting, cooling) |
 | `.usage-group`, `.usage-group-head`, `.usage-group-title`, `.usage-group-note`, `.usage-group-grid` | provider-type grouping with a live/source note and a responsive card grid |
 | `.usage-card`, `.usage-card-head`, `.usage-card-title`, `.usage-card-meta`, `.usage-card-actions` | one Quota account card: name/type/health badges, pool switch, "updated …" meta, actions |
 | `.usage-meter`, `.usage-meter-head`, `.usage-meter-label`, `.usage-meter-value`, `.usage-meter-track`, `.usage-meter-fill`, `.usage-meter-note`, `.usage-meter-reset`, `.usage-meter-unlimited` | one limit window as a horizontal **remaining** bar: green while there is room, orange in the last half, red under 20%; the reading and reset countdown are text, and `role="meter"` carries `aria-valuenow`/`aria-valuetext` |
-| `.heat`, `.heat-row`, `.heat-cell`, `.heat-legend` | a density heatmap |
-| `.table thead th`, `.table tbody td`, `.table .mono`, `.table .num`, `.table .primary`, `.row-actions` | the data grid: sticky header, 13px/16px cells, mono right-aligned numbers, em dash for absent values, row actions revealed on hover |
+| `.heat`, `.heat-row`, `.heat-cell`, `.heat-legend` | a density heatmap on a neutral ramp |
+| `.table thead th`, `.table tbody td`, `.table .mono`, `.table .num`, `.table .primary`, `.row-actions` | the data grid: sticky header, `--space-4`/`--space-5` cells, mono right-aligned numbers, em dash for absent values, row actions revealed on hover |
 | `.pagination`, `.selbar` | paging; the bulk-selection bar |
 | `.empty`, `.empty-ic`, `.empty-t`, `.empty-h`, `.empty-action` | the honest empty state: an icon circle, a short title, one sentence and a next action; `role="status"` announces it |
 | `.setup-layout`, `.setup-steps`, `.setup-step`, `.setup-step-num`, `.setup-card`, `.setup-presets`, `.setup-key`, `.setup-callout` | the first-run wizard: a 260px step rail (buttons with `aria-current="step"`, completed numbers in `--status-up`), a form card, alias preset checks and the display-once key |
@@ -99,7 +99,7 @@ Both compose the kit's vocabulary:
 | `.child-ops`, `.child-op-list`, `.child-op-open`, `.child-op-detail` | the drawer's list of a request's sub-operations, each opening its own detail |
 | `.raw-trace` | the `<details>` holding the exact stored JSON |
 | `.col-account`, `.col-key`, `.col-model`, `.col-tokens`, `.col-time` | the ellipsising column caps; one line per cell is what keeps the rail's elbow aligned |
-| `.num-ti`, `.num-to`, `.num-cr` | the token triple: input (resting text colour), output (accent), cache-read (info) |
+| `.num-ti`, `.num-to`, `.num-cr` | the token triple: input (resting text colour), output (primary text), cache-read (muted) — a reading, not a status |
 
 ## App-owned components
 

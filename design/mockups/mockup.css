@@ -1,0 +1,88 @@
+/* ============================================================
+   PROxyLLM — page mockups
+   Shared by the five static pages in this directory. The token
+   layer is design/colors_and_type.css; the components are the
+   shipped kit. Nothing here redefines a token or paints a value
+   of its own.
+   ============================================================ */
+
+@import url("../colors_and_type.css");
+@import url("../../webui/src/styles/kit.css");
+
+/* The token layer points @font-face at /fonts/, the path the app
+   serves. A mockup is opened from this directory, so it binds the
+   same self-hosted files by relative path instead. Everything else
+   about the faces is unchanged. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 1 1000;
+  font-display: swap;
+  src: url("../../webui/public/fonts/inter-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("../../webui/public/fonts/plus-jakarta-sans-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../../webui/public/fonts/jetbrains-mono-regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("../../webui/public/fonts/jetbrains-mono-medium.woff2") format("woff2");
+}
+
+/* The page column repeats the app shell's shrink chain: the table
+   scrolls inside .table-scroll, never the page. */
+.page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Provider cards sit on the same auto-fill grid the Providers page
+   composes; the rule is mockup-local because the page owns it. */
+.card-grid {
+  display: grid;
+  gap: var(--space-5);
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+/* Capability chips are facts in a table cell: one wrapping row, with
+   the kit chip's inter-chip margin replaced by the gap. */
+.cap-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.cap-list .chip {
+  margin-left: 0;
+}
+
+/* The setup step title is a heading on the modal-title step; the UA's
+   default h2 size (24px) is not on the type scale. */
+.setup-card h2.title {
+  font-family: var(--font-display);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  color: var(--fg);
+}
+
+/* Off-canvas on a phone, the sidebar floats over the page and must stay
+   readable: it takes the elevated surface the token layer names for a
+   drawer, not the translucent desktop sidebar. */
+@media (max-width: 768px) {
+  .sidebar.mobile-open {
+    background: var(--surface-elevated);
+  }
+}

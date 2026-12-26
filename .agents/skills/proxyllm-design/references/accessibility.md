@@ -14,7 +14,8 @@ ones a change must not break.
   The radio pills use `:has()` the same way.
 - Rows that are buttons ring inside themselves so the ring is not clipped by the
   table: `.log-row-child:focus-visible` and `.child-op-open:focus-visible` use
-  `outline-offset: -2px` with `--status-info`.
+  `outline-offset: -2px` with the action accent (`--accent`). Focus never takes
+  a status tone.
 - `.provider-type-card:focus-visible` and every `.btn` take the accent ring.
 - A row that opens a detail view is reachable by keyboard: `LogRow` sets
   `tabIndex={0}`, `role="button"` and handles `Enter` and `Space` (with
@@ -41,7 +42,8 @@ Measured on the tokens, with the translucent surfaces composited over the canvas
 | `--muted` on `--bg` | 11.4:1 | secondary text |
 | `--neutral-400` on `--bg` | 7.6:1 | widget headers |
 | `--neutral-500` on `--bg` | 4.4:1 | the dimmest text the system uses — AA for large text and UI, not for body copy |
-| `--accent` on `--bg` | 11.0:1 | links, healthy status |
+| `--accent` on `--bg` | 11.0:1 | links and action text |
+| `--status-up` on `--bg` | 8.8:1 | healthy status text |
 | `--status-down` / `--status-warn` / `--status-info` on `--bg` | 4.7:1 / 10.0:1 / 8.4:1 | status text |
 | `--fg` on `--surface` (composited) | 14.9:1 | text on glass |
 | `--muted` on `--surface` (composited) | 11.2:1 | |

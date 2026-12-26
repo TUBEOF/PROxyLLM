@@ -30,13 +30,23 @@ app loads is `webui/src/styles/`.
   reference custom properties or `currentColor`. A value that needs a colour of
   its own earns a token in `design/colors_and_type.css` — added to both copies.
 - **Dark only.** No light theme; nothing reads `prefers-color-scheme: light`.
-- **One chromatic accent.** Green. Status tones (`--status-warn/down/paused/info`)
-  are the only other hues and they carry state, never decoration.
+- **The accent is the action colour.** Green only for actions, links, selected
+  controls and focus; never for status, data, structure or decoration. Status
+  tones (`--status-up/warn/down/paused/info`) carry state only, never an action
+  or a link. Destructive actions use `--action-danger`.
+- **The type scale ends at 13px.** No text renders smaller — chips, log rows,
+  table meta and sidebar labels included.
+- **One spacing scale.** Gaps, padding and margins use `--space-1 … --space-9`;
+  a raw spacing length in the component layer is a defect.
+- **Long lists are tables with search and filters.** `.table-wrap` →
+  `.table-tools` → `.table-scroll` → `.table`; the page never scrolls
+  horizontally, the table's own container does.
 - **Honest data.** A missing value is `—` or an `.empty` state, never a plausible
   number.
 - **Icons are inline SVG** from `webui/src/icons.tsx`; never emoji.
-- **A style refactor must not move a pixel.** `e2e/design-rules.spec.ts` stays
-  green, and the screenshot baselines (rendered in CI) stay unchanged.
+- **A refactor that is not a system change must not move a pixel.**
+  `e2e/design-rules.spec.ts` stays green, and the screenshot baselines (rendered
+  in CI) stay unchanged.
 
 ## Verify a change
 
