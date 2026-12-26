@@ -2127,9 +2127,17 @@ func (a *AdminAPI) putSetting(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) deleteSetting(w http.ResponseWriter, r *http.Request) {
+	// The typed KV state (its write route, see putSetting) is likewise out
+	// of the handwritten keys' reach: a DELETE here cannot drop a state
+	// shape the console owns, such as re-opening a closed onboarding.
+	key := r.PathValue("key")
+	if typedSettingKey(key) {
+		writeError(w, http.StatusBadRequest, "key "+key+" is managed by its own admin API endpoint, not the settings KV")
+		return
+	}
 	// Idempotent by contract (configkv.go): deleting a missing key is a
 	// successful no-op.
-	if err := a.store.DeleteConfigValue(r.Context(), r.PathValue("key")); err != nil {
+	if err := a.store.DeleteConfigValue(r.Context(), key); err != nil {
 		writeStoreError(w, err)
 		return
 	}
