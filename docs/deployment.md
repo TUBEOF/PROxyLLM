@@ -125,7 +125,7 @@ Every release publishes a multi-arch manifest list (amd64 and arm64) to
 GHCR:
 
 ```bash
-docker run -d -p 8080:8080 --user "0:0" -v ./data:/data ghcr.io/tubeof/proxyllm:v2.1.0
+docker run -d -p 8080:8080 --user "0:0" -v ./data:/data ghcr.io/tubeof/proxyllm:v0.1.0
 ```
 
 `:latest` tracks the newest release; a version tag is the reproducible
@@ -141,12 +141,13 @@ directory you created also works with `--user "$(id -u):$(id -g)"`.
 
 ## Binary archives
 
-GitHub Releases also ship per-OS/arch archives (`proxyllm_<os>_<arch>.tar.gz`,
-zip on Windows, with `checksums.txt` beside them). The console is embedded
-in the binary, so there is nothing else to install:
+GitHub Releases also ship per-OS/arch archives
+(`proxyllm_<version>_<os>_<arch>.tar.gz`, zip on Windows, with
+`checksums.txt` beside them). The console is embedded in the binary, so
+there is nothing else to install:
 
 ```bash
-tar -xzf proxyllm_linux_amd64.tar.gz && ./proxyllm
+tar -xzf proxyllm_0.1.0_linux_amd64.tar.gz && ./proxyllm
 ```
 
 ## TLS
