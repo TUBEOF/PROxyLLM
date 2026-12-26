@@ -305,7 +305,7 @@ func persistRateLimits(store *storage.Store, providerID string, rl codex.RateLim
 		}
 		blob.Windows = append(blob.Windows, window)
 	}
-	// Legacy mirrors for the default family (the old session/weekly shape).
+	// Legacy mirrors for the default family (the session/weekly fields).
 	for _, fam := range families {
 		if fam.ID != "" && fam.ID != "codex" {
 			continue

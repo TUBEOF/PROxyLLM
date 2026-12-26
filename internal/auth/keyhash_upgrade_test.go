@@ -46,9 +46,9 @@ func TestCreateClientKey_UsesTheKeyedMacWhenTheStoreHasAMasterKey(t *testing.T) 
 	}
 }
 
-// A row written before this change verifies and is migrated on first use — the
-// upgrade path an existing installation depends on, since the secrets are
-// display-once and cannot be reissued.
+// A row hashed with the legacy Argon2id scheme verifies and is migrated on
+// first use — the upgrade path an existing installation depends on, since the
+// secrets are display-once and cannot be reissued.
 func TestVerifyKey_UpgradesALegacyRowOnFirstUse(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)

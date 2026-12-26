@@ -46,14 +46,13 @@ func TestProviderTypes_Catalog(t *testing.T) {
 		} `json:"types"`
 	}
 	decodeJSON(t, w, &resp)
-	// ADR-010: firecrawl joined the catalog as the first web_tool kind;
-	// ollama-cloud-web is the second (ADR-015 — the same vendor's hosted
-	// web-tool API, a distinct account type from its chat endpoint).
-	// anthropic and ollama-native are native upstream protocols.
-	// ADR-021 removed gemini, openai-responses and openai-decisions;
-	// ADR-022 added anthropic-oauth. custom-openai is hidden: a custom
-	// provider is created per endpoint through its own form, so the type is
-	// no longer a card to pick (pinned in
+	// The catalog is the supported provider set (ADR-021): firecrawl and
+	// ollama-cloud-web are the web_tool kinds (ADR-010, ADR-015 — the same
+	// vendor's hosted web-tool API, a distinct account type from its chat
+	// endpoint); anthropic and ollama-native are native upstream protocols;
+	// anthropic-oauth is the Teams/Enterprise OAuth type (ADR-022).
+	// custom-openai is hidden: a custom provider is created per endpoint
+	// through its own form, so the type has no card (pinned in
 	// TestProviderCatalog_HasNoCustomOpenAIEntry).
 	if len(resp.Types) != 7 {
 		t.Fatalf("catalog has %d types, want 7 (anthropic, anthropic-oauth, ollama-cloud, ollama-native, codex-oauth, firecrawl, ollama-cloud-web)", len(resp.Types))

@@ -360,9 +360,9 @@ func TestSync_PreFeatureSyncedRowReceivesDetection(t *testing.T) {
 // decision slot) receives the detected fact on the next run, and only
 // once: the key's presence ends the backfill.
 // A sync-authored row that predates a provider's capability detection (the
-// Codex case: the old lister wrote tools/vision/thinking false) is repaired
-// on the next run. The backfill upgrades only existing false facts, never
-// invents a missing key, and is idempotent.
+// Codex case: tools/vision/thinking stored as false) is repaired on the next
+// run. The backfill upgrades only existing false facts, never invents a
+// missing key, and is idempotent.
 func TestSync_BackfillsDetectedCapabilitiesIntoStaleRow(t *testing.T) {
 	s := openStore(t, "acc-a")
 	old := `{"code_execution":false,"decision":false,"streaming":true,"thinking":false,` +
@@ -391,8 +391,8 @@ func TestSync_BackfillsDetectedCapabilitiesIntoStaleRow(t *testing.T) {
 	m := mustGet(t, s, "custom-openai/model-x")
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{
 		"streaming": true, "tools": true, "vision": true, "thinking": true,
-		// The stale row carries a decision key from the removed surface
-		// (ADR-021); it is preserved, not rewritten.
+		// The stale row carries a decision key this build does not know; the
+		// backfill preserves it rather than rewriting it.
 		"decision": false, "web_search": false, "web_fetch": false, "code_execution": false,
 	})
 	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 272000})

@@ -1,6 +1,6 @@
 package webui
 
-// Admin usage endpoints (ADR-012, amendment 2026-10-17) — contract tests via
+// Admin usage endpoints (ADR-012) — contract tests via
 // the standard adminenv harness. The Quota page's GET lists every non-web_tool
 // account with its own limit state (the cached scrape blob) and the health
 // snapshot; the refresh endpoint scrapes ONE account on demand (prober
@@ -114,11 +114,10 @@ func TestAccountUsage_CooldownDeadline(t *testing.T) {
 }
 
 // TestAccountUsage_ErrorBlobRendersNoLiveWindows pins the honest-empty path
-// (ADR-012 amendment): a failed scrape persists an error-only blob, and the
-// card must render that error — never "live": {} under two empty bars, which
-// is what the old unconditional Live assignment produced. Seeded local usage
-// rows exist on purpose: they must not surface anywhere on the card, which is
-// exactly what "only the account's limit" means.
+// (ADR-012): a failed scrape persists an error-only blob, and the card must
+// render that error — never "live": {} under two empty bars. Seeded local
+// usage rows exist on purpose: they must not surface anywhere on the card,
+// which is exactly what "only the account's limit" means.
 func TestAccountUsage_ErrorBlobRendersNoLiveWindows(t *testing.T) {
 	e, _ := newUsageEnv(t)
 	s := e.bootstrap(t, "admin")
@@ -213,9 +212,8 @@ func TestAccountUsage_RefreshUnknownAccountIs404(t *testing.T) {
 
 // The Quota list includes web-tool accounts that have a usage probe:
 // Firecrawl's documented credit window is a live reading, and
-// ollama-cloud-web is probe-supported (it was excluded by the old blanket
-// web_tool filter). A type without a probe still gets its card and is
-// marked not refreshable.
+// ollama-cloud-web is probe-supported. A type without a probe still gets its
+// card and is marked not refreshable.
 func TestAccountUsage_IncludesProbedWebToolAccounts(t *testing.T) {
 	e, _ := newUsageEnv(t)
 	s := e.bootstrap(t, "admin")

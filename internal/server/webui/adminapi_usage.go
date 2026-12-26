@@ -1,4 +1,4 @@
-// Admin usage endpoints (ADR-012, amendment 2026-10-17): the Quota page's
+// Admin usage endpoints (ADR-012): the Quota page's
 // backend — cached account usage state and on-demand refresh against the
 // ollama.com settings page. The card shows the account's own limits only;
 // the local usage_daily aggregate does not feed it.
@@ -261,8 +261,7 @@ func (a *AdminAPI) refreshAccountUsage(ctx context.Context, accountID string) Re
 
 // overviewDTO is the Dashboard's single-poll snapshot (live
 // updates): the trailing 14 UTC days of usage plus today's aggregate —
-// one GET replaces the Overview page's multi-request mount and makes the
-// poll trivial.
+// one GET serves the Overview page's mount and keeps the poll trivial.
 type overviewDTO struct {
 	GeneratedAt int64            `json:"generated_at"`
 	Usage       []usageDTO       `json:"usage"`

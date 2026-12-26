@@ -329,9 +329,9 @@ func mapRouteError(err error) (int, string, string) {
 
 	// A homogeneous chain that never produced an HTTP response is a gateway
 	// failure, not an internal error: 502 when the connection failed, 504 when
-	// an attempt ran out of time (the response-header wall included). Before
-	// this branch, a raw transport error fell through to 500, contradicting
-	// docs/api/errors.md and hiding a retryable condition.
+	// an attempt ran out of time (the response-header wall included). The
+	// mapping matches docs/api/errors.md and keeps a retryable condition
+	// visible.
 	if timedOut, ok := routing.ChainTransportFailure(err); ok {
 		if timedOut {
 			return statusAbandonedBudget, errTypeUpstream,
