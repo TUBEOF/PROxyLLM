@@ -71,8 +71,8 @@ change, not a schema change.
 
 - Code, tests, fixtures, schemas, matrix cells and API pages cover the
   supported set only; an unsupported path carries no maintenance.
-- A breaking removal of a supported type or surface is a major release with
-  `docs/release-migration.md` (ADR-029).
+- A breaking removal of a supported type or surface is a major release
+  (ADR-029).
 - `custom-openai` keeps the proxy usable with any OpenAI-compatible endpoint
   without adding a provider type per vendor.
 - Native Ollama shares its wire basis with Ollama Cloud; it is kept because it
