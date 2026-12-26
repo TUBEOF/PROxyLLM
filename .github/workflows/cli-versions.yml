@@ -1,0 +1,71 @@
+name: cli-versions
+
+# Daily check of every pinned version this repo ships with. The three CLIs
+# are compared against npm's `latest` release: a strictly higher release opens
+# one issue per program (reused and updated on the next release) and one pull
+# request that bumps the adapter pin. The matrix installs the adapter pin, so
+# the pull request's `matrix` run exercises the new version. Nothing is merged
+# here.
+#
+# The pinned toolchain (Go from go.mod and the Dockerfile, Node.js from the
+# Dockerfile and the workflows, Alpine from the Dockerfiles, golangci-lint
+# from the Makefile and ci.yml) is compared against the official release
+# feeds. A strictly higher release opens one issue per tool and never a pull
+# request: a tool bump touches several places at once.
+#
+# The pull request is opened with GITHUB_TOKEN, so its pull_request runs
+# start in the approval-required state: a user with write access approves
+# them from the pull request before the matrix runs.
+
+on:
+  schedule:
+    - cron: '17 5 * * *' # daily, 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Report the planned issues and pull requests without writing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  # One run at a time: a second run must not race the branch and PR upsert.
+  group: cli-versions
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Version check self-tests
+        run: |
+          python3 -I .github/test-matrix/test_check_cli_versions.py
+          python3 -I .github/test-matrix/test_check_tool_versions.py
+      - name: Check Go, Node.js, Alpine and golangci-lint releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 -I .github/test-matrix/check_tool_versions.py --dry-run
+          else
+            python3 -I .github/test-matrix/check_tool_versions.py
+          fi
+      - name: Check npm for newer CLI releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 -I .github/test-matrix/check_cli_versions.py --dry-run
+          else
+            python3 -I .github/test-matrix/check_cli_versions.py
+          fi
