@@ -18,3 +18,11 @@ internal/translate/systemone/systemone_test.go | System One codec removed by ADR
 internal/e2e/matrix_pairs_test.go | Gemini client driver removed by ADR-021
 internal/modelsync/modelsync_test.go | decision-capability detection tests removed by ADR-021
 internal/provider/ollamacloud/models_test.go | per-model decision flag removed by ADR-021
+internal/auth/keyhash_upgrade_test.go | the transparent Argon2id client-key upgrade path was removed; the write boundary now refuses a hash of the earlier procedure (keyhash_boundary_test.go)
+internal/storage/keyhash_test.go | only the keyed MAC hashes and verifies a client key; a hash of the earlier procedure is refused, not migrated
+internal/storage/accountusage_test.go | the mirrored session/weekly/credit fields and their dual-key decode tests were removed; the windows[] list is the only stored shape
+internal/server/provider_usage_test.go | the codex rate-limit snapshot carries only named families now; the flat mirror persistence assertions moved onto the windows list
+internal/server/usageprobe_test.go | the settings-page probe writes the windows list directly; the percent-field assertions moved onto the windows
+internal/server/httpapi/chat_test.go | per-model thinking block and max_tokens clamp pins have no writer any more; the derived strip and map policies are pinned instead
+internal/server/httpapi/compat_defaults_test.go | the stored compat-blob override tests were replaced by capability-derived ones; the blob contributes only the detected context window
+internal/e2e/anthropic_sdk_test.go | the thinking-block refusal on the compatibility policy has no writer any more; the derived strip case is pinned
