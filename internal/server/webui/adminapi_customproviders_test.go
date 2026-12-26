@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -466,4 +467,140 @@ func TestCustomProvider_TagCollidesWithAdditionalName(t *testing.T) {
 	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID,
 		`{"name":"Bee","endpoint":"https://api.example.com/v1"}`, s)
 	assertStatus(t, w, http.StatusOK, "edit keeps the provider's own tag despite its additional names")
+}
+
+// A tag is a model-identity namespace, and the generic provider save route
+// (PUT /api/admin/providers/{id}) writes custom provider rows too: every
+// collision kind the custom-provider form refuses, it refuses alike.
+func TestPutProvider_CustomTagCollisionsRefused(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	// Another custom provider's row and additional names.
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Alpha","endpoint":"https://api.openai.com/v1","tag":"alpha"}`, s)
+	assertStatus(t, w, http.StatusOK, "create the colliding provider")
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+	}
+	decodeJSON(t, w, &created)
+	w = e.authedCall(t, http.MethodPut, "/api/admin/custom-providers/"+created.Provider.ID+"/tag-names",
+		`{"tag_names":["alpha-extra"]}`, s)
+	assertStatus(t, w, http.StatusOK, "save an additional name")
+
+	// A fixed provider type's tag is reserved.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/providers/prv-x",
+		`{"type":"custom-openai","name":"X","config":{"base_url":"https://api.openai.com/v1","tag":"anthropic"}}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "fixed type's tag")
+	if !strings.Contains(w.Body.String(), "anthropic") {
+		t.Errorf("error = %q, want the offending tag", w.Body.String())
+	}
+
+	// Another custom provider's tag.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/providers/prv-x",
+		`{"type":"custom-openai","name":"X","config":{"base_url":"https://api.openai.com/v1","tag":"alpha"}}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "another custom provider's tag")
+
+	// An additional name of another provider.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/providers/prv-x",
+		`{"type":"custom-openai","name":"X","config":{"base_url":"https://api.openai.com/v1","tag":"alpha-extra"}}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "another provider's additional name")
+
+	// None of the refused saves left a row behind.
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Errorf("refused saves left %d custom rows, want only the provider created above", len(rows))
+	}
+}
+
+// The additional-names list of the generic save route is checked too: a
+// submitted list colliding with another provider's prefix or additional
+// name fails the save.
+func TestPutProvider_CustomTagNamesCollisionsRefused(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers",
+		`{"name":"Alpha","endpoint":"https://api.openai.com/v1","tag":"alpha"}`, s)
+	assertStatus(t, w, http.StatusOK, "create the colliding provider")
+
+	// A list entry equal to another custom provider's main tag.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/providers/prv-x",
+		`{"type":"custom-openai","name":"X","config":{"base_url":"https://api.openai.com/v1","tag":"fresh","tag_names":["alpha"]}}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "list entry equal to another provider's prefix")
+	if !strings.Contains(w.Body.String(), "alpha") {
+		t.Errorf("error = %q, want the offending name", w.Body.String())
+	}
+
+	// A list entry equal to a fixed type's additional name.
+	ctx := context.Background()
+	settings, err := e.st.GetProviderTypeSettings(ctx)
+	if err != nil {
+		t.Fatalf("type settings: %v", err)
+	}
+	blob, err := withTagNames(settings[ProviderTypeAnthropic], []string{"type-extra"})
+	if err != nil {
+		t.Fatalf("merge type settings: %v", err)
+	}
+	settings[ProviderTypeAnthropic] = blob
+	if err := e.st.PutProviderTypeSettings(ctx, settings); err != nil {
+		t.Fatalf("store type settings: %v", err)
+	}
+	w = e.authedCall(t, http.MethodPut, "/api/admin/providers/prv-x",
+		`{"type":"custom-openai","name":"X","config":{"base_url":"https://api.openai.com/v1","tag":"fresh","tag_names":["type-extra"]}}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "list entry equal to another type's additional name")
+
+	// A free list still saves.
+	w = e.authedCall(t, http.MethodPut, "/api/admin/providers/prv-x",
+		`{"type":"custom-openai","name":"X","config":{"base_url":"https://api.openai.com/v1","tag":"fresh","tag_names":["fresh-alternate"]}}`, s)
+	assertStatus(t, w, http.StatusOK, "a collision-free save")
+}
+
+// The check and the write behind a custom provider's tag are one step: two
+// parallel creates with the same tag land exactly one row, the rest fail
+// cleanly (never a half-written second row, never a 500 from the store).
+func TestPostCustomProvider_ParallelSameTagStoresOneRow(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	const n = 16
+	results := make([]int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body := fmt.Sprintf(`{"name":"Same %d","endpoint":"https://api.openai.com/v1","tag":"same"}`, i)
+			w := e.authedCall(t, http.MethodPost, "/api/admin/custom-providers", body, s)
+			results[i] = w.Code
+		}(i)
+	}
+	wg.Wait()
+
+	ok, refused := 0, 0
+	for _, code := range results {
+		switch code {
+		case http.StatusOK:
+			ok++
+		case http.StatusBadRequest, http.StatusConflict:
+			refused++
+		default:
+			t.Errorf("parallel create answered %d, want 200 or a clean 4xx refusal", code)
+		}
+	}
+	if ok != 1 || refused != n-1 {
+		t.Fatalf("parallel same-tag creates: ok=%d refused=%d, want 1 and %d", ok, refused, n-1)
+	}
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("stored %d rows with the same tag, want exactly 1", len(rows))
+	}
 }
