@@ -111,7 +111,7 @@ jobs:
           # makes this workflow file unparseable (which fails every run
           # in the same push — GitHub marks the whole push as a workflow
           # file issue).
-          git commit -m "webui: regenerate visual regression baselines (CI)" \
+          git commit -m "chore(webui): regenerate visual regression baselines" \
             -m "Baseline refresh via update-visual-baselines workflow (ADR-006 V-3/V-5): captured in CI on the pinned runner against the fixture server, never locally."
           # Rebase onto whatever landed while the baselines were being
           # regenerated (a whole Playwright run is minutes, and any merge to the
