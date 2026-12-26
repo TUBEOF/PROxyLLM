@@ -65,9 +65,11 @@ func NewWithLogger(id, baseURL, apiKey string, caps provider.Capabilities, logge
 			BaseURL:  strings.TrimSuffix(baseURL, "/"), // a stored "…/" must not yield //v1/chat/completions
 			ChatPath: "/v1/chat/completions",           // OpenAI-compat endpoint
 			APIKey:   apiKey,                           // Bearer $OLLAMA_API_KEY
-			// The chat wire is OpenAI-compatible, but non-2xx bodies are the
-			// Ollama shape `{"error":"<text>"}` (the official OpenAPI
-			// ErrorResponse), which carries the text routing reads.
+			// The chat wire is OpenAI-compatible; non-2xx bodies come in
+			// BOTH shapes the Ollama error reference documents (the plain
+			// `{"error":"<text>"}` of the local server and the compatible
+			// endpoints' structured object) — the object's error.code is
+			// the tier routing classifies on.
 			ErrorShape: httpx.ErrorOllama,
 			// Streaming transport: no total-body budget (long generations
 			// must not be cut off), but redirects re-validated against the
