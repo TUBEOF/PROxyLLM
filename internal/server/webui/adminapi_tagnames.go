@@ -42,15 +42,11 @@ func withTagNames(raw json.RawMessage, names []string) (json.RawMessage, error) 
 	return json.Marshal(blob)
 }
 
-// customRowTag is a custom provider row's effective model-identity prefix:
-// the tag in its config, or the type's fixed tag for a legacy row without
-// one (the same fallback the model sync applies).
+// customRowTag is a custom provider row's model-identity prefix: the tag in
+// its config. Every stored row carries one — the write boundary refuses a
+// config without it.
 func customRowTag(row storage.Provider, cfg ProviderConfig) string {
-	if cfg.Tag != "" {
-		return cfg.Tag
-	}
-	tag, _ := provider.FixedTag(row.Type)
-	return tag
+	return cfg.Tag
 }
 
 // takenTagNames collects every prefix and additional name already in use,

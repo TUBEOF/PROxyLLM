@@ -121,7 +121,8 @@ func (a *AdminAPI) customProviderRow(ctx context.Context, id string) (storage.Pr
 
 // customProviderGroup returns the rows that belong to the same provider:
 // custom-openai rows sharing the row's tag, id-ascending (the first row is
-// the group's display row). A row without a tag is its own group.
+// the group's display row). Every stored row carries its tag — the write
+// boundary refuses a config without one.
 func (a *AdminAPI) customProviderGroup(ctx context.Context, row storage.Provider) ([]storage.Provider, error) {
 	rows, err := a.store.ListProvidersByProviderType(ctx, ProviderTypeCustomOpenAI)
 	if err != nil {
@@ -130,16 +131,9 @@ func (a *AdminAPI) customProviderGroup(ctx context.Context, row storage.Provider
 	tag := providerConfigOf(row).Tag
 	out := make([]storage.Provider, 0, len(rows))
 	for _, candidate := range rows {
-		if tag != "" {
-			if providerConfigOf(candidate).Tag == tag {
-				out = append(out, candidate)
-			}
-		} else if candidate.ID == row.ID {
+		if providerConfigOf(candidate).Tag == tag {
 			out = append(out, candidate)
 		}
-	}
-	if len(out) == 0 {
-		out = append(out, row)
 	}
 	return out, nil
 }

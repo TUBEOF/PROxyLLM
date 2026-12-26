@@ -290,7 +290,7 @@ func TestProviders_CRUDAndSecretConfigRejected(t *testing.T) {
 	t.Setenv("PROXYLLM_ALLOW_PRIVATE_PROVIDER_URLS", "1")
 
 	w := env.authedCall(t, http.MethodPut, "/api/admin/providers/prov-a",
-		`{"type":"custom-openai","name":"My endpoint","config":{"base_url":"https://api.example.com/v1"}}`, s)
+		`{"type":"custom-openai","name":"My endpoint","config":{"base_url":"https://api.example.com/v1","tag":"my-endpoint"}}`, s)
 	assertStatus(t, w, http.StatusOK, "put provider")
 
 	// Secret-shaped config keys are refused at ANY depth — the API must
@@ -1030,7 +1030,7 @@ func TestOAuthStart_NonCodexTypeRejected(t *testing.T) {
 	env := newOAuthEnv(t)
 	s := env.bootstrap(t, "operator")
 	w := env.authedCall(t, http.MethodPut, "/api/admin/providers/prv-custom",
-		`{"type":"custom-openai","name":"My endpoint","config":{"base_url":"https://api.example.com/v1"}}`, s)
+		`{"type":"custom-openai","name":"My endpoint","config":{"base_url":"https://api.example.com/v1","tag":"my-endpoint"}}`, s)
 	assertStatus(t, w, http.StatusOK, "put custom provider")
 
 	w = env.oauthStart(t, "prv-custom", s)
@@ -1142,7 +1142,7 @@ func TestPutProvider_PrivateURLsRejected(t *testing.T) {
 	// The opt-out is explicit and per-process: the operator sets it via ENV.
 	t.Setenv("PROXYLLM_ALLOW_PRIVATE_PROVIDER_URLS", "1")
 	w = env.authedCall(t, http.MethodPut, "/api/admin/providers/prv-ssrf",
-		`{"type":"custom-openai","name":"x","config":{"base_url":"http://127.0.0.1:8080/v1"}}`, s)
+		`{"type":"custom-openai","name":"x","config":{"base_url":"http://127.0.0.1:8080/v1","tag":"x"}}`, s)
 	assertStatus(t, w, http.StatusOK, "opted-out private base_url accepted")
 }
 
@@ -1159,7 +1159,7 @@ func TestProviderWriteReloadsLiveRegistry(t *testing.T) {
 
 	before := env.keys.calls
 	w := env.authedCall(t, http.MethodPut, "/api/admin/providers/prv-x",
-		`{"type":"custom-openai","name":"x","config":{"base_url":"https://api.example.com/v1"}}`, s)
+		`{"type":"custom-openai","name":"x","config":{"base_url":"https://api.example.com/v1","tag":"x"}}`, s)
 	assertStatus(t, w, http.StatusOK, "put provider prv-x")
 	if env.keys.calls != before+1 {
 		t.Errorf("reload hook not called after provider put: %d calls", env.keys.calls-before)

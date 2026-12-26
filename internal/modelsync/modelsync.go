@@ -11,8 +11,7 @@
 // imports under that tag (rows sharing a tag are one provider, so two
 // endpoints never collide on model IDs). The Name column carries the bare
 // upstream wire name — what the upstream request body's model field must
-// contain. Unprefixed legacy rows keep working (no migration): their wire
-// name equals their ID.
+// contain. Every imported row is tagged: the model ID namespaces the row.
 package modelsync
 
 import (
@@ -111,13 +110,25 @@ func (s *Syncer) Run(ctx context.Context) (storage.ModelSyncState, error) {
 		}
 		tag := tags[typ]
 		// A custom provider owns its endpoint and its tag: its model rows
-		// import under the tag, so two endpoints serving the same wire name
-		// keep distinct identities. Legacy rows without a tag keep the type
-		// tag.
+		// import under that tag, so two endpoints serving the same wire name
+		// keep distinct identities.
 		if typ == customOpenAIType {
 			if ownTag, ok := s.customTag(ctx, p.ID()); ok {
 				tag = ownTag
+			} else if _, rowErr := s.store.GetProvider(ctx, p.ID()); rowErr == nil {
+				// A stored custom-openai row without a valid own tag has no
+				// model identity: its rows could not be told apart from
+				// another endpoint's, so the run refuses the provider instead
+				// of importing under a type-wide ID.
+				ps := storage.ModelSyncProviderState{
+					ProviderID: p.ID(), Skipped: 1,
+					SkippedReason: "custom provider has no model-identity tag",
+				}
+				state.Providers = append(state.Providers, ps)
+				continue
 			}
+			// A statically registered provider (no stored row) keeps the
+			// type's fixed tag above.
 		}
 		ps := s.syncProvider(ctx, p.ID(), tag, lister)
 		state.Providers = append(state.Providers, ps)
@@ -133,8 +144,8 @@ func (s *Syncer) Run(ctx context.Context) (storage.ModelSyncState, error) {
 // config (rows sharing a tag are one provider). The tag is unique across
 // custom providers and never matches a fixed type tag, so two endpoints never
 // import under the same model IDs. A missing row (a statically registered
-// provider), absent or malformed config, or an invalid tag degrades to the
-// type tag — legacy rows keep their model grouping.
+// provider), absent or malformed config, or an invalid tag reports no tag
+// — the run above refuses the provider instead of a type-wide import.
 func (s *Syncer) customTag(ctx context.Context, providerID string) (string, bool) {
 	row, err := s.store.GetProvider(ctx, providerID)
 	if err != nil {
@@ -156,7 +167,8 @@ func (s *Syncer) customTag(ctx context.Context, providerID string) (string, bool
 // validTag reports whether s has the tag shape the admin write boundary
 // enforces. Defense in depth: a hand-edited or bypassed config must not
 // corrupt the model identity (a "/" in the tag would build row IDs with extra
-// slashes) — an invalid value degrades to the fallback, never a failed run.
+// slashes) — an invalid value refuses the provider's sync, never a
+// mistagged import.
 func validTag(s string) bool {
 	if s == "" || len(s) > maxTagLen || s != strings.ToLower(s) {
 		return false
@@ -179,8 +191,8 @@ func validTagRune(r rune) bool {
 // syncProvider mirrors one provider's upstream list. Failures are encoded
 // into the returned state (skipped=1 + reason), never returned as errors —
 // one dead account must not block the others. tag is the provider's
-// model-identity tag; empty means unprefixed legacy behavior (row ID = wire
-// name).
+// model-identity tag; Run guarantees a non-empty one, and every imported row
+// ID carries it.
 func (s *Syncer) syncProvider(ctx context.Context, providerID, tag string, lister provider.ModelLister) storage.ModelSyncProviderState {
 	ps := storage.ModelSyncProviderState{ProviderID: providerID}
 
@@ -211,11 +223,9 @@ func (s *Syncer) syncProvider(ctx context.Context, providerID, tag string, liste
 
 	upstreamIDs := make([]string, 0, len(upstream))
 	for _, info := range upstream {
-		// Identity: tagged ID for the store, bare wire name upstream.
-		rowID := info.Name
-		if tag != "" {
-			rowID = tag + "/" + info.Name
-		}
+		// Identity: tagged ID for the store, bare wire name upstream. Every
+		// row imports under its provider's tag — Run guarantees one.
+		rowID := tag + "/" + info.Name
 		upstreamIDs = append(upstreamIDs, rowID)
 		row, ok := byID[rowID]
 		if !ok {

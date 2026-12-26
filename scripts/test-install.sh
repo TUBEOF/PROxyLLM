@@ -58,7 +58,7 @@ authed() {
 }
 
 authed PUT /api/admin/providers/prv-test \
-  '{"type":"custom-openai","name":"Test","config":{"base_url":"https://example.com/v1"}}' >/dev/null
+  '{"type":"custom-openai","name":"Test","config":{"base_url":"https://example.com/v1","tag":"test"}}' >/dev/null
 authed PUT /api/admin/models/anthropic/glm-5.3 \
   '{"provider_id":"prv-test","name":"glm-5.3","capabilities":{"streaming":true,"tools":true},"priority":0}' >/dev/null
 KEY=$(authed POST /api/admin/keys '{"name":"installer-test"}' | json_field key)

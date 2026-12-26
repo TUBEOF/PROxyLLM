@@ -193,8 +193,7 @@ func ContextWindowFromCompat(compat json.RawMessage) int {
 // GetModelByProviderAndName loads one model by its upstream pair (provider
 // + wire name). The learning path needs this lookup: a capability_gap fires
 // with the chain entry's wire model, while the row is keyed by the prefixed
-// routing ID. Legacy rows (name == id) match here as well. Missing rows are
-// ErrNotFound.
+// routing ID. Missing rows are ErrNotFound.
 func (s *Store) GetModelByProviderAndName(ctx context.Context, providerID, name string) (Model, error) {
 	var m Model
 	var caps, compat string

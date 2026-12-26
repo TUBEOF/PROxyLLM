@@ -648,14 +648,10 @@ func loadTagAliases(ctx context.Context, store *storage.Store, logger *slog.Logg
 		if len(row.Config) > 0 && json.Unmarshal(row.Config, &cfg) != nil {
 			continue
 		}
-		tag := cfg.Tag
-		if tag == "" {
-			// Legacy row without a tag: its models import under the type's
-			// fixed tag, so that is its main prefix.
-			tag, _ = provider.FixedTag(row.Type)
-		}
+		// Every stored custom row carries its model-identity tag (the write
+		// boundary refuses a config without one).
 		for _, name := range cfg.TagNames {
-			add(name, tag, row.ID)
+			add(name, cfg.Tag, row.ID)
 		}
 	}
 	return out

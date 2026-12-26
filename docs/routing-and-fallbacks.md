@@ -14,8 +14,9 @@ A model's routing identity is `<tag>/<wire-name>` (`ollama-cloud/glm-5.3`).
 The tag is fixed per provider type (the type string); a custom provider's own
 tag is set when it is created and never changes. The wire name is what the
 upstream expects. The models table stores both — the ID is the routing
-identity, the name is the wire name — and the model sync creates tagged rows.
-Rows without a tag keep working, their wire name being their ID.
+identity, the name is the wire name — and the model sync creates tagged rows:
+a provider row without its tag is refused by the write boundary, so every
+row carries one.
 
 Before dispatch, a resolved chain's model — a routing identity — is mapped to
 the wire name the upstream expects: a model row for that identity is
