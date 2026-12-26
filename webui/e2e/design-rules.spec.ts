@@ -176,7 +176,7 @@ test('the type scale ends at 13px', async ({ page }) => {
   // Every font-size in the two loaded stylesheets is one of those steps.
   for (const [file, css] of [['kit.css', KIT_CSS], ['app.css', APP_CSS]] as const) {
     const outside = [...stripComments(css).matchAll(/font-size\s*:\s*([^;}]+)/g)]
-      .map((m) => m[1].trim())
+      .map((m) => (m[1] ?? '').trim())
       .filter((value) => !/^var\(--fs-[a-z0-9]+\)$/.test(value) && value !== 'inherit');
     expect(outside, `${file} declares font sizes outside the scale`).toEqual([]);
   }
@@ -213,7 +213,8 @@ test('the kit uses the space and radius scales', async () => {
     const clean = stripComments(css);
     for (const match of clean.matchAll(/([a-zA-Z-]+)\s*:\s*([^;{}]+)[;}]/g)) {
       const property = match[1];
-      const value = match[2].trim();
+      const value = match[2]?.trim();
+      if (property === undefined || value === undefined) continue;
       if (SPACE_PROPERTIES.has(property)) {
         // Tokens are the only lengths; 0 and the 1px hairline are exempt.
         const rest = value
@@ -256,8 +257,10 @@ test('accent and status are separate roles', async ({ page }) => {
   const actionSelector = /(?:^|[\s.])(btn|link-chip|tab|breadcrumb|input|select|filter-input|search|check|toggle|radio|rpill|user-menu|sidebar-link|iconbtn|collapse-toggle|pagination)|:focus-visible/;
   const violations: string[] = [];
   for (const match of stripComments(KIT_CSS).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = match[1];
     const body = match[2];
-    for (const selector of match[1].split(',').map((s) => s.trim())) {
+    if (selectors === undefined || body === undefined) continue;
+    for (const selector of selectors.split(',').map((s) => s.trim())) {
       if (statusSelector.test(selector)) {
         if (/var\(--accent\b|var\(--primary-/.test(body)) {
           violations.push(`status rule uses the action accent: ${selector} {${body}}`);
