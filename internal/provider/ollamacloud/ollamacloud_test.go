@@ -30,8 +30,9 @@ import (
 //     stream}.
 //   - auth is `Authorization: Bearer $OLLAMA_API_KEY`.
 //   - streaming is data-only SSE with the [DONE] sentinel.
-//   - non-2xx bodies decode in the Ollama error shape `{"error":"<text>"}`
-//     (the official OpenAPI ErrorResponse).
+//   - non-2xx bodies decode in BOTH shapes the Ollama error reference
+//     documents: the plain `{"error":"<text>"}` and the compatible
+//     endpoints' structured object (docs.ollama.com/api/errors).
 //   - same error mapping and cancellation contracts as every
 //     HTTP provider.
 
@@ -227,6 +228,37 @@ func TestComplete_UpstreamError(t *testing.T) {
 	}
 	if up.RetryAfter != 3*time.Second {
 		t.Errorf("RetryAfter = %v, want 3s", up.RetryAfter)
+	}
+}
+
+// TestComplete_UpstreamErrorStructuredObject: the OpenAI-compatible surface
+// also answers with the structured object (`error.message`/`error.type`,
+// docs.ollama.com/api/errors, accessed 2026-12-26) and the reference says a
+// client handles both formats. The body code is the classification tier that
+// turns a context-window overflow into a failover instead of a terminal
+// client error, so it must round-trip.
+func TestComplete_UpstreamErrorStructuredObject(t *testing.T) {
+	pr := newProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		mustWriteString(t, w, `{"error":{"message":"input exceeds the model's context window","type":"invalid_request_error","code":"context_length_exceeded"}}`)
+	})
+
+	_, err := pr.Complete(context.Background(), chatRequest())
+	var up *provider.UpstreamError
+	if !errors.As(err, &up) {
+		t.Fatalf("Complete error = %v (%T), want *provider.UpstreamError", err, err)
+	}
+	if up.HTTPStatus != http.StatusBadRequest {
+		t.Errorf("HTTPStatus = %d, want %d", up.HTTPStatus, http.StatusBadRequest)
+	}
+	if up.Message != "input exceeds the model's context window" {
+		t.Errorf("Message = %q, want error.message", up.Message)
+	}
+	if up.Type != "invalid_request_error" {
+		t.Errorf("Type = %q, want error.type", up.Type)
+	}
+	if up.Code != "context_length_exceeded" {
+		t.Errorf("Code = %q, want error.code (the tier routing classifies on)", up.Code)
 	}
 }
 
