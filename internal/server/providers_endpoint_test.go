@@ -52,13 +52,14 @@ func TestLoadProviders_CustomRowsUseTheirOwnEndpoints(t *testing.T) {
 	alpha := modelListServer(t, "alpha-1", "alpha-2")
 	beta := modelListServer(t, "beta-1")
 	for id, endpoint := range map[string]string{"custom-a": alpha.URL, "custom-b": beta.URL} {
-		raw, err := json.Marshal(map[string]string{
-			"base_url": endpoint + "/v1",
-			"tag":      id,
-		})
-		if err != nil {
-			t.Fatalf("marshal config: %v", err)
+		// The row's own config carries endpoint, tag AND capability pins:
+		// construction reads all three from the row, so the two providers
+		// differ in more than their address.
+		pins := ""
+		if id == "custom-a" {
+			pins = `,"capabilities":{"thinking":true}`
 		}
+		raw := json.RawMessage(`{"base_url":"` + endpoint + `/v1","tag":"` + id + `"` + pins + `}`)
 		if err := st.PutProvider(ctx, storage.Provider{
 			ID: id, Type: "custom-openai", Name: id, Config: raw,
 		}); err != nil {
@@ -98,5 +99,14 @@ func TestLoadProviders_CustomRowsUseTheirOwnEndpoints(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s models = %v, want %v", providerID, got, want)
 		}
+	}
+
+	// The row's own capability pins reached the constructed provider: the
+	// model identity namespace is per row, and so are the pins.
+	if caps := byID["custom-a"].Capabilities(); caps.Thinking != true {
+		t.Errorf("custom-a capabilities thinking = %v, want the row's pin", caps.Thinking)
+	}
+	if caps := byID["custom-b"].Capabilities(); caps.Thinking != false {
+		t.Errorf("custom-b capabilities thinking = %v, want the type default", caps.Thinking)
 	}
 }

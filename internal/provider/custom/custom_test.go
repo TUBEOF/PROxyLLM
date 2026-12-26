@@ -341,16 +341,23 @@ func TestStream_DispatchFailure(t *testing.T) {
 // base_url), and ListModels GETs {endpoint}/models — two providers over
 // different endpoints report their own catalogs, never a shared one.
 func TestCustom_ListModelsReadsProviderEndpoint(t *testing.T) {
+	// Each construction carries ITS OWN credential: the listServer asserts
+	// the Bearer its own provider was built with, so two rows over two
+	// endpoints never share a key.
 	listServer := func(t *testing.T, ids ...string) *httptest.Server {
 		t.Helper()
+		wantKey := testAPIKey
+		if len(ids) > 0 && ids[0] == "beta-1" {
+			wantKey = "beta-only-key"
+		}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
 				t.Errorf("request = %s %s, want GET /v1/models", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			if got := r.Header.Get("Authorization"); got != "Bearer "+testAPIKey {
-				t.Errorf("Authorization = %q, want Bearer %q", got, testAPIKey)
+			if got := r.Header.Get("Authorization"); got != "Bearer "+wantKey {
+				t.Errorf("Authorization = %q, want Bearer %q", got, wantKey)
 			}
 			data := make([]map[string]string, 0, len(ids))
 			for _, id := range ids {
@@ -385,7 +392,7 @@ func TestCustom_ListModelsReadsProviderEndpoint(t *testing.T) {
 		t.Errorf("alpha models = %v, want %v", names(gotAlpha), want)
 	}
 
-	gotBeta, err := custom.New("custom-b", beta.URL+"/v1", testAPIKey, provider.Capabilities{}).ListModels(context.Background())
+	gotBeta, err := custom.New("custom-b", beta.URL+"/v1", "beta-only-key", provider.Capabilities{}).ListModels(context.Background())
 	if err != nil {
 		t.Fatalf("ListModels(beta): %v", err)
 	}
