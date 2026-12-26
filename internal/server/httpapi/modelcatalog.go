@@ -10,9 +10,13 @@ package httpapi
 // likewise mandatory: ModelInfo gives them no default, so codex 0.177 rejects
 // an entry without them. Every entry also needs model_messages.
 // instructions_template (or the deprecated top-level base_instructions):
-// deserialize_model_infos_with_legacy_base rejects the whole document for an
-// entry that carries neither. The proxy has no model instructions to state,
-// so the template is empty and the upstream's own defaults apply.
+// codex-rs's model-info deserializer rejects the whole document for an
+// entry that carries neither. The template IS what the client renders as its
+// instructions — render_model_instructions passes an empty template through
+// unchanged, and the request builder sends base instructions only when their
+// text is non-empty — so every entry carries the instructions the client
+// itself falls back to when its catalog names none (see
+// codexFallbackBaseInstructions).
 
 import (
 	"encoding/json"

@@ -83,7 +83,7 @@ type providerTypeDesc struct {
 	// Hidden keeps an internal type out of the catalog the console renders.
 	// custom-openai is hidden: a custom provider is created through its own
 	// form per endpoint, not by picking the shared type. The entry stays so
-	// construction, validation and legacy accounts keep one vocabulary.
+	// construction, validation and every custom provider row keep one vocabulary.
 	Hidden bool `json:"-"`
 }
 

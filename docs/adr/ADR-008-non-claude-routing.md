@@ -14,15 +14,14 @@ every supported provider type instead of restricting the target set.
 ## Decision
 
 **First-class support**, governed by a per-model compatibility policy
-(DB `models.compat` JSON, WebUI-editable):
+(derived from the DB row's capabilities; the row's compat blob carries the
+detected `context_window`):
 
 | Setting | Values | Effect |
 |---|---|---|
-| `thinking_handling` | `strip` (default for non-Claude) / `map-to-reasoning-effort` / `block` | Strip removes thinking blocks + `thinking` param upstream — never fabricated signatures; map converts budget → `reasoning_effort` where the target supports it; block refuses with a protocol-conform error |
-| `server_tool_emulation` | `native` / `emulate-firecrawl` / `off` | Firecrawl and the web-tool accounts substitute missing web tools (recorded in route_trace) |
-| `max_tokens_clamp` | int / off | Clamp for lower-output targets (Claude Code assumes 32000 for unknown IDs) |
+| `thinking_handling` | `strip` (default for non-Claude) / `map-to-reasoning-effort` | Strip removes thinking blocks + `thinking` param upstream — never fabricated signatures; map converts budget → `reasoning_effort` where the target supports it |
+| `server_tool_emulation` | `emulate-firecrawl` (for every target) | Firecrawl and the web-tool accounts substitute missing web tools (recorded in route_trace) |
 | `context_window` | int | Capability filtering + count_tokens heuristic |
-| `cache_control` | `forward` / `drop` | Forward only on Anthropic→Anthropic; drop logs the degradation |
 
 Global switch `anthropic_surface_non_claude = allow | warn | block`
 (default `allow`). Every compat-policy application appears in route_trace —

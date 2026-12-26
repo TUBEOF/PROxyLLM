@@ -161,11 +161,17 @@ func newEnvWithAuthOpts(t *testing.T, authOpts []auth.Option, rules ...routing.R
 // seedModel stores one model row (compat config) for the FK provider.
 func (e *env) seedModel(t *testing.T, id string, compat json.RawMessage) {
 	t.Helper()
+	e.seedModelCaps(t, id, json.RawMessage(`{}`), compat)
+}
+
+func (e *env) seedModelCaps(t *testing.T, id string, capabilities, compat json.RawMessage) {
+	t.Helper()
 	if err := e.store.PutModel(context.Background(), storage.Model{
-		ID:         id,
-		ProviderID: "mock-main",
-		Name:       id,
-		Compat:     compat,
+		ID:           id,
+		ProviderID:   "mock-main",
+		Name:         id,
+		Capabilities: capabilities,
+		Compat:       compat,
 	}); err != nil {
 		t.Fatalf("seed model %s: %v", id, err)
 	}

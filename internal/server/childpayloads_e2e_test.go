@@ -12,7 +12,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -46,7 +45,6 @@ func TestServer_EmulatedToolChildRowCarriesItsOwnPayload(t *testing.T) {
 	}
 	if err := st.PutModel(ctx, storage.Model{
 		ID: "gpt-5", ProviderID: "mock-main", Name: "gpt-5",
-		Compat: json.RawMessage(`{"server_tool_emulation":"emulate-firecrawl"}`),
 	}); err != nil {
 		t.Fatalf("put model: %v", err)
 	}

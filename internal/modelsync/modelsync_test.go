@@ -153,7 +153,7 @@ func TestSync_PreservesOperatorEdits(t *testing.T) {
 	// Operator-curated row: custom priority + compat.
 	if err := s.PutModel(context.Background(), storage.Model{
 		ID: "custom-openai/model-x", ProviderID: "acc-a", Name: "model-x",
-		Capabilities: []byte(`{"vision":true}`), Compat: []byte(`{"thinking_handling":"block"}`),
+		Capabilities: []byte(`{"vision":true}`), Compat: []byte(`{"context_window":131072}`),
 		Priority: 9, Origin: storage.ModelSyncedOrigin,
 	}); err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestSync_PreservesOperatorEdits(t *testing.T) {
 		t.Errorf("operator priority was clobbered: %+v", m)
 	}
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
-	assertBlob(t, "compat", string(m.Compat), map[string]any{"thinking_handling": "block"})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 131072})
 	if state, err := s.GetModelSyncState(context.Background()); err != nil || state.Providers[0].Updated != 0 {
 		t.Errorf("no-op refresh counted as update: state=%+v err=%v", state, err)
 	}
@@ -443,7 +443,7 @@ func TestSync_OperatorContextWindowPinSurvives(t *testing.T) {
 	if err := s.PutModel(context.Background(), storage.Model{
 		ID: "custom-openai/glm-5.3-flash", ProviderID: "acc-a", Name: "glm-5.3-flash",
 		Capabilities: []byte(`{"vision":true}`),
-		Compat:       []byte(`{"thinking_handling":"block","context_window":131072}`),
+		Compat:       []byte(`{"context_window":131072}`),
 		Origin:       storage.ModelSyncedOrigin,
 	}); err != nil {
 		t.Fatal(err)
@@ -455,9 +455,7 @@ func TestSync_OperatorContextWindowPinSurvives(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	m := mustGet(t, s, "custom-openai/glm-5.3-flash")
-	assertBlob(t, "compat", string(m.Compat), map[string]any{
-		"thinking_handling": "block", "context_window": 131072,
-	})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 131072})
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
 }
 
@@ -468,7 +466,7 @@ func TestSync_ManualRowNeverMerged(t *testing.T) {
 	if err := s.PutModel(context.Background(), storage.Model{
 		ID: "custom-openai/glm-5.3-flash", ProviderID: "acc-a", Name: "glm-5.3-flash",
 		Capabilities: []byte(`{"tools":false}`), // manual operator choice
-		Compat:       []byte(`{"thinking_handling":"block"}`),
+		Compat:       []byte(`{"context_window":131072}`),
 		Origin:       storage.ModelManualOrigin,
 	}); err != nil {
 		t.Fatal(err)
@@ -481,18 +479,18 @@ func TestSync_ManualRowNeverMerged(t *testing.T) {
 	}
 	m := mustGet(t, s, "custom-openai/glm-5.3-flash")
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"tools": false})
-	assertBlob(t, "compat", string(m.Compat), map[string]any{"thinking_handling": "block"})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 131072})
 }
 
 // An existing synced row whose compat blob carries other keys but no
 // context_window receives the detected value only — the other keys and a
 // non-empty capabilities blob stay untouched.
-func TestSync_MergesContextWindowIntoPopulatedCompat(t *testing.T) {
+func TestSync_ContextWindowDetectsOnTheOperatorBlob(t *testing.T) {
 	s := openStore(t, "acc-a")
 	if err := s.PutModel(context.Background(), storage.Model{
 		ID: "custom-openai/glm-5.3-flash", ProviderID: "acc-a", Name: "glm-5.3-flash",
-		Capabilities: []byte(`{"vision":true}`),               // operator blob: untouched
-		Compat:       []byte(`{"thinking_handling":"block"}`), // no pin
+		Capabilities: []byte(`{"vision":true}`), // operator blob: untouched
+		Compat:       []byte(`{}`),              // the sync writes the detected window in
 		Origin:       storage.ModelSyncedOrigin,
 	}); err != nil {
 		t.Fatal(err)
@@ -504,9 +502,7 @@ func TestSync_MergesContextWindowIntoPopulatedCompat(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	m := mustGet(t, s, "custom-openai/glm-5.3-flash")
-	assertBlob(t, "compat", string(m.Compat), map[string]any{
-		"thinking_handling": "block", "context_window": 1048576,
-	})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 1048576})
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
 }
 

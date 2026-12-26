@@ -4,11 +4,11 @@ package httpapi
 // CAPABILITY-AWARE. compatFor derives:
 //   - thinking → map-to-reasoning-effort when the model row's blob says
 //     thinking:true, else the strip default;
-//   - server-tool emulation → emulate-firecrawl when a web-tool account
-//     exists, else native;
-//   - cache_control → "" (the drop default; forward is an
-//     Anthropic→Anthropic-only concern).
-// A stored compat blob still wins per field (legacy rows read-only).
+//   - server-tool emulation → emulate-firecrawl for every target;
+//   - cache_control → "" (markers keep riding; only the target's own
+//     surface decides what they mean).
+// The stored compat blob contributes only the context window the model
+// sync detected; policy overrides have no writer.
 
 import (
 	"context"
@@ -39,18 +39,14 @@ func TestCompatFor_ThinkingCapabilitydrivesDefault(t *testing.T) {
 	// No capabilities blob at all (a manually-created row).
 	noneCaps := json.RawMessage("{}")
 
-	if got := defaultThinkingFor(thinkingCaps, ""); got != routing.ThinkingMapToEffort {
+	if got := defaultThinkingFor(thinkingCaps); got != routing.ThinkingMapToEffort {
 		t.Fatalf("thinking-capable default = %q, want %q", got, routing.ThinkingMapToEffort)
 	}
-	if got := defaultThinkingFor(nonThinkingCaps, ""); got != "" {
+	if got := defaultThinkingFor(nonThinkingCaps); got != "" {
 		t.Fatalf("non-thinking default = %q, want the strip zero value", got)
 	}
-	if got := defaultThinkingFor(noneCaps, ""); got != "" {
+	if got := defaultThinkingFor(noneCaps); got != "" {
 		t.Fatalf("unknown-caps default = %q, want the strip zero value", got)
-	}
-	// Stored values win.
-	if got := defaultThinkingFor(thinkingCaps, string(routing.ThinkingStrip)); got != string(routing.ThinkingStrip) {
-		t.Fatalf("stored override lost: %q", got)
 	}
 }
 
@@ -78,35 +74,8 @@ func TestCapabilityFlags_ToleratesThePinnedObject(t *testing.T) {
 		}
 	}
 	// And the mapping it feeds still fires for such a row.
-	if got := defaultThinkingFor(learned, ""); got != routing.ThinkingMapToEffort {
+	if got := defaultThinkingFor(learned); got != routing.ThinkingMapToEffort {
 		t.Errorf("thinking default for a learned row = %q, want %q", got, routing.ThinkingMapToEffort)
-	}
-}
-
-// Emulation is the default for EVERY target: the web-tool families are served
-// by the proxy's web-tool accounts, never by a chat model's upstream. Letting a
-// dated server-tool definition ride native makes the request unroutable (no
-// account declares native web_search/web_fetch, so the router's capability
-// filter empties the chain) or hands the client a tool call it cannot answer —
-// so a stored legacy `native` reads as emulate, and only `off` stays an
-// operator pin.
-func TestEmulationDefaultIsEmulateForEveryTarget(t *testing.T) {
-	for _, stored := range []string{"", string(routing.EmulationNative)} {
-		if got := emulationFor(stored); got != routing.EmulationEmulateFirecrawl {
-			t.Errorf("emulationFor(%q) = %q, want %q", stored, got, routing.EmulationEmulateFirecrawl)
-		}
-	}
-	if got := emulationFor(string(routing.EmulationOff)); got != string(routing.EmulationOff) {
-		t.Fatalf("the explicit off pin was lost: %q", got)
-	}
-}
-
-func TestCompatFor_CacheControlDefault(t *testing.T) {
-	if got := defaultCacheControl(""); got != "" {
-		t.Fatalf("default = %q, want the empty drop default", got)
-	}
-	if got := defaultCacheControl(string(routing.CacheControlForward)); got != string(routing.CacheControlForward) {
-		t.Fatalf("stored forward lost: %q", got)
 	}
 }
 
@@ -174,6 +143,10 @@ func seedCompatModel(t *testing.T, providerID, modelID string, caps, compat json
 // drop is what made every web-tool request under an alias unroutable: the
 // server-tool definitions rode native, the capability filter emptied the
 // chain, and no emulation or fallback ever ran.
+//
+// A stored compat blob cannot pin the policy: overrides have no writer, and
+// the derived values win over anything the blob carries. What a landed row
+// does contribute is the detected context window.
 func TestCompatFor_AliasTargetRowDrivesPolicy(t *testing.T) {
 	caps := json.RawMessage(`{"streaming":true,"tools":true,"thinking":true}`)
 	st := seedCompatModel(t, "acc-ollama", "ollama-cloud/m", caps, nil)
@@ -199,14 +172,29 @@ func TestCompatFor_AliasTargetRowDrivesPolicy(t *testing.T) {
 		}
 	}
 
-	// A stored blob on the LANDED row still wins (legacy overrides).
+	// A stored blob on the LANDED row cannot pin a policy override: the
+	// derived values win. Only the detected context window is read.
 	st2 := seedCompatModel(t, "acc-ollama", "ollama-cloud/m",
 		json.RawMessage(`{"streaming":true,"tools":true,"thinking":true}`),
-		json.RawMessage(`{"server_tool_emulation":"off","thinking_handling":"block"}`))
+		json.RawMessage(`{"context_window":262144}`))
+
+	// The row with the removed policy overrides cannot even be stored: the
+	// write boundary refuses a compat blob that tries to pin a policy knob.
+	if err := st2.PutModel(context.Background(), storage.Model{
+		ID:         "ollama-cloud/override",
+		ProviderID: "acc-ollama",
+		Name:       "override",
+		Compat:     json.RawMessage(`{"server_tool_emulation":"off","thinking_handling":"block"}`),
+	}); err == nil {
+		t.Fatal("storing a policy override in the compat blob must be refused")
+	}
 	a2 := &api{store: st2, router: router}
 	c := a2.compatFor(context.Background(), "claude-haiku-5-5")
-	if c.ServerToolEmulation != string(routing.EmulationOff) || c.ThinkingHandling != routing.ThinkingBlock {
-		t.Fatalf("stored pins on the landed row were lost: %+v", c)
+	if c.ServerToolEmulation != routing.EmulationEmulateFirecrawl || c.ThinkingHandling != routing.ThinkingMapToEffort {
+		t.Fatalf("the stored policy overrides were applied: %+v", c)
+	}
+	if c.ContextWindow != 262144 {
+		t.Fatalf("context window = %d, want the blob's detected 262144", c.ContextWindow)
 	}
 }
 
@@ -216,8 +204,9 @@ func TestCompatFor_AliasTargetRowDrivesPolicy(t *testing.T) {
 func TestCompatFor_AliasResolvesOneHopOnly(t *testing.T) {
 	st := seedCompatModel(t, "acc-ollama", "b",
 		json.RawMessage(`{"streaming":true,"tools":true}`),
-		json.RawMessage(`{"server_tool_emulation":"off"}`))
-	// c would answer thinking-capable + emulate; it must not be consulted.
+		json.RawMessage(`{}`))
+	// c would answer thinking-capable + the detected window; it must not be
+	// consulted (one hop, exactly like the router).
 	ctx := context.Background()
 	if err := st.EnsureProvider(ctx, "acc-ollama", "ollama-cloud", "acc-ollama"); err != nil {
 		t.Fatalf("ensure provider: %v", err)
@@ -231,9 +220,6 @@ func TestCompatFor_AliasResolvesOneHopOnly(t *testing.T) {
 	router := routing.NewRouter(routing.Config{Aliases: map[string]string{"a": "b", "b": "c"}})
 	a := &api{store: st, router: router}
 	c := a.compatFor(context.Background(), "a")
-	if c.ServerToolEmulation != string(routing.EmulationOff) {
-		t.Fatalf("ServerToolEmulation = %q, want the off pin from b's row (one hop only)", c.ServerToolEmulation)
-	}
 	if c.ThinkingHandling != "" {
 		t.Fatalf("ThinkingHandling = %q, want the strip default — c's row must never be read", c.ThinkingHandling)
 	}
