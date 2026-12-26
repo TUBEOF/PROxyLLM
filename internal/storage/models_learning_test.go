@@ -113,11 +113,11 @@ func TestMergeLearnedCapability_UnknownRowIsNoOp(t *testing.T) {
 	}
 }
 
-func TestGetModelByProviderAndName_LegacyRowMatches(t *testing.T) {
+func TestGetModelByProviderAndName_HandEnteredRowMatches(t *testing.T) {
 	s := openTokenStore(t)
 	ctx := context.Background()
 
-	// Legacy unprefixed row: name == id.
+	// A hand-entered row: id and wire name are the same string.
 	seedModelWithCaps(t, s, Model{ID: "llama", ProviderID: "codex-1", Name: "llama"})
 
 	got, err := s.GetModelByProviderAndName(ctx, "codex-1", "llama")
@@ -125,6 +125,6 @@ func TestGetModelByProviderAndName_LegacyRowMatches(t *testing.T) {
 		t.Fatalf("GetModelByProviderAndName: %v", err)
 	}
 	if got.ID != "llama" {
-		t.Errorf("row = %s, want the legacy row", got.ID)
+		t.Errorf("row = %s, want the hand-entered row", got.ID)
 	}
 }

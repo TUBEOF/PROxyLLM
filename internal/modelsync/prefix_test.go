@@ -40,7 +40,7 @@ func TestSync_PrefixesImportedModelIDs(t *testing.T) {
 		t.Errorf("imported model mismatch: %+v", m)
 	}
 	if _, err := s.GetModel(ctx, "llama-4"); err == nil {
-		t.Error("unprefixed id must not exist")
+		t.Error("an id without the model-identity tag must not exist")
 	}
 	if _, err := s.GetModel(ctx, "myhost/llama-4"); err != nil {
 		t.Errorf("myhost/llama-4: %v", err)

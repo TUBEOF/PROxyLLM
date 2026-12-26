@@ -21,7 +21,7 @@ type Model struct {
 	// Origin is where the row came from (ADR-010): "manual" (operator-
 	// created; the sync never touches or deletes it) or "synced"
 	// (imported/updated by the model-sync run). The empty value reads as
-	// "manual" — pre-v4 rows predate the sync.
+	// "manual" at the write boundary — the operator's save sets it.
 	Origin string
 }
 
