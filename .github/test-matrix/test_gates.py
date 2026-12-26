@@ -182,6 +182,13 @@ class WorkflowGateTests(unittest.TestCase):
         for heading in ("## Problem", "## Change", "## Verification", "## Limits"):
             self.assertIn(heading + "\n", text, f"{heading} missing from the PR template")
 
+    def test_baseline_commit_title_starts_with_the_change_type(self) -> None:
+        text = (self.repo / ".github" / "workflows" / "update-visual-baselines.yml").read_text(
+            encoding="utf-8")
+        match = re.search(r'git commit -m "([^"]+)"', text)
+        self.assertIsNotNone(match, "the baseline workflow commits no baseline update")
+        self.assertTrue(match.group(1).startswith("chore(webui):"), match.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()
