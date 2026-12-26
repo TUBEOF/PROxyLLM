@@ -283,12 +283,25 @@ func (r *Router) aliasTarget(model string) (string, bool) {
 }
 
 // AliasTarget resolves a client-typed model name the way resolveWithTrace
-// step 2 does (see aliasTarget) and reports whether an alias matched. It
-// exists so a caller that must resolve something PER LANDED MODEL — the
-// per-model compatibility policy, which the client-typed name usually has no
-// row for — reaches the same answer the router routes on, instead of a
-// second, drifting implementation of alias resolution.
+// does and reports whether any shift matched: the additional-name hop first
+// (a request spelled "<name>/<model>" routes as the main prefix), then the
+// alias table. It exists so a caller that must resolve something PER LANDED
+// MODEL — the per-model compatibility policy, which the client-typed name
+// usually has no row for — reaches the same answer the router routes on,
+// instead of a second, drifting implementation of alias resolution. One hop
+// each, in resolve order.
 func (r *Router) AliasTarget(model string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	if target, ok := r.tagAliasTarget(model); ok {
+		// The pipeline routes the main-prefix spelling through the alias
+		// table too — the same one-hop-per-stage order.
+		if resolved, ok := r.aliasTarget(target); ok {
+			return resolved, true
+		}
+		return target, true
+	}
 	return r.aliasTarget(model)
 }
 

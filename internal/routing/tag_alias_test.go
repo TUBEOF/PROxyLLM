@@ -137,3 +137,27 @@ func TestResolve_TagAliasIsNotResolvedAgain(t *testing.T) {
 		t.Errorf("tag_alias transitions = %d, want exactly 1 (no chaining)", transitions)
 	}
 }
+
+// The policy lookup follows the same two shifts resolveWithTrace applies
+// (marker strip, then alias family): a caller that MUST resolve per landed
+// model — the compatibility policy — reaches the answer the router routes
+// on. An additional provider name therefore resolves before the alias hop,
+// so the request's policy comes from the main-prefix row.
+func TestRouter_AliasTargetResolvesAdditionalName(t *testing.T) {
+	reg := provider.NewLiveRegistry()
+	reg.Register(&stubProvider{id: "p1"})
+	r := routing.NewRouter(routing.Config{
+		Aliases:    map[string]string{"claude-*": "ollama-cloud/glm-5.3"},
+		TagAliases: map[string]string{"ax": "ollama-cloud"},
+	}, routing.WithRegistry(reg))
+
+	got, ok := r.AliasTarget("ax/glm-5.3")
+	if !ok || got != "ollama-cloud/glm-5.3" {
+		t.Fatalf("AliasTarget(ax/glm-5.3) = (%q, %v), want (ollama-cloud/glm-5.3, true)", got, ok)
+	}
+	// The main spelling has no row-resolving shift: the no-match answer
+	// (the caller keeps the name it typed).
+	if got, ok := r.AliasTarget("ollama-cloud/glm-5.3"); ok || got != "" {
+		t.Errorf("AliasTarget(main) = (%q, %v), want (\"\", false)", got, ok)
+	}
+}
