@@ -267,3 +267,28 @@ func TestCompatFor_MissingRowTakesDerivedDefaults(t *testing.T) {
 			c.ServerToolEmulation, routing.EmulationEmulateFirecrawl)
 	}
 }
+
+// The same landed-model rule covers a provider's additional names: the
+// tag-alias hop joins the marker strip and the alias hop compatFor already
+// follows, so a request spelled "<name>/<model>" reads the main-prefix
+// row's policy (thinking handling, clamp, emulation) — never the defaults.
+func TestCompatFor_AdditionalNameRowDrivesPolicy(t *testing.T) {
+	caps := json.RawMessage(`{"streaming":true,"tools":true,"thinking":true}`)
+	st := seedCompatModel(t, "acc-ollama", "ollama-cloud/m", caps, nil)
+	router := routing.NewRouter(routing.Config{
+		TagAliases: map[string]string{"ax": "ollama-cloud"},
+	})
+	a := &api{store: st, router: router}
+
+	for _, model := range []string{"ax/m", "ax/m[1M]"} {
+		c := a.compatFor(context.Background(), model)
+		if c.ThinkingHandling != routing.ThinkingMapToEffort {
+			t.Errorf("compatFor(%q).ThinkingHandling = %q, want %q (the landed row is thinking-capable)",
+				model, c.ThinkingHandling, routing.ThinkingMapToEffort)
+		}
+		if c.ServerToolEmulation != routing.EmulationEmulateFirecrawl {
+			t.Errorf("compatFor(%q).ServerToolEmulation = %q, want %q",
+				model, c.ServerToolEmulation, routing.EmulationEmulateFirecrawl)
+		}
+	}
+}
