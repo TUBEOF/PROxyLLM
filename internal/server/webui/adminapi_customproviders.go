@@ -10,6 +10,7 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -268,9 +269,16 @@ func (a *AdminAPI) postCustomProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := newAccountID()
-	if err := a.store.PutProvider(r.Context(), storage.Provider{
+	// The tag-vs-other-custom-providers check and the insert are one
+	// transactional step (PutProviderTagExclusive): two parallel creates
+	// with the same tag land exactly one row, the loser gets ErrConflict.
+	if err := a.store.PutProviderTagExclusive(r.Context(), storage.Provider{
 		ID: id, Type: ProviderTypeCustomOpenAI, Name: name, Config: raw,
-	}); err != nil {
+	}, nil); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}

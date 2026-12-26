@@ -536,53 +536,29 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "config is not valid JSON")
 		return
 	}
-	// Canonical provider types + URL/issuer validation incl. the
-	// private-address SSRF guard — against the MERGED config (type
-	// settings overlaid by the account's own), the same shape
-	// construction builds from. An edit whose config blob is empty (the
-	// console edit form's body) keeps the STORED own config: name,
-	// credential and cookie are its only fields.
-	own := req.Config
-	if len(own) == 0 || string(own) == "{}" {
-		if existing, err := a.store.GetProvider(r.Context(), id); err == nil {
-			own = existing.Config
-		}
-		if len(own) == 0 {
-			own = json.RawMessage("{}")
-		}
-	}
-	if settings, err := a.store.GetProviderTypeSettings(r.Context()); err != nil {
+	// The row lookup comes first: the type-edit guard and a custom
+	// provider's tag rebuild both read the stored row.
+	existing, err := a.store.GetProvider(r.Context(), id)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
 		writeStoreError(w, err)
-		return
-	} else {
-		merged, merr := MergeProviderConfig(settings[req.Type], own)
-		if merr != nil {
-			writeError(w, http.StatusBadRequest, merr.Error())
-			return
-		}
-		if _, err := ParseProviderConfig(req.Type, merged); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	// A usage cookie on a type that never reads it would be a credential
-	// stored for nothing: only the ollama.com account types carry one.
-	if req.UsageCookie != nil && *req.UsageCookie != "" && !allowsUsageCookie(req.Type) {
-		writeError(w, http.StatusBadRequest, usageCookieRefusal)
 		return
 	}
 	// A provider's type is not an editable field: the credential shape,
 	// model rows and constructor all depend on it. Re-typing an account
 	// would carry the old OAuth/API key to the new base URL and leave the
 	// old model rows behind; delete and recreate instead.
-	existing, err := a.store.GetProvider(r.Context(), id)
-	if err != nil && !errors.Is(err, storage.ErrNotFound) {
-		writeStoreError(w, err)
-		return
-	}
 	if err == nil && existing.Type != req.Type {
 		writeError(w, http.StatusBadRequest, "provider type cannot be changed; delete and recreate the account")
 		return
+	}
+	own := req.Config
+	if len(own) == 0 || string(own) == "{}" {
+		if err == nil {
+			own = existing.Config
+		}
+		if len(own) == 0 {
+			own = json.RawMessage("{}")
+		}
 	}
 	// A custom provider's tag is its model identity: like the type, it is not
 	// an editable field. A config blob carrying a different tag is refused; a
@@ -628,6 +604,60 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	}
+	var cfg ProviderConfig
+	if settings, err := a.store.GetProviderTypeSettings(r.Context()); err != nil {
+		writeStoreError(w, err)
+		return
+	} else {
+		merged, merr := MergeProviderConfig(settings[req.Type], own)
+		if merr != nil {
+			writeError(w, http.StatusBadRequest, merr.Error())
+			return
+		}
+		var perr error
+		cfg, perr = ParseProviderConfig(req.Type, merged)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, perr.Error())
+			return
+		}
+	}
+	// A custom provider's tag is a model-identity namespace, so the generic
+	// save route runs the collision checks the custom-provider form runs —
+	// fixed-type tags, other custom providers' tags, additional names of
+	// other providers — for the tag and, equally, for a submitted
+	// additional-names list.
+	if req.Type == ProviderTypeCustomOpenAI {
+		exempt := map[string]bool{}
+		if err == nil {
+			if group, gerr := a.customProviderGroup(r.Context(), *existing); gerr == nil {
+				for _, member := range group {
+					exempt[member.ID] = true
+				}
+			}
+		}
+		if cerr := a.ensureCustomTagFree(r.Context(), cfg.Tag, exempt); cerr != nil {
+			writeError(w, http.StatusBadRequest, cerr.Error())
+			return
+		}
+		taken, terr := a.takenTagNames(r.Context(), cfg.Tag)
+		if terr != nil {
+			writeStoreError(w, terr)
+			return
+		}
+		for _, name := range cfg.TagNames {
+			if where, ok := taken[name]; ok {
+				writeError(w, http.StatusBadRequest,
+					fmt.Sprintf("additional name %q is already used by %s", name, where))
+				return
+			}
+		}
+	}
+	// A usage cookie on a type that never reads it would be a credential
+	// stored for nothing: only the ollama.com account types carry one.
+	if req.UsageCookie != nil && *req.UsageCookie != "" && !allowsUsageCookie(req.Type) {
+		writeError(w, http.StatusBadRequest, usageCookieRefusal)
+		return
 	}
 	if err := a.store.PutProvider(r.Context(), storage.Provider{
 		ID:     id,

@@ -217,3 +217,84 @@ func (s *Store) DeleteProvider(ctx context.Context, id string) error {
 	}
 	return tx.Commit()
 }
+
+// PutProviderTagExclusive upserts one provider row and reserves its
+// model-identity tag in the same transaction: a tag lives inside the
+// config blob, so a UNIQUE column cannot express it. The guard scans the
+// sibling rows of the same provider type inside one immediate transaction
+// — SQLite admits one writer at a time — and refuses a tag any of them
+// already carries (rows in exempt belong to the same provider group and
+// are skipped). Two parallel same-tag calls can therefore never both store
+// a row: the loser gets ErrConflict, never a silent duplicate.
+func (s *Store) PutProviderTagExclusive(ctx context.Context, p Provider, exempt map[string]bool) error {
+	if p.ID == "" {
+		return fmt.Errorf("provider without id: %w", ErrInvalid)
+	}
+	if p.Type == "" {
+		return fmt.Errorf("provider %s: missing type: %w", p.ID, ErrInvalid)
+	}
+	if err := rejectSecretConfig(p.Config); err != nil {
+		return err
+	}
+	if len(p.Config) == 0 {
+		p.Config = json.RawMessage("{}")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, config FROM providers WHERE type = ?`, p.Type)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id, cfg string
+		if err := rows.Scan(&id, &cfg); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if exempt[id] {
+			continue
+		}
+		var blob struct {
+			Tag string `json:"tag"`
+		}
+		if json.Unmarshal([]byte(cfg), &blob) != nil {
+			continue
+		}
+		if blob.Tag != "" && blob.Tag == effectiveTag(p.Config) {
+			_ = rows.Close()
+			return fmt.Errorf("storage: provider tag %q: %w", blob.Tag, ErrConflict)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO providers (id, type, name, config) VALUES (?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			type   = excluded.type,
+			name   = excluded.name,
+			config = excluded.config`,
+		p.ID, p.Type, p.Name, string(p.Config)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// effectiveTag reads the config blob's model-identity tag ("" when absent
+// or malformed — the guard then matches nothing).
+func effectiveTag(cfg json.RawMessage) string {
+	var blob struct {
+		Tag string `json:"tag"`
+	}
+	if json.Unmarshal(cfg, &blob) != nil {
+		return ""
+	}
+	return blob.Tag
+}
