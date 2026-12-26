@@ -60,10 +60,10 @@ arrive (that is problem 2). Per image:
   first, else the configured `vision_fallback` models — and stays in the
   request the client re-sends, so it is paid once.
 
-**Deviation from ADR-014, deliberate:** a per-image caption failure no
-longer keeps the image in place on THIS path. ADR-014's invariant was written
-for chains that might still contain a sighted attempt; on an all-blind chain
-the raw image is certain to be rejected, so a failed caption substitutes
+**Deviation from ADR-014, deliberate:** a per-image caption failure does not
+keep the image in place on THIS path. ADR-014's invariant covers chains that
+might still contain a sighted attempt; on an all-blind chain the raw image is
+certain to be rejected, so a failed caption substitutes
 `image content not available` into the `{caption}` slot instead. The tool is
 injected either way, answers `unavailable` in-band while no describer works,
 and the conversation continues.
@@ -87,7 +87,7 @@ wire codec needs to know it:
   first working model answers), the answer's spend folded into the
   request's usage, and the answer cached under the same rules the caption
   cache holds — `image bytes + the ask`, so an identical ask is free and a
-  changed ask re-describes (the 2026-10-17 rule extended to tool asks);
+  changed ask re-describes;
 - bounds mirror the web-tool emulation exactly: `max_uses` 8,
   `EmulationCallBudget` per call, `EmulationTotalBudget`/`maxEmulationRounds`
   for the loop.
@@ -109,40 +109,40 @@ one-call-at-a-time so this corner stays rare. Should a model habitually pair
 them, the extension is to answer the vision call first and surface only the
 client's calls — open door, not built.
 
-### 4. Streaming trade
+### 4. Streaming delivery
 
 A request on an all-blind chain with images (and any request with emulated
-defs) rides the COMPLETE emulation loop, so the response is a synthesized
-stream: no token streaming for this request class. The documented trade from
-the web tools applies unchanged (`docs/routing-and-fallbacks.md`), and
-`vision_tool=0` degrades the whole feature to plain caption substitution
-(the executor's pre-018 cache-only path, extended with network captions).
+defs) rides the emulation loop, which delivers during the loop: the event
+stream opens before the first model call, and each round's text and thinking
+reach the client as the model produces them, with the round's synthesized
+blocks following before the next dispatch. The delivery is the web tools'
+(`docs/routing-and-fallbacks.md`), and `vision_tool=0` degrades the whole
+feature to plain caption substitution (the cache-only path, extended with
+network captions).
 
 ### 5. The timeout root cause
 
 The shared transport's response-header wall (`http2: timeout awaiting
-response headers`) is now operator-configurable via
-`upstream_response_header_timeout_ms` (default `30000`, applied per provider
-load). Raising it keeps a slow-but-correct multimodal upstream serving
+response headers`) is operator-configurable via
+`upstream_response_header_timeout_ms` (default `300000`, five minutes, applied
+per provider load). The wall bounds each dispatch's time to response headers.
+Reasoning models routinely take minutes before producing them, and every round
+of an emulation loop is its own dispatch, so a shorter wall turns healthy
+rounds into transport-class failures. The default matches
+`defaultEmulationTotalBudget`, so a still-running dispatch ends as the
+documented 504 rather than as a provider-health failure; three transport
+failures in a row open the account breaker and turn subsequent requests into
+529s. Raising the value keeps a slow-but-correct multimodal upstream serving
 instead of failing into a transport class — and proactive substitution on an
-all-blind chain means the image never reaches a blind model to hang on
-either way.
-
-**2026-10-25 addendum — the default is now `300000` (five minutes).** The
-complete emulation path (an injected `analyze_image`, or claimed client web
-tools) is non-streaming, so the wall covers the whole generation. A live
-Claude Code session with the repository's own Neon-UX prompt produced two
-HTTP 500s at 30.0 s (`failed class=transport`); three such failures in a row
-open the account breaker and turn subsequent requests into 529s. The new
-default matches `defaultEmulationTotalBudget`, so a still-running dispatch
-ends as the documented 504 rather than as a provider-health failure.
+all-blind chain means the image never reaches a blind model to hang on either
+way.
 
 ## Trace
 
 `route_trace` v9 adds the `analyze_image` event (answering provider + model,
 usage, latency, ask/answer summary). The substitution itself rides the
 existing `capability_fallback` event; the individual captions ride
-`image_caption` as before. A denied mixed-corner call traces an
+`image_caption`. A denied mixed-corner call traces an
 `analyze_image` event with the decline reason. A log child row of kind
 `analyze_image` (with drawer payload) derives from it — the redaction
 discipline is the caption one, because the answer is model output derived
@@ -154,11 +154,11 @@ from an image.
   answer built from a short caption plus the ability to interrogate the
   image — the proxy remains invisible (no new client-side tool, no unknown
   block shapes).
-- Operators configure the behavior through two new settings-KV keys —
+- Operators configure the behavior through two settings-KV keys —
   `vision_tool` and `vision_placeholder_template` — in addition to the
   existing `vision_caption_*` trio and `vision_fallback` (documented in
   `docs/configuration.md`).
-- The `vision_fallback` list now serves two consumers (pre-dispatch
+- The `vision_fallback` list serves two consumers (pre-dispatch
   substitution/answers and the reactive bootstrap) with one contract: model
   IDs, first working model wins.
 - No storage migration: the substitution is per-request, the image bytes
@@ -166,26 +166,24 @@ from an image.
 - **Known limitation (accepted): a chain whose rows are all known blind AND
   tools-incapable gets the tool injected into a request its upstream could
   reject for carrying tools (`requiredCapabilities` is computed pre-injection
-  at the surface, so the router does not know). Pre-018 the same request was
-  served from the caption alone. Rare cell; the follow-up is a tools flag
-  lookup beside ModelVisionLookup and skipping the injection the same way
-  `vision_tool=0` does.**
+  at the surface, so the router does not know). Rare cell; the follow-up is a
+  tools flag lookup beside ModelVisionLookup and skipping the injection the
+  same way `vision_tool=0` does.**
 
-## Addendum 2026-10-18 — the bootstrap describes once, not per message
+## The bootstrap describes once, not per message
 
-Live traffic showed the reactive rule still at work where it no longer
-belongs: the pre-dispatch bootstrap caption was composed task-aware — the
-client's newest text turn entered the prompt AND the cache key — so an
-agentic session that re-sends its transcript re-described the same image
-every turn, each re-description shaped by that turn's message. Under ADR-014
-that was correct: the caption was the ONLY information the routed model
-received. With the `analyze_image` tool the division is inverted:
+The division of labour is fixed: the bootstrap caption is **orientation**, and
+the tool answers questions.
 
-- the bootstrap caption is **orientation** — the base prompt only, keyed on
-  the image bytes; an image is described **exactly once**, and every later
-  turn of the session is a cache hit with a bytestable placeholder (which is
-  also what an upstream prompt cache wants to see);
-- question targeting is the **tool's** job — `analyze_image` sends the image
+- The bootstrap caption uses the base prompt only and is keyed on the image
+  bytes. An image is described **exactly once**, and every later turn of the
+  session is a cache hit with a bytestable placeholder (which is also what an
+  upstream prompt cache wants to see). Composing it task-aware would re-describe
+  the same image on every turn of an agentic session, each description shaped
+  by that turn's message.
+- Question targeting is the **tool's** job — `analyze_image` sends the image
   plus the model's own prompt, answers cached by image + ask.
 
-`vision_caption_task_aware` therefore now governs the reactive rescue only.
+`vision_caption_task_aware` governs the reactive rescue only: there the
+client's most recent text turn is appended to the instruction, because the
+caption is the only information the routed model receives.

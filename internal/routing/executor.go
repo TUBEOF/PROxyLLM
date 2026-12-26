@@ -2,8 +2,12 @@ package routing
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,8 +25,9 @@ import (
 //	                errors (invalid at any provider), mid-stream failures
 //	                (the client already holds partial output)
 //
-// Streaming requests are never retried once dispatched: the stream
-// path knows only dispatch-failure failover (before the first event) and
+// Streaming requests follow the same pre-first-event rule: a dispatch
+// failure (nothing delivered) retries the same provider within the budget
+// and then fails over; once an event has been delivered the stream is
 // terminal. Every transition is recorded in the Trace and every
 // attempt outcome is reported to the HealthTracker.
 type Executor struct {
@@ -298,7 +303,7 @@ func (e *Executor) Execute(ctx context.Context, chain []ChainEntry, req ir.Reque
 	var captionUsage ir.Usage
 	var state *visionToolState
 	req, captionUsage, state = e.substituteForKnownBlind(ctx, chain, req, trace)
-	resp, err := e.executeWithEmulation(ctx, chain, req, state, trace)
+	resp, err := e.executeWithEmulation(ctx, chain, req, state, trace, nil)
 	if err != nil {
 		return resp, trace, err
 	}
@@ -515,9 +520,9 @@ func (e *Executor) ReportStreamOutcome(providerID string, streamErr *ir.Upstream
 	e.reportFailure(providerID)
 }
 
-// ExecuteStream performs a streaming request against the chain: streams
-// are never retried once dispatched — dispatch failures (before
-// the first event) fail over; anything after the first event is terminal
+// ExecuteStream performs a streaming request against the chain: dispatch
+// failures (before the first event) retry the same provider within the
+// retry budget, then fail over; anything after the first event is terminal
 // and surfaces as an Error event on the returned channel.
 //
 // The capability fallback applies here as on the complete path: a chain whose
@@ -531,23 +536,17 @@ func (e *Executor) ReportStreamOutcome(providerID string, streamErr *ir.Upstream
 // relayed the stream it must call ReportStreamOutcome so a mid-stream
 // failure still counts (ReportStreamOutcome).
 func (e *Executor) ExecuteStream(ctx context.Context, chain []ChainEntry, req ir.Request) (<-chan ir.StreamEvent, func(), *Trace, error) {
-	// Streaming with emulated web tools: the emulation
-	// round-trip loop only exists on the complete path — a streamed tool
-	// call would relay raw to the client with no data (a bare tool_use the
-	// client cannot use). Once the first tool_use is on the wire it cannot be
-	// retrofitted, so requests whose
-	// tools include emulated defs ride the COMPLETE emulation loop to
-	// finality; the final response synthesizes the event stream below.
-	// Latency trade: no token streaming for this request class (the model
-	// runs its whole answer before the first byte) — documented, and the
-	// trade for protocol-conform tool RESULTS.
+	// Streaming with emulated web tools: the stream opens immediately and the
+	// emulation round-trip loop runs as a stream. Each round is dispatched
+	// through the provider's stream path, so its text and thinking reach the
+	// client while the model produces them; a finished round's synthesized
+	// blocks (server_tool_use + result) are sent before the next dispatch, and
+	// a tool call is held back until its round is final because only then is
+	// it known whether the proxy answers it or the client does.
+	//
 	// The vision substitution (ADR-018) runs FIRST: it may inject the
-	// analyze_image tool, and a request that gained an emulated def — like
-	// one that carried claimed web tools all along — must ride the complete
-	// emulation loop, which the check below decides on the SUBSTITUTED
-	// request. Before this ordering, streamed requests never substituted at
-	// all (the injected tool changed nothing after that check), the latent
-	// bug the analyze_image flow inherits if left unfixed.
+	// analyze_image tool, so the emulated-def check below decides on the
+	// SUBSTITUTED request.
 	trace := &Trace{}
 	var captionUsage ir.Usage
 	var state *visionToolState
@@ -571,123 +570,414 @@ func (e *Executor) ExecuteStream(ctx context.Context, chain []ChainEntry, req ir
 	return out, cancel, trace, err
 }
 
-// executeEmulatedAsStream runs the complete-path emulation loop (full
-// failover/retry discipline) and produces the wire stream from the final
-// response: Start → BlockStart/Delta/BlockStop per content part →
-// MessageDelta → Done. Cancellation: the caller's ctx aborts between
-// rounds (executeWithEmulation honors it on the dispatches; a ctx.Done
-// while encoding closes the channel) and cancel() stops nothing extra —
+// executeEmulatedAsStream runs the complete-path emulation loop and delivers
+// the wire stream as the loop progresses: Start right away, then each
+// finished round as soon as the loop synthesizes it, then the final answer,
+// MessageDelta and Done. Cancellation: the caller's ctx aborts between
+// rounds (executeWithEmulation honors it on the dispatches; a ctx.Done while
+// emitting stops the goroutine) and cancel() stops nothing extra —
 // everything the loop ran has released itself on return.
 func (e *Executor) executeEmulatedAsStream(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, state *visionToolState, extraUsage ir.Usage) (<-chan ir.StreamEvent, func(), *Trace, error) {
-	// The client's stream flag rides the IR request — the complete-path
-	// decoders set it for streamed requests, and a complete dispatch that
-	// still carries true makes real upstreams answer chunked SSE (which
-	// the non-streaming decode cannot parse). Clear it on the detour's
-	// COPY (the caller's request object is not mutated).
-	req.Stream = false
-	resp, err := e.executeWithEmulation(ctx, chain, req, state, trace)
-	if err != nil {
-		// Pre-stream failure semantics: no bytes were sent (the channel
-		// did not open), so ExecuteStream returns the error directly.
-		return nil, func() {}, trace, err
-	}
-	// The synthesized stream IS the client's answer: filter it on the
-	// response (the same rule the relayed path applies to its events).
-	resp = applyResponseThinking(req, resp, trace)
-	resp.Usage = addUsage(resp.Usage, extraUsage)
-
+	// Each round is dispatched as an upstream stream (streamRound): its text
+	// and thinking go out while the model produces them, and its tool calls
+	// are answered before the loop re-dispatches.
 	ch := make(chan ir.StreamEvent) // unbuffered: backpressure to the caller
 	cancel := func() {}
+	// The loop appends to req.Messages and may read req.Tools after re-dispatch
+	// while the caller still owns its request: the goroutine works on its own
+	// slice headers so it can never write into the caller's backing arrays.
+	req.Messages = append([]ir.Message(nil), req.Messages...)
+	req.Tools = append([]ir.Tool(nil), req.Tools...)
 	go func() {
-		defer func() { cancel() }()
-		synthesizeStream(ctx, ch, resp, resp.Usage)
+		defer close(ch)
+		// Every send selects on ctx: relayStream stops reading when the
+		// client disconnects, and a plain send would park this goroutine
+		// forever while holding the whole loop.
+		emit := func(ev ir.StreamEvent) bool {
+			select {
+			case ch <- ev:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+		// The stream opens before the model is asked anything: an emulated
+		// request spends a whole loop's latency on tool calls, and clients
+		// otherwise wait without a byte. The snapshot carries what the
+		// request itself decides: the generated id that names the whole
+		// stream (the writers relay it verbatim) and the request's model;
+		// the usage arrives with the model's answers.
+		if !emit(ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: newMessageID(), Model: req.Model}}) {
+			return
+		}
+		// rounds.next is the next wire block index; consumed is the position
+		// the next round (or the final answer) takes in the finished response.
+		rounds := &roundStream{forward: emit}
+		consumed := 0
+		// Text and thinking already went out while the round was streaming;
+		// what remains are the blocks the round synthesized (the answered
+		// tool calls, or a client tool call the loop passes through).
+		sink := func(index int, parts []ir.Part) bool {
+			consumed = index + len(parts)
+			for _, part := range parts {
+				if streamedWithTheRound(part) {
+					continue
+				}
+				if !emitPartBlock(emit, rounds.next, part) {
+					return false
+				}
+				rounds.next++
+			}
+			return true
+		}
+		rounds.sink = sink
+		resp, err := e.executeWithEmulation(ctx, chain, req, state, trace, rounds)
+		if err != nil {
+			_ = emit(ir.StreamEvent{Type: ir.Error, Error: streamErrorEvent(err)})
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		// The final answer follows the rounds already delivered; its text and
+		// thinking were streamed live, so only the remaining blocks go out.
+		tail := resp.Content
+		if consumed < len(tail) {
+			tail = tail[consumed:]
+		} else {
+			tail = nil
+		}
+		for _, part := range tail {
+			if streamedWithTheRound(part) {
+				continue
+			}
+			if !emitPartBlock(emit, rounds.next, part) {
+				return
+			}
+			rounds.next++
+		}
+		md := ir.MessageDeltaPayload{StopReason: resp.StopReason, Usage: addUsage(resp.Usage, extraUsage)}
+		if !emit(ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &md}) {
+			return
+		}
+		_ = emit(ir.StreamEvent{Type: ir.Done})
 	}()
 	return ch, cancel, trace, nil
 }
 
-// synthesizeStream writes the response as a canonical event sequence — the
-// same vocabulary the relay paths consume. honors ctx: a cancelled
-// caller stops writing (the channel close is the loop's exit).
-func synthesizeStream(ctx context.Context, ch chan<- ir.StreamEvent, resp ir.Response, usage ir.Usage) {
-	defer close(ch)
-	// Every send selects on ctx: relayStream stops reading when the client
-	// disconnects, and a plain send would park this goroutine forever while
-	// holding the whole response.
-	emit := func(ev ir.StreamEvent) bool {
+// newMessageID mints the id an emulated stream's Start event carries on every
+// surface: crypto/rand keeps it unguessable like an upstream message id, and
+// the clock fallback keeps the id unique enough when the random source fails
+// (an id is never worth failing the request over).
+func newMessageID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "msg_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	return "msg_" + hex.EncodeToString(b[:])
+}
+
+// streamedWithTheRound reports whether the part reached the client while its
+// round was still streaming: the round pump forwards text and thinking live,
+// so a later emission must not repeat them.
+func streamedWithTheRound(part ir.Part) bool {
+	switch part.(type) {
+	case ir.TextPart, ir.ThinkingPart:
+		return true
+	default:
+		return false
+	}
+}
+
+// streamRound dispatches one emulation round through the provider's stream
+// path (the stream retry/failover discipline, dispatch failures included) and
+// assembles the complete response the loop needs for its next decision.
+func (e *Executor) streamRound(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, rounds *roundStream) (ir.Response, error) {
+	ch, cancel, err := e.walkChainStream(ctx, chain, req, trace, true)
+	if err != nil {
+		return ir.Response{}, err
+	}
+	defer cancel()
+	return e.pumpRound(ctx, ch, req, trace, rounds)
+}
+
+// pumpRound consumes one round's canonical events. Text and thinking blocks
+// go to the client as they arrive, the thinking rule applied per event;
+// tool calls stay back — only a finished round tells whether the proxy
+// answers a call or the client does.
+func (e *Executor) pumpRound(ctx context.Context, ch <-chan ir.StreamEvent, req ir.Request, trace *Trace, rounds *roundStream) (ir.Response, error) {
+	var resp ir.Response
+	type blockState struct {
+		part    ir.Part
+		text    strings.Builder
+		sig     strings.Builder
+		blank   bool // display=omitted: one empty thinking delta rides
+		blanked bool
+	}
+	open := map[int]*blockState{}
+	wire := map[int]int{} // upstream block index → client block index
+	var content []ir.Part
+	dropped := false
+	sawDone := false
+
+	for {
 		select {
-		case ch <- ev:
-			return true
 		case <-ctx.Done():
-			return false
+			return ir.Response{}, ctx.Err()
+		case ev, ok := <-ch:
+			if !ok {
+				// A cancelled round is not a clean end, whatever order the
+				// select observed the two readinesses in.
+				if err := ctx.Err(); err != nil {
+					return ir.Response{}, err
+				}
+				if !sawDone {
+					// Same rule as the base stream reader: a closed upstream
+					// channel without a terminal event is a broken stream,
+					// never a finished round.
+					return ir.Response{}, errors.New("upstream closed the stream without a terminal event")
+				}
+				resp.Content = content
+				if resp.StopReason == "" {
+					resp.StopReason = ir.StopEndTurn
+				}
+				return resp, nil
+			}
+			switch ev.Type {
+			case ir.Start:
+				if ev.Response != nil {
+					resp.ID = ev.Response.ID
+					resp.Model = ev.Response.Model
+					resp.Usage = ev.Response.Usage
+				}
+			case ir.BlockStart:
+				b := &blockState{part: ev.Part}
+				forward := false
+				switch p := ev.Part.(type) {
+				case ir.TextPart:
+					b.text.WriteString(p.Text)
+					// A text block opens on the client with its first content:
+					// an empty one is discarded, as the complete decoders do.
+					forward = p.Text != ""
+				case ir.ThinkingPart:
+					b.text.WriteString(p.Thinking)
+					b.sig.WriteString(p.Signature)
+					// The reference returns thinking blocks only for requests
+					// that enabled thinking (applyResponseThinking); a
+					// display=omitted request gets one empty delta.
+					if thinkingAllowed(req) {
+						b.blank = req.MarkerThinkingDisplayOmitted
+						forward = true
+					} else if !dropped {
+						dropped = true
+						trace.CompatPolicy("thinking_handling", ThinkingOutputStrip,
+							"unsolicited thinking block dropped: the request did not enable thinking")
+					}
+				}
+				open[ev.Index] = b
+				if forward {
+					idx := rounds.next
+					rounds.next++
+					wire[ev.Index] = idx
+					var init ir.Part = ir.ThinkingPart{}
+					if _, isText := b.part.(ir.TextPart); isText {
+						init = ir.TextPart{}
+					}
+					if !rounds.forward(ir.StreamEvent{Type: ir.BlockStart, Index: idx, Part: init}) {
+						return ir.Response{}, ctx.Err()
+					}
+				}
+			case ir.Delta:
+				b := open[ev.Index]
+				if b == nil {
+					continue
+				}
+				switch ev.Delta.Kind {
+				case ir.DeltaText:
+					b.text.WriteString(ev.Delta.Text)
+				case ir.DeltaThinking:
+					b.text.WriteString(ev.Delta.Text)
+				case ir.DeltaSignature:
+					b.sig.WriteString(ev.Delta.Text)
+				case ir.DeltaToolInput:
+					b.text.WriteString(ev.Delta.PartialJSON)
+				}
+				idx, forwarded := wire[ev.Index]
+				if !forwarded {
+					// A deferred text block takes its wire index with the first
+					// non-empty delta — the empty BlockStart never goes out.
+					if _, isText := b.part.(ir.TextPart); !isText || ev.Delta.Kind != ir.DeltaText || ev.Delta.Text == "" {
+						continue
+					}
+					idx = rounds.next
+					rounds.next++
+					wire[ev.Index] = idx
+					if !rounds.forward(ir.StreamEvent{Type: ir.BlockStart, Index: idx, Part: ir.TextPart{}}) {
+						return ir.Response{}, ctx.Err()
+					}
+				}
+				switch ev.Delta.Kind {
+				case ir.DeltaText:
+					// as produced
+				case ir.DeltaThinking:
+					if b.blank && ev.Delta.Text != "" {
+						if b.blanked {
+							continue
+						}
+						b.blanked = true
+						ev.Delta.Text = ""
+					}
+				default:
+					// Signatures and unknown kinds have no client channel in
+					// a synthesized block.
+					continue
+				}
+				ev.Index = idx
+				if !rounds.forward(ev) {
+					return ir.Response{}, ctx.Err()
+				}
+			case ir.BlockStop:
+				b := open[ev.Index]
+				if b == nil {
+					continue
+				}
+				delete(open, ev.Index)
+				switch p := b.part.(type) {
+				case ir.TextPart:
+					if b.text.Len() > 0 {
+						content = append(content, ir.TextPart{Text: b.text.String()})
+					}
+				case ir.ThinkingPart:
+					content = append(content, ir.ThinkingPart{Thinking: b.text.String(), Signature: b.sig.String()})
+				case ir.ToolCallPart:
+					input := p.Input
+					if b.text.Len() > 0 {
+						input = []byte(b.text.String())
+					}
+					content = append(content, ir.ToolCallPart{ID: p.ID, Name: p.Name, Input: input})
+				default:
+					content = append(content, b.part)
+				}
+				if idx, forwarded := wire[ev.Index]; forwarded {
+					if !rounds.forward(ir.StreamEvent{Type: ir.BlockStop, Index: idx}) {
+						return ir.Response{}, ctx.Err()
+					}
+				}
+			case ir.MessageDelta:
+				if ev.MessageDelta != nil {
+					resp.StopReason = ev.MessageDelta.StopReason
+					resp.Usage = mergeUsage(resp.Usage, ev.MessageDelta.Usage)
+				}
+			case ir.Error:
+				ue := &provider.UpstreamError{}
+				if ev.Error != nil {
+					ue.Type, ue.Code, ue.Message = ev.Error.Type, ev.Error.Code, ev.Error.Message
+				}
+				return ir.Response{}, ue
+			case ir.Done:
+				sawDone = true
+			}
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		_ = emit(ir.StreamEvent{Type: ir.Error, Error: &ir.UpstreamError{
-			Type: "cancelled", Message: "request cancelled",
-		}})
-		return
+}
+
+// mergeUsage folds a round's terminal usage into the usage its Start event
+// reported: a set terminal field wins, an unset one keeps the Start value.
+// The reference's message_delta.usage may repeat the cumulative input
+// counters or carry only the output counter, so summing would double-count
+// and replacing would drop the Start's input and cache counters.
+func mergeUsage(base, terminal ir.Usage) ir.Usage {
+	if terminal.InputTokens != 0 {
+		base.InputTokens = terminal.InputTokens
 	}
-	// Start.
-	respFull := resp
-	respFull.Usage = ir.Usage{} // usage rides the terminal MessageDelta
-	if !emit(ir.StreamEvent{Type: ir.Start, Response: &respFull}) {
-		return
+	if terminal.OutputTokens != 0 {
+		base.OutputTokens = terminal.OutputTokens
 	}
-	for i, part := range resp.Content {
-		if err := ctx.Err(); err != nil {
-			return
+	if terminal.CacheCreationInputTokens != 0 {
+		base.CacheCreationInputTokens = terminal.CacheCreationInputTokens
+	}
+	if terminal.CacheReadInputTokens != 0 {
+		base.CacheReadInputTokens = terminal.CacheReadInputTokens
+	}
+	if terminal.ReasoningTokens != 0 {
+		base.ReasoningTokens = terminal.ReasoningTokens
+	}
+	if terminal.WebSearchRequests != 0 {
+		base.WebSearchRequests = terminal.WebSearchRequests
+	}
+	if terminal.WebFetchRequests != 0 {
+		base.WebFetchRequests = terminal.WebFetchRequests
+	}
+	if terminal.Ephemeral5mInputTokens != 0 {
+		base.Ephemeral5mInputTokens = terminal.Ephemeral5mInputTokens
+	}
+	if terminal.Ephemeral1hInputTokens != 0 {
+		base.Ephemeral1hInputTokens = terminal.Ephemeral1hInputTokens
+	}
+	if terminal.ServiceTier != "" {
+		base.ServiceTier = terminal.ServiceTier
+	}
+	if terminal.InferenceGeo != "" {
+		base.InferenceGeo = terminal.InferenceGeo
+	}
+	if terminal.Speed != "" {
+		base.Speed = terminal.Speed
+	}
+	return base
+}
+
+// streamErrorEvent renders an executor failure as the stream's terminal Error
+// event: the typed upstream fields ride when the failure carries them (a 429
+// stays a rate-limit error), and the relay normalizes an empty type.
+func streamErrorEvent(err error) *ir.UpstreamError {
+	ue := &ir.UpstreamError{Message: err.Error()}
+	var up *provider.UpstreamError
+	if errors.As(err, &up) {
+		ue.Type, ue.Code = up.Type, up.Code
+		if up.Message != "" {
+			ue.Message = up.Message
 		}
-		switch p := part.(type) {
-		case ir.TextPart:
-			if !emit(ir.StreamEvent{Type: ir.BlockStart, Index: i, Part: ir.TextPart{}}) ||
-				!emit(ir.StreamEvent{Type: ir.Delta, Index: i,
-					Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: p.Text}}) ||
-				!emit(ir.StreamEvent{Type: ir.BlockStop, Index: i}) {
-				return
-			}
-		case ir.ThinkingPart:
-			if !emit(ir.StreamEvent{Type: ir.BlockStart, Index: i, Part: ir.ThinkingPart{}}) ||
-				!emit(ir.StreamEvent{Type: ir.Delta, Index: i,
-					Delta: ir.DeltaPayload{Kind: ir.DeltaThinking, Text: p.Thinking}}) ||
-				!emit(ir.StreamEvent{Type: ir.BlockStop, Index: i}) {
-				return
-			}
-		case ir.ToolCallPart:
-			if !emit(ir.StreamEvent{Type: ir.BlockStart, Index: i, Part: ir.ToolCallPart{ID: p.ID, Name: p.Name}}) ||
-				!emit(ir.StreamEvent{Type: ir.Delta, Index: i,
-					Delta: ir.DeltaPayload{Kind: ir.DeltaToolInput, PartialJSON: string(p.Input)}}) ||
-				!emit(ir.StreamEvent{Type: ir.BlockStop, Index: i}) {
-				return
-			}
-		case ir.ServerToolUsePart:
-			// BlockStart + the input_json_delta + BlockStop: every block is
-			// closed (the golden stream fixture discipline) — a bare start
-			// desynced strict parsers (Claude Code) on the next
-			// content_block_start. The input rides the delta like tool_use,
-			// not the content_block_start (the empty-init contract).
-			if !emit(ir.StreamEvent{Type: ir.BlockStart, Index: i, Part: ir.ServerToolUsePart{ID: p.ID, Name: p.Name}}) ||
-				!emit(ir.StreamEvent{Type: ir.Delta, Index: i,
-					Delta: ir.DeltaPayload{Kind: ir.DeltaToolInput, PartialJSON: string(p.Input)}}) ||
-				!emit(ir.StreamEvent{Type: ir.BlockStop, Index: i}) {
-				return
-			}
-		case ir.ServerToolResultPart:
-			if !emit(ir.StreamEvent{Type: ir.BlockStart, Index: i, Part: p}) ||
-				!emit(ir.StreamEvent{Type: ir.BlockStop, Index: i}) {
-				return
-			}
-		default:
-			// Unknown parts skip (the round-trip loop never produces others).
-		}
 	}
-	if err := ctx.Err(); err != nil {
-		return
+	return ue
+}
+
+// emitPartBlock writes one content part as a BlockStart, its Delta and a
+// BlockStop at index — the same vocabulary the relay paths consume. Unknown
+// parts are skipped (the round-trip loop never produces others). false means
+// the caller stopped reading.
+func emitPartBlock(emit func(ir.StreamEvent) bool, index int, part ir.Part) bool {
+	switch p := part.(type) {
+	case ir.TextPart:
+		return emit(ir.StreamEvent{Type: ir.BlockStart, Index: index, Part: ir.TextPart{}}) &&
+			emit(ir.StreamEvent{Type: ir.Delta, Index: index,
+				Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: p.Text}}) &&
+			emit(ir.StreamEvent{Type: ir.BlockStop, Index: index})
+	case ir.ThinkingPart:
+		return emit(ir.StreamEvent{Type: ir.BlockStart, Index: index, Part: ir.ThinkingPart{}}) &&
+			emit(ir.StreamEvent{Type: ir.Delta, Index: index,
+				Delta: ir.DeltaPayload{Kind: ir.DeltaThinking, Text: p.Thinking}}) &&
+			emit(ir.StreamEvent{Type: ir.BlockStop, Index: index})
+	case ir.ToolCallPart:
+		return emit(ir.StreamEvent{Type: ir.BlockStart, Index: index, Part: ir.ToolCallPart{ID: p.ID, Name: p.Name}}) &&
+			emit(ir.StreamEvent{Type: ir.Delta, Index: index,
+				Delta: ir.DeltaPayload{Kind: ir.DeltaToolInput, PartialJSON: string(p.Input)}}) &&
+			emit(ir.StreamEvent{Type: ir.BlockStop, Index: index})
+	case ir.ServerToolUsePart:
+		// BlockStart + the input_json_delta + BlockStop: every block is
+		// closed (the golden stream fixture discipline) — a bare start
+		// desynced strict parsers (Claude Code) on the next
+		// content_block_start. The input rides the delta like tool_use,
+		// not the content_block_start (the empty-init contract).
+		return emit(ir.StreamEvent{Type: ir.BlockStart, Index: index, Part: ir.ServerToolUsePart{ID: p.ID, Name: p.Name}}) &&
+			emit(ir.StreamEvent{Type: ir.Delta, Index: index,
+				Delta: ir.DeltaPayload{Kind: ir.DeltaToolInput, PartialJSON: string(p.Input)}}) &&
+			emit(ir.StreamEvent{Type: ir.BlockStop, Index: index})
+	case ir.ServerToolResultPart:
+		return emit(ir.StreamEvent{Type: ir.BlockStart, Index: index, Part: p}) &&
+			emit(ir.StreamEvent{Type: ir.BlockStop, Index: index})
+	default:
+		return true
 	}
-	md := ir.MessageDeltaPayload{StopReason: resp.StopReason, Usage: usage}
-	if !emit(ir.StreamEvent{Type: ir.MessageDelta, MessageDelta: &md}) {
-		return
-	}
-	_ = emit(ir.StreamEvent{Type: ir.Done})
 }
 
 // walkChainStream is ExecuteStream's core with the fallback gate:
@@ -695,6 +985,10 @@ func synthesizeStream(ctx context.Context, ch chan<- ir.StreamEvent, resp ir.Res
 func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req ir.Request, trace *Trace, allowFallback bool) (<-chan ir.StreamEvent, func(), error) {
 	var lastErr error
 	ex := &exhaustedError{}
+
+	// pendingBackoff is the delay before the next same-provider retry,
+	// computed from the failed attempt's Retry-After when present.
+	var pendingBackoff time.Duration
 
 	// Gap bookkeeping: same contract as the complete path —
 	// only an ALL-gap dispatch history consults the fallback models.
@@ -711,62 +1005,96 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 			continue
 		}
 
-		trace.Attempt(entry.ProviderID, entry.Model)
-		attempted++
-		started := e.cfg.now()
-		ch, cancel, err := p.Stream(ctx, withModel(req, entry.Model))
-		latency := e.cfg.now().Sub(started).Milliseconds()
-		if err == nil {
-			// Dispatch succeeded: no failover from here.
-			// Health reports success once the stream terminates cleanly;
-			// a dispatch success with a later mid-stream failure still
-			// counts as one failure.
-			e.reportSuccess(entry.ProviderID)
-			return ch, cancel, nil
-		}
-		lastErr = err
-		c := ClassifyError(err, PreStream)
-		ex.record(c, err)
-		status, code, _ := AsUpstreamError(err)
-		trace.Failed(entry.ProviderID, c, status, code, latency)
-		e.reportFailureFor(entry.ProviderID, c, status)
-		e.reportQuota(entry.ProviderID, err, c)
-		if c.Class != ClassCapabilityGap {
-			gapOnly = false
-		}
-		if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
-			e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
-		}
-
-		switch c.Action {
-		case ActionTerminal:
-			if cancel != nil {
-				cancel()
+		attempts := 1 + e.cfg.MaxRetriesPerProvider
+		for attempt := 0; attempt < attempts; attempt++ {
+			if attempt > 0 {
+				if e.defaultRetrySleeper {
+					// A client disconnect or SIGTERM must stop the backoff:
+					// time.Sleep leaves the handler goroutine parked.
+					timer := time.NewTimer(pendingBackoff)
+					select {
+					case <-timer.C:
+					case <-ctx.Done():
+						timer.Stop()
+						return nil, func() {}, ctx.Err()
+					}
+				} else {
+					e.cfg.RetrySleeper(pendingBackoff)
+				}
 			}
-			return nil, func() {}, err
-		case ActionFailOver:
-			// Release the failed attempt's upstream resources before
-			// moving on: a dispatch error may still have opened a
-			// connection, and httpx hands out nil cancel only when it never
-			// started one.
-			if cancel != nil {
-				cancel()
+			trace.Attempt(entry.ProviderID, entry.Model)
+			attempted++
+			started := e.cfg.now()
+			ch, cancel, err := p.Stream(ctx, withModel(req, entry.Model))
+			latency := e.cfg.now().Sub(started).Milliseconds()
+			if err == nil {
+				// Dispatch succeeded: no failover from here.
+				// Health reports success once the stream terminates cleanly;
+				// a dispatch success with a later mid-stream failure still
+				// counts as one failure.
+				e.reportSuccess(entry.ProviderID)
+				return ch, cancel, nil
+			}
+			lastErr = err
+			c := ClassifyError(err, PreStream)
+			ex.record(c, err)
+			status, code, _ := AsUpstreamError(err)
+			trace.Failed(entry.ProviderID, c, status, code, latency)
+			e.reportFailureFor(entry.ProviderID, c, status)
+			e.reportQuota(entry.ProviderID, err, c)
+			if c.Class != ClassCapabilityGap {
+				gapOnly = false
+			}
+			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
+				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
+			}
+
+			switch c.Action {
+			case ActionTerminal:
+				if cancel != nil {
+					cancel()
+				}
+				return nil, func() {}, err
+			case ActionFailOver:
+				// Release the failed attempt's upstream resources before
+				// moving on: a dispatch error may still have opened a
+				// connection, and httpx hands out nil cancel only when it never
+				// started one.
+				if cancel != nil {
+					cancel()
+				}
+				// No same-provider retry for this class; on to the next
+				// chain entry (or terminal exhaustion below).
+			case ActionRetrySame:
+				// The failed dispatch delivered no event, so nothing reached
+				// the client: the same-provider retry rule of the complete
+				// path applies unchanged.
+				if cancel != nil {
+					cancel()
+				}
+				// A retry is only worth making inside the time we are willing to
+				// wait. When the provider announces a window longer than that —
+				// a daily quota that replenishes tonight, not in a minute —
+				// retrying after our own ceiling would be a wasted round trip
+				// against an account we already know is out. Cool it for as long
+				// as it asked and move on.
+				if reset := announcedReset(err); reset > e.cfg.BackoffCeiling {
+					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
+					trace.Retry(entry.ProviderID,
+						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
+					break
+				}
+				if attempt+1 < attempts {
+					pendingBackoff = e.retryDelay(err, attempt+1)
+					trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
+					continue
+				}
+				// Budget spent: fail over.
 			}
 			if ci+1 < len(chain) && ci+1 < e.cfg.MaxProviders {
 				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(c.Class))
 			}
-			// No same-provider retry for streams; on to the next
-			// chain entry (or terminal exhaustion below).
-		case ActionRetrySame:
-			// A 429-class dispatch failure on a stream still never
-			// retries the same provider — "partial data may already have
-			// been sent" upstream. Fail over if a next entry exists.
-			if cancel != nil {
-				cancel()
-			}
-			if ci+1 < len(chain) && ci+1 < e.cfg.MaxProviders {
-				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "stream rate_limit: fail over, never retry")
-			}
+			break
 		}
 	}
 

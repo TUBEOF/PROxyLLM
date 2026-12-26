@@ -41,8 +41,12 @@ func (p *mixedWebProvider) Complete(context.Context, ir.Request) (ir.Response, e
 	}}, nil
 }
 
-func (p *mixedWebProvider) Stream(context.Context, ir.Request) (<-chan ir.StreamEvent, func(), error) {
-	return nil, func() {}, nil
+func (p *mixedWebProvider) Stream(ctx context.Context, req ir.Request) (<-chan ir.StreamEvent, func(), error) {
+	resp, err := p.Complete(ctx, req)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return responseStream(resp), func() {}, nil
 }
 
 func TestExecute_MixedEmulatedWebCallAndForeignToolAnswersWebCall(t *testing.T) {
