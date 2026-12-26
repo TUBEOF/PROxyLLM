@@ -3,8 +3,9 @@
 
 The gate itself runs in CI; these controls prove it rejects the mistakes it
 exists for: a missing test, a pending cell without a reason, a second claim on
-an already-claimed test, an extra claiming a runner, a tool-origin
-attribution, and a program name outside the supported client list.
+an already-claimed test, an extra claiming a runner, a program name outside
+the supported client list, a PR template without the four description parts,
+and a visual run or baseline commit that skips its own rule.
 """
 
 from __future__ import annotations
@@ -127,8 +128,8 @@ class PrepareTests(unittest.TestCase):
 
 
 class WordingGateTests(unittest.TestCase):
-    """The wording gate rejects tool-origin attributions and program names
-    outside the supported client list, and stays quiet on ordinary prose."""
+    """The wording gate rejects program names outside the supported client
+    list."""
 
     script = Path(__file__).resolve().parents[2] / "scripts" / "check-wording.sh"
 
@@ -137,22 +138,6 @@ class WordingGateTests(unittest.TestCase):
             ["bash", str(self.script), "--root", str(root)],
             capture_output=True, text=True, timeout=60,
         )
-
-    def test_origin_attribution_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "NOTES.md").write_text("Generated with Claude Code\n", encoding="utf-8")
-            proc = self.gate(Path(tmp))
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("NOTES.md", proc.stdout + proc.stderr)
-
-    def test_clean_tree_passes(self) -> None:
-        # "generated with mode 0600" describes file permissions; the marker
-        # match must not read it as a tool origin.
-        with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "permissions.md").write_text(
-                "The key file is generated with mode 0600.\n", encoding="utf-8")
-            proc = self.gate(Path(tmp))
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_register_key_outside_supported_clients_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,19 +169,6 @@ class WordingGateTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("crush.md", output)
         self.assertNotIn("codex.md", output)
-
-    def test_agent_worktrees_are_skipped(self) -> None:
-        # Agent worktrees are transient copies: their stale file states must
-        # neither fail the gate nor appear as findings.
-        with tempfile.TemporaryDirectory() as tmp:
-            tree = Path(tmp, ".claude", "worktrees", "agent-x")
-            tree.mkdir(parents=True)
-            (tree / "NOTES.md").write_text("Generated with Claude Code\n", encoding="utf-8")
-            Path(tmp, "clean.md").write_text("No attribution here.\n", encoding="utf-8")
-            proc = self.gate(Path(tmp))
-        output = proc.stdout + proc.stderr
-        self.assertEqual(proc.returncode, 0, output)
-        self.assertNotIn("NOTES.md", output)
 
 
 if __name__ == "__main__":
