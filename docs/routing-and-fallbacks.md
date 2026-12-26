@@ -200,8 +200,11 @@ the client typed. The trigger is exactly the set of classes that fail a chain
 entry over to the next entry — `rate_limit`, `server_error`,
 `insufficient_quota`, `capability_gap`, `context_window_exceeded`,
 `transport`, `network` — and never `client_error`, `content_filter` or
-`client_abort`. Like a chain entry, a target passes the capability and health
-gates before dispatch and gets the same same-provider retry budget. Each
+`client_abort`. Like a chain entry, a target must resolve to a named
+model row and pass the credential, capability and health gates before
+dispatch — a target whose row has no name and an account without a
+credential are excluded and traced — and gets the same same-provider
+retry budget. Each
 switch is a `model_fallback` trace event from the source model to the target,
 and the response still echoes the model the client requested. That echo is all
 the client sees: the response carries no field naming the provider or account
