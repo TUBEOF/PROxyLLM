@@ -688,3 +688,26 @@ func TestHiddenType_TypeRouteRefused(t *testing.T) {
 		t.Errorf("the refused create left %d provider row(s) behind", len(rows))
 	}
 }
+
+// A custom provider's tag is mandatory: a provider row without one has no
+// model identity, and the sync/group/alias machinery cannot address it. A
+// configuration without the tag is refused by the shared validator —
+// including a save through the generic provider route.
+func TestPutProvider_CustomRowWithoutTagRefused(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	w := e.authedCall(t, http.MethodPut, "/api/admin/providers/prv-untagged",
+		`{"type":"custom-openai","name":"X","config":{"base_url":"https://api.openai.com/v1"}}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "custom row without a tag")
+	if !strings.Contains(w.Body.String(), "tag") {
+		t.Errorf("error = %q, want the missing tag named", w.Body.String())
+	}
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("the refused save left %d provider row(s) behind", len(rows))
+	}
+}

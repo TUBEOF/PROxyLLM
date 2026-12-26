@@ -382,7 +382,7 @@ func TestServer_StoredProviderRoutesWithoutWithProvider(t *testing.T) {
 		ID:     "stored-main",
 		Type:   "custom-openai",
 		Name:   "Stored Main",
-		Config: json.RawMessage(fmt.Sprintf(`{"base_url":%q}`, upstream.URL())),
+		Config: json.RawMessage(fmt.Sprintf(`{"base_url":%q,"tag":"stored-main"}`, upstream.URL())),
 	}); err != nil {
 		t.Fatalf("put provider: %v", err)
 	}
@@ -515,7 +515,7 @@ func TestServer_ProviderWriteReloadsLiveRegistry(t *testing.T) {
 	// the admin API routes it into the encrypted token store and never
 	// into the provider config (storage rejects secret-shaped config).
 	resp := adminCall(t, adminTS, http.MethodPut, "/api/admin/providers/late-main",
-		fmt.Sprintf(`{"type":"custom-openai","name":"Late","config":{"base_url":%q},"api_key":"late-key"}`, upstream.URL()),
+		fmt.Sprintf(`{"type":"custom-openai","name":"Late","config":{"base_url":%q,"tag":"late-main"},"api_key":"late-key"}`, upstream.URL()),
 		login)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("put late-main: status %d, body %s", resp.StatusCode, ensureBodyClosed(t, resp))

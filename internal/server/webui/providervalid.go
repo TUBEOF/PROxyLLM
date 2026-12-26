@@ -76,9 +76,10 @@ type ProviderConfig struct {
 	Capabilities map[string]bool `json:"capabilities"`
 	// Tag is a custom provider's model-identity prefix and the group key of
 	// its keys: rows of type custom-openai sharing a tag are one provider.
-	// Optional on read: a stored config without a tag is valid. The
-	// create/edit boundary derives it from the name when the operator leaves
-	// it empty.
+	// Required — the tag is the row's model identity, and the alias, sync
+	// and group machinery cannot address a row without one. The
+	// create/edit boundary derives it from the name when the operator
+	// leaves it empty.
 	Tag string `json:"tag"`
 	// TagNames are the provider's additional model-ID prefixes: a request
 	// for "<name>/<model>" routes exactly like "<tag>/<model>". Optional;
@@ -309,11 +310,12 @@ func validPrefixRune(r rune) bool {
 const maxTagNames = 8
 
 // checkTag validates a custom provider's tag: the same shape model-identity
-// tags use, because it becomes one. Empty is legal in a stored config; the
-// create/edit boundary derives it from the name.
+// tags use, because it becomes one. Required — the tag is the row's model
+// identity; a configuration without one is not a saveable custom provider
+// (the create/edit boundary derives it from the name).
 func checkTag(tag string) error {
 	if tag == "" {
-		return nil
+		return fmt.Errorf("custom-openai requires a tag (the provider's model-identity prefix)")
 	}
 	return checkTagShape(tag, "tag")
 }

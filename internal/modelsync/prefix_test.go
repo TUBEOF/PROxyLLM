@@ -48,8 +48,9 @@ func TestSync_PrefixesImportedModelIDs(t *testing.T) {
 }
 
 func TestSync_DefaultPrefixIsProviderType(t *testing.T) {
-	// A fixed type imports under its catalog tag; a custom provider row
-	// without a tag falls back to the custom-openai tag.
+	// A fixed type imports under its catalog tag; a custom provider imports
+	// under the tag its row carries (the fixtures below carry the type's
+	// import tag).
 	s := openStore(t, "acc-a", "acc-b")
 	reg := &fakeRegistry{}
 	reg.Register((&stubProvider{id: "acc-a", typ: "anthropic",
@@ -68,7 +69,7 @@ func TestSync_DefaultPrefixIsProviderType(t *testing.T) {
 		t.Errorf("wire name = %q, want model-x", m.Name)
 	}
 	if m := mustGet(t, s, "custom-openai/model-y"); m.Name != "model-y" {
-		t.Errorf("untagged custom provider wire name = %q, want model-y", m.Name)
+		t.Errorf("custom provider wire name = %q, want model-y", m.Name)
 	}
 }
 

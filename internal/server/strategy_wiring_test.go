@@ -86,7 +86,7 @@ func TestServer_StrategyWriteReloadsLiveRouter(t *testing.T) {
 	}{{"acc-a", accA}, {"acc-b", accB}} {
 		if err := st.PutProvider(ctx, storage.Provider{
 			ID: acc.id, Type: "custom-openai", Name: "Account " + acc.id,
-			Config: json.RawMessage(fmt.Sprintf(`{"base_url":%q}`, acc.srv.URL())),
+			Config: json.RawMessage(fmt.Sprintf(`{"base_url":%q,"tag":%q}`, acc.srv.URL(), acc.id)),
 		}); err != nil {
 			t.Fatalf("put provider %s: %v", acc.id, err)
 		}
@@ -163,7 +163,7 @@ func TestServer_TypeSettingsWriteReachesLiveConstruction(t *testing.T) {
 	// settings the test writes through the admin API.
 	if err := st.PutProvider(ctx, storage.Provider{
 		ID: "acc-settings", Type: "custom-openai", Name: "Settings-fed account",
-		Config: json.RawMessage(`{}`),
+		Config: json.RawMessage(`{"tag":"acc-settings"}`),
 	}); err != nil {
 		t.Fatalf("put provider: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestServer_TypeSettingsWriteReachesLiveConstruction(t *testing.T) {
 	// The type-settings write supplies the base_url. Live construction
 	// must pick it up — the account routes without a restart.
 	resp2 := adminCall(t, adminTS, http.MethodPut, "/api/admin/provider-types/custom-openai/settings",
-		fmt.Sprintf(`{"settings":{"base_url":%q}}`, upstream.URL()), login)
+		fmt.Sprintf(`{"settings":{"base_url":%q,"tag":"acc-settings"}}`, upstream.URL()), login)
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("put type settings: status %d, body %s", resp2.StatusCode, ensureBodyClosed(t, resp2))
 	}

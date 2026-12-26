@@ -101,7 +101,10 @@ func openStore(t *testing.T, providerIDs ...string) *storage.Store {
 	}
 	s.SetEnvelope(e)
 	for _, id := range providerIDs {
-		if err := s.PutProvider(context.Background(), storage.Provider{ID: id, Type: "custom-openai", Name: id}); err != nil {
+		// Every row carries its model-identity tag; these generic sync
+		// fixtures import under the type's fixed tag.
+		if err := s.PutProvider(context.Background(), storage.Provider{ID: id, Type: "custom-openai", Name: id,
+			Config: json.RawMessage(`{"tag":"custom-openai"}`)}); err != nil {
 			t.Fatalf("seed provider %s: %v", id, err)
 		}
 	}

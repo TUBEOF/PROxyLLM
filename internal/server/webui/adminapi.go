@@ -219,7 +219,7 @@ func (a *AdminAPI) Handler() http.Handler {
 
 	// Model IDs are prefixed routing identities (model
 	// identity, "ollamacloud/glm-5.3") — the {id...} wildcard captures the
-	// full multi-segment ID (legacy unprefixed IDs match it too). The test
+	// full multi-segment ID. The test
 	// route puts the ID last ({...} wildcards must end the pattern).
 	mux.Handle("GET /api/admin/models", a.sessions.RequireAdmin(http.HandlerFunc(a.listModels)))
 	mux.Handle("PUT /api/admin/models/{id...}", a.sessions.RequireAdmin(http.HandlerFunc(a.putModel)))
