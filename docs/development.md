@@ -18,9 +18,11 @@ different findings: it refuses to load a module that requires a newer Go.
 
 Every pinned toolchain version is watched: `.github/workflows/cli-versions.yml`
 reads the Go, Node.js, Alpine and golangci-lint pins from those files daily
-and compares them with the official release feeds. A strictly higher release
-opens one `tool-versions` issue per tool — renewed on the next release — and
-never a pull request, because a tool bump touches several places at once.
+and compares each with the newest release of its own major line in the
+official release feed, so a pin held on an older release line is not reported
+behind a newer line's release. A strictly higher release on the pin's own
+line opens one `tool-versions` issue per tool — renewed on the next release —
+and never a pull request, because a tool bump touches several places at once.
 Equal, lower and prerelease versions do not trigger; a major-only
 `node-version: 26` floats within its major and is not compared, while the
 fully pinned Dockerfile and `matrix.yml` values are.

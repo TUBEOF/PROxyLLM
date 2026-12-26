@@ -16,11 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_tool_versions as tool_check
 
 
-def responses(versions: dict[str, str]) -> dict[str, str]:
-    """Invented upstream feed bodies, one per tool."""
+def responses(versions: dict[str, str | list[str]]) -> dict[str, str]:
+    """Invented upstream feed bodies, one per tool; a tool's value may be a
+    list to feed several release lines at once."""
+    node = versions["node"]
+    node = [node] if isinstance(node, str) else node
     return {
         "go": json.dumps([{"version": "go" + versions["go"], "stable": True}]),
-        "node": json.dumps([{"version": "v" + versions["node"], "lts": "Lithium"}]),
+        "node": json.dumps([{"version": "v" + version, "lts": "Lithium"}
+                            for version in node]),
         "alpine": f"- title: Mini root filesystem\n  version: {versions['alpine']}\n",
         "golangci-lint": json.dumps({"tag_name": "v" + versions["golangci-lint"]}),
     }
@@ -38,28 +42,28 @@ class LatestFeedTests(unittest.TestCase):
             {"version": "go1.27.5", "stable": True},
             {"version": "go1.26.12", "stable": True},
         ])
-        self.assertEqual(tool_check.parse_latest("go", body), "1.27.5")
+        self.assertEqual(tool_check.parse_releases("go", body), ["1.27.5", "1.26.12"])
 
     def test_node_feed_skips_prereleases(self) -> None:
         body = json.dumps([
             {"version": "v27.0.0-alpha.0.1.0", "lts": False},
             {"version": "v26.15.0", "lts": "Lithium"},
         ])
-        self.assertEqual(tool_check.parse_latest("node", body), "26.15.0")
+        self.assertEqual(tool_check.parse_releases("node", body), ["26.15.0"])
 
     def test_alpine_feed_yields_the_release_version(self) -> None:
         body = "- title: Mini root filesystem\n  version: 3.25.1\n  arch: x86_64\n"
-        self.assertEqual(tool_check.parse_latest("alpine", body), "3.25.1")
+        self.assertEqual(tool_check.parse_releases("alpine", body), ["3.25.1"])
 
     def test_golangci_release_tag_loses_its_prefix(self) -> None:
         self.assertEqual(
-            tool_check.parse_latest("golangci-lint", json.dumps({"tag_name": "v2.16.0"})),
-            "2.16.0")
+            tool_check.parse_releases("golangci-lint", json.dumps({"tag_name": "v2.16.0"})),
+            ["2.16.0"])
 
     def test_a_feed_without_a_release_is_an_error(self) -> None:
         with self.assertRaises(ValueError):
-            tool_check.parse_latest("go", json.dumps([{"version": "go1.28.0-rc.1",
-                                                      "stable": False}]))
+            tool_check.parse_releases("go", json.dumps([{"version": "go1.28.0-rc.1",
+                                                        "stable": False}]))
 
 
 class DecideTests(unittest.TestCase):
@@ -69,21 +73,47 @@ class DecideTests(unittest.TestCase):
         return tool_check.Pin(path, version)
 
     def test_same_version_plans_nothing(self) -> None:
-        self.assertIsNone(tool_check.tool_plan(self.tool, [self.pin("1.27.5")], "1.27.5"))
+        self.assertIsNone(tool_check.tool_plan(self.tool, [self.pin("1.27.5")], ["1.27.5"]))
 
     def test_higher_version_plans_the_behind_pins_only(self) -> None:
         finding = tool_check.tool_plan(
             self.tool,
             [self.pin("1.27.3"), self.pin("1.27.5", "docker/Dockerfile")],
-            "1.27.5")
+            ["1.27.5"])
         self.assertEqual(finding.latest, "1.27.5")
         self.assertEqual([pin.version for pin in finding.pins], ["1.27.3"])
 
     def test_lower_version_plans_nothing(self) -> None:
-        self.assertIsNone(tool_check.tool_plan(self.tool, [self.pin("1.27.5")], "1.27.4"))
+        self.assertIsNone(tool_check.tool_plan(self.tool, [self.pin("1.27.5")], ["1.27.4"]))
 
     def test_prerelease_plans_nothing(self) -> None:
-        self.assertIsNone(tool_check.tool_plan(self.tool, [self.pin("1.27.5")], "1.28.0-rc.1"))
+        self.assertIsNone(tool_check.tool_plan(self.tool, [self.pin("1.27.5")], ["1.28.0-rc.1"]))
+
+
+class TwoLineTests(unittest.TestCase):
+    """A pin is compared with the newest release of its own major line, never
+    with the feed's overall newest: the repository pins two Node release
+    lines, and the whole-feed comparison reported line 24 behind on every
+    run although nothing of its own line was missing."""
+
+    tool = tool_check.TOOLS[1]  # node
+
+    def test_a_pin_at_its_lines_newest_is_never_judged_by_another_line(self) -> None:
+        pins = [tool_check.Pin("docker/Dockerfile", "26.14.0"),
+                tool_check.Pin(".github/workflows/matrix.yml", "24.13.0")]
+        self.assertIsNone(
+            tool_check.tool_plan(self.tool, pins, ["27.0.0", "26.14.0", "24.13.0"]))
+
+    def test_pins_behind_their_own_lines_are_reported_per_line(self) -> None:
+        pins = [tool_check.Pin("docker/Dockerfile", "26.14.0"),
+                tool_check.Pin(".github/workflows/matrix.yml", "24.13.0")]
+        finding = tool_check.tool_plan(self.tool, pins,
+                                       ["27.0.0", "26.15.0", "24.14.0"])
+        self.assertTrue(finding, "expected one finding for both behind pins")
+        self.assertEqual(
+            sorted((pin.path, pin.version) for pin in finding.pins),
+            [(".github/workflows/matrix.yml", "24.13.0"),
+             ("docker/Dockerfile", "26.14.0")])
 
 
 class PinCollectionTests(unittest.TestCase):
@@ -190,6 +220,36 @@ class DryRunTests(unittest.TestCase):
         return {tool.key: min((pin.version for pin in pins[tool.key]),
                               key=tool_check.parse_release)
                 for tool in tool_check.TOOLS}
+
+    def node_line_pins(self) -> dict[str, str]:
+        """The repo's newest pinned Node.js version per major line."""
+        lines: dict[str, str] = {}
+        for pin in tool_check.collect_pins(tool_check.REPO)["node"]:
+            major = pin.version.split(".", 1)[0]
+            if (major not in lines
+                    or tool_check.parse_release(pin.version)
+                    > tool_check.parse_release(lines[major])):
+                lines[major] = pin.version
+        return lines
+
+    def test_no_issue_when_every_pinned_line_is_at_its_newest(self) -> None:
+        versions = self.lowest_pinned()
+        # The dist index lists releases newest first, as upstream does.
+        versions["node"] = sorted(self.node_line_pins().values(), reverse=True)
+        output = self.run_dry(versions)
+        self.assertIn("no newer tool releases", output)
+        self.assertNotIn("[dry-run]", output)
+
+    def test_a_newer_release_of_one_line_is_reported_for_that_line(self) -> None:
+        lines = self.node_line_pins()
+        oldest = min(lines, key=lambda major: tool_check.parse_release(lines[major]))
+        lines[oldest] = next_patch(lines[oldest])
+        versions = self.lowest_pinned()
+        versions["node"] = sorted(lines.values(), reverse=True)
+        output = self.run_dry(versions)
+        self.assertEqual(output.count("[dry-run] issue:"), 1)
+        self.assertIn("[dry-run] issue: tool-versions: Node.js version update available",
+                      output)
 
     def test_equal_versions_plan_nothing(self) -> None:
         output = self.run_dry(self.lowest_pinned())

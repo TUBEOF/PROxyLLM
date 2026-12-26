@@ -163,7 +163,9 @@ version bump.
 The same workflow also watches the pinned toolchain: it reads the Go version
 from `go.mod` and `docker/Dockerfile`, Node.js from the Dockerfile and the
 workflows, Alpine from the Dockerfiles and golangci-lint from the `Makefile`
-and `ci.yml`, compares each with its official release feed, and opens one
+and `ci.yml`, and compares each pin with the newest release of its own major
+line in its official feed, so a pin held on an older line is not reported
+behind a newer line's release. It opens one
 `tool-versions` issue per tool when a strictly higher release appears (renewed
 on the next release). It opens no pull request for those: a tool bump touches
 several places at once.
