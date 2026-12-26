@@ -1,8 +1,8 @@
 # Codex program profile
 
-Codex is a supported client of PROxyLLM. This page records what the pinned
-release sends to a gateway and what it expects back; the proxy-side setup is
-in [Codex against PROxyLLM](../cli-codex.md).
+Codex is a supported client of PROxyLLM [CX1]. This page records what the
+pinned release sends to a gateway and what it expects back; the proxy-side
+setup is in [Codex against PROxyLLM](../cli-codex.md).
 
 ## 1. Verified version
 
