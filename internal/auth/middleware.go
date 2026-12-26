@@ -2,8 +2,8 @@
 // Bearer keys on the OpenAI surface, x-api-key and/or
 // Bearer on the Anthropic surface (both header families are real in the
 // wild), with
-// 256-bit display-once secrets stored as Argon2id hashes only
-// and the ENV-gated PROXYLLM_AUTH_DISABLED opt-out.
+// 256-bit display-once secrets stored as keyed-MAC hashes (see
+// storage/keyhash.go) and the ENV-gated PROXYLLM_AUTH_DISABLED opt-out.
 package auth
 
 import (
@@ -153,9 +153,9 @@ type verifyResult struct {
 }
 
 // verifyKey authenticates one presented key: candidates narrow by display
-// prefix, then the stored hash decides. On success it upgrades a legacy
-// Argon2id row to the keyed-MAC scheme and stamps last_used_at (observability
-// only — a failed touch must not reject a valid key), and returns the row id.
+// prefix, then the stored hash decides. On success it stamps last_used_at
+// (observability only — a failed touch must not reject a valid key), and
+// returns the row id.
 func verifyKey(ctx context.Context, st *storage.Store, key string) verifyResult {
 	prefix, secret, ok := splitClientKey(key)
 	if !ok {
@@ -166,18 +166,8 @@ func verifyKey(ctx context.Context, st *storage.Store, key string) verifyResult 
 		return verifyResult{}
 	}
 	for _, c := range candidates {
-		verified, legacy := st.VerifyClientKeyHash(c.KeyHash, secret)
-		if !verified {
+		if !st.VerifyClientKeyHash(c.KeyHash, secret) {
 			continue
-		}
-		if legacy {
-			// Transparent migration: the presented secret is in
-			// hand exactly here, so this is the one moment an Argon2id row can
-			// be rewritten. Best-effort — a failed rewrite must not reject a key
-			// that just verified, and the row simply migrates on its next use.
-			if upgraded, herr := st.HashClientKey(secret); herr == nil {
-				_ = st.UpdateClientKeyHash(ctx, c.ID, upgraded)
-			}
 		}
 		_ = st.TouchClientKey(ctx, c.ID) // observability, not authn
 		return verifyResult{id: c.ID}

@@ -40,6 +40,10 @@ func newTypeEnv(t *testing.T, global routing.Strategy, ruleStrategy string) (*en
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
+	// Key creation is the production path: main derives the hasher from the
+	// master key before anything creates a client key.
+	st.SetKeyHasher(storage.NewKeyHasher([]byte(testMasterKey)))
+
 	ctx := context.Background()
 	if err := st.EnsureProvider(ctx, "acc-a", "custom-openai", "A"); err != nil {
 		t.Fatalf("seed provider: %v", err)

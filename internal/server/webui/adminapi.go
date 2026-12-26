@@ -1647,7 +1647,7 @@ func (a *AdminAPI) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// auth.CreateClientKey is THE display-once path:
-	// it generates, Argon2id-hashes, persists, and returns the full key
+	// it generates, hashes, persists, and returns the full key
 	// exactly once. This response is the only place the secret ever exists.
 	id, fullKey, err := auth.CreateClientKey(r.Context(), a.store, req.Name)
 	if err != nil {

@@ -98,6 +98,9 @@ func newAdminEnv(t *testing.T) *adminEnv {
 		t.Fatalf("NewEnvelope: %v", err)
 	}
 	st.SetEnvelope(e)
+	// Key creation is refused without the master-key hasher (the same
+	// derivation main performs).
+	st.SetKeyHasher(storage.NewKeyHasher([]byte("0123456789abcdef0123456789abcdef")))
 
 	env := &adminEnv{st: st, now: 1_000_000}
 	env.api = NewAdminAPI(AdminParams{
