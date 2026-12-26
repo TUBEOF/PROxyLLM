@@ -335,6 +335,11 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 				emu := buildEmulatorPool(context.Background(), emus, s.envEmulator, store, logger)
 				exec.SetEmulator(emu)
 				handler.SetWebToolFamilies(routing.WebToolFamilies(emu))
+				// A provider write can change a row's additional names (the
+				// generic save route carries the row's config): the live
+				// tag-alias map follows the same reload — the next request
+				// already answers the new names.
+				router.SetTagAliases(loadTagAliases(context.Background(), store, logger))
 			},
 			ReloadSettings: func() {
 				// Settings KV writes reach the live runtime without restart:
