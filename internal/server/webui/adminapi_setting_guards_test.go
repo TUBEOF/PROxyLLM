@@ -36,6 +36,36 @@ func TestPutSetting_TypedKeysAreRefused(t *testing.T) {
 	assertStatus(t, w, http.StatusOK, "plain settings key")
 }
 
+func TestDeleteSetting_TypedKeysAreRefused(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "operator")
+	// Dismiss the wizard like an operator would, then try to delete the
+	// state out from under it via the handwritten KV route.
+	w := e.authedCall(t, http.MethodPut, "/api/admin/onboarding", `{"dismissed":true}`, s)
+	assertStatus(t, w, http.StatusOK, "dismiss wizard")
+	for _, key := range []string{
+		"provider_type_settings", "routing_strategy", "onboarding_state",
+		"model_sync_enabled", "account_usage:acc-x", "risk_ack:firecrawl",
+	} {
+		w := e.authedCall(t, http.MethodDelete, "/api/admin/settings/"+key, "", s)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("DELETE %s: status = %d, want 400", key, w.Code)
+		}
+	}
+	// The delete was refused, so the dismissed state survived: the wizard
+	// must not re-open at the next sign-in.
+	w = e.authedCall(t, http.MethodGet, "/api/admin/onboarding", "", s)
+	assertStatus(t, w, http.StatusOK, "onboarding status")
+	var resp onboardingResponseDTO
+	decodeJSON(t, w, &resp)
+	if !resp.HasState || !resp.State.Dismissed {
+		t.Fatalf("onboarding state = %+v (has_state=%v); a dismissed setup was deleted", resp.State, resp.HasState)
+	}
+	if resp.NeedsSetup {
+		t.Fatal("needs_setup = true after dismissing; the wizard reopened")
+	}
+}
+
 func TestValidateChain_WebToolAccountIDRefused(t *testing.T) {
 	env := newAdminEnv(t)
 	s := env.bootstrap(t, "operator")
