@@ -154,10 +154,10 @@ func (a *api) liveClientWebTools() map[string]string {
 }
 
 // compatFor loads the compat policy of the model the request will LAND on.
-// The model row's capabilities drive the policy (the WebUI compat editor is
-// REMOVED — the defaults are internal policy, capability-aware): a stored
+// The model row's capabilities drive the policy (there is no WebUI compat
+// editor — the defaults are internal policy, capability-aware): a stored
 // compat blob still wins when present (legacy rows keep their
-// explicitly-set behavior — read-only, the SPA no longer writes this field).
+// explicitly-set behavior — read-only, the SPA does not write this field).
 //
 // The landed model is what the policy belongs to, so the lookup follows the
 // same two shifts the router applies before it routes: the Claude Code
@@ -404,13 +404,11 @@ type chainTrace struct {
 	Events  []json.RawMessage `json:"events"`
 }
 
-// routeTraceVersion is the current route_trace schema version (v10 adds
-// per-event at_ms offsets — what a sub-operation row derives its own
-// timestamp from; previously v9 adds the
-// analyze_image tool event — the vision tool's calls, spend and answering
-// model, ADR-018; previously 8 / per-operation facts that the sub-operation
-// rows of the log render, 7 / emulated_tool_attempt, 6 / context_override,
-// 5 / implicit model routes ADR-011). The WebUI renders route_trace as raw
+// routeTraceVersion is the current route_trace schema version. The shape
+// carries per-event at_ms offsets (what a sub-operation row derives its own
+// timestamp from), the analyze_image tool event — the vision tool's calls,
+// spend and answering model (ADR-018) — and the per-operation facts the
+// sub-operation rows of the log render. The WebUI renders route_trace as raw
 // JSON, so bumps are additive.
 const routeTraceVersion = 10
 

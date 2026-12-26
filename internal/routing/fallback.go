@@ -29,9 +29,9 @@ type EmulatorEntry struct {
 	Emulator Emulator
 }
 
-// Per-account circuit: a misconfigured or down account used to be
-// retried first on EVERY call, paying its failure (up to the call budget) before
-// the walk moved on. Three consecutive hard failures cool it down; a success
+// Per-account circuit: without it a misconfigured or down account is retried
+// first on EVERY call, paying its failure (up to the call budget) before the
+// walk moves on. Three consecutive hard failures cool it down; a success
 // resets it. A cooling account is skipped unless every account is cooling, in
 // which case the list is walked anyway as a probe — the pool must never become
 // unusable because the whole family had a bad minute.

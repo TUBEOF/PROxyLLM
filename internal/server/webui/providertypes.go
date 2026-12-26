@@ -52,7 +52,7 @@ type providerTypeDesc struct {
 	OAuthFlow string `json:"oauth_flow,omitempty"`
 	// RiskNotice is a warning the console shows before the first sign-in;
 	// RiskNoticeVersion changes when the text changes, so an acknowledgement
-	// of an older text no longer suppresses the warning.
+	// of an older text does not suppress the warning.
 	RiskNotice        string `json:"risk_notice,omitempty"`
 	RiskNoticeVersion int    `json:"risk_notice_version,omitempty"`
 	// RiskAcknowledged is computed per request from the config KV; it is

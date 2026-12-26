@@ -3,12 +3,17 @@
 
 The gate itself runs in CI; these controls prove it rejects the mistakes it
 exists for: a missing test, a pending cell without a reason, a second claim on
-an already-claimed test, and an extra claiming a runner.
+an already-claimed test, an extra claiming a runner, a program name outside
+the supported client list, a PR template without the four description parts,
+and a visual run or baseline commit that skips its own rule.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -121,6 +126,68 @@ class PrepareTests(unittest.TestCase):
         # BASE_URL, CLIENT_KEY and MODEL are render values, not paths: they
         # must not materialise as directories beside the run dir.
         self.assertEqual(top, {"manifest.json", "run"})
+
+
+class WordingGateTests(unittest.TestCase):
+    """The wording gate rejects program names outside the supported client
+    list."""
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "check-wording.sh"
+
+    def gate(self, root: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.script), "--root", str(root)],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_register_key_outside_supported_clients_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            matrix = Path(tmp, ".github", "test-matrix")
+            matrix.mkdir(parents=True)
+            (matrix / "cli_matrix.json").write_text(
+                json.dumps({"clients": ["codex"]}), encoding="utf-8")
+            (matrix / "cli_plain.py").write_text(
+                'STREAMING = {"codex": True}\n'
+                'FALLBACK_STREAMING = {"codex": False}\n'
+                'READY_MARKERS = {"codex": "codex", "crush": "crush"}\n',
+                encoding="utf-8")
+            proc = self.gate(Path(tmp))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("crush", proc.stdout + proc.stderr)
+
+    def test_program_profile_outside_supported_clients_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            matrix = Path(tmp, ".github", "test-matrix")
+            matrix.mkdir(parents=True)
+            (matrix / "cli_matrix.json").write_text(
+                json.dumps({"clients": ["codex"]}), encoding="utf-8")
+            profiles = Path(tmp, "docs", "programs")
+            profiles.mkdir(parents=True)
+            (profiles / "codex.md").write_text("# Codex\n", encoding="utf-8")
+            (profiles / "crush.md").write_text("# Crush\n", encoding="utf-8")
+            proc = self.gate(Path(tmp))
+        output = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("crush.md", output)
+        self.assertNotIn("codex.md", output)
+
+
+class WorkflowGateTests(unittest.TestCase):
+    """Counter-checks over the workflow and template files the gates govern."""
+
+    repo = Path(__file__).resolve().parents[2]
+
+    def test_pr_template_has_the_four_description_parts(self) -> None:
+        text = (self.repo / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+        for heading in ("## Problem", "## Change", "## Verification", "## Limits"):
+            self.assertIn(heading + "\n", text, f"{heading} missing from the PR template")
+
+    def test_baseline_commit_title_starts_with_the_change_type(self) -> None:
+        text = (self.repo / ".github" / "workflows" / "update-visual-baselines.yml").read_text(
+            encoding="utf-8")
+        match = re.search(r'git commit -m "([^"]+)"', text)
+        self.assertIsNotNone(match, "the baseline workflow commits no baseline update")
+        self.assertTrue(match.group(1).startswith("chore(webui):"), match.group(1))
 
 
 if __name__ == "__main__":
