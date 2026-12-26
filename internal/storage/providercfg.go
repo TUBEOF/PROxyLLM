@@ -187,14 +187,35 @@ func (s *Store) ListProvidersByProviderType(ctx context.Context, providerType st
 
 // DeleteProvider removes a provider together with its models and its
 // (encrypted) token rows in one transaction — no orphan rows, no credential
-// residue for a provider the operator removed. Missing rows are
+// residue for a provider the operator removed. When reassignTo names another
+// provider, the deleted row's model rows move to it in the same transaction:
+// a custom provider is a group of key rows sharing one tag, so a model
+// entered on one key belongs to the provider and outlives the key's delete.
+// A model ID the target already owns keeps the target's existing meaning if
+// it is synced (the upstream list refreshes it); a hand-entered row is the
+// operator's, so it wins and the target's duplicate goes. Missing rows are
 // ErrNotFound.
-func (s *Store) DeleteProvider(ctx context.Context, id string) error {
+func (s *Store) DeleteProvider(ctx context.Context, id, reassignTo string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if reassignTo != "" {
+		// Drop the target's row for an ID that is being moved: it is the
+		// same model identity, and the deleted row's version survives below.
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM models
+			WHERE provider_id = ? AND id IN (SELECT id FROM models WHERE provider_id = ?)`,
+			reassignTo, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE models SET provider_id = ? WHERE provider_id = ?`,
+			reassignTo, id); err != nil {
+			return err
+		}
+	}
 
 	// A provider may legitimately exist without a token row; the provider
 	// delete below decides the ErrNotFound outcome.
