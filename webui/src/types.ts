@@ -382,14 +382,6 @@ export interface ModelTestFailureDetail {
 }
 
 // ADR-012 Quota page: per-account limit snapshot (one card per account).
-// The card carries the account's OWN limits (the scrape) and nothing the
-// proxy measured itself — the local month aggregate was retired 2026-10-17
-// (ADR-012 amendment).
-export interface CreditsUsage {
-  remaining?: number | null;
-  limit?: number | null;
-  reset?: number;
-}
 export interface UsageWindow {
   key: string;
   label?: string;
@@ -412,14 +404,8 @@ export interface Cooldown {
   breaker_until?: number;
 }
 export interface LiveUsage {
-  /** Provider-neutral windows; the legacy mirrors below remain for one release. */
+  /** The provider-neutral windows list is the only live usage shape. */
   windows?: UsageWindow[];
-  session_pct?: number | null;
-  session_reset?: number;
-  weekly_pct?: number | null;
-  weekly_reset?: number;
-  /** Firecrawl team credits (remaining/plan + billing-period end). */
-  credits?: CreditsUsage | null;
 }
 export interface AccountUsage {
   account_id: string;

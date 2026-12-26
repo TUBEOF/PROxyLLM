@@ -147,8 +147,8 @@ func (s *Server) probeOllamaUsage(ctx context.Context, store *storage.Store, acc
 	return nil, errNoUsageCredential
 }
 
-// ollamaBalanceResponse is the documented GET /api/balance shape. Legacy
-// plans carry session/weekly remaining_percent + resets_at; monthly plans
+// ollamaBalanceResponse is the documented GET /api/balance shape. Session
+// and weekly plans carry remaining_percent + resets_at; monthly plans
 // carry balance_usd/allowance_usd/period. Both may coexist; purchased credit
 // is a separate balance.
 type ollamaBalanceResponse struct {
@@ -273,38 +273,26 @@ func parseOllamaSettingsHTML(html []byte) (*storage.AccountUsageBlob, error) {
 		return nil, nil
 	}
 	usage := &storage.AccountUsageBlob{}
-	usage.SessionPct = extractUsagePercent(parts[1])
-	usage.SessionReset = firstTimeAttr(parts[1])
-	if len(parts) > 2 {
-		usage.WeeklyPct = extractUsagePercent(parts[2])
-		usage.WeeklyReset = firstTimeAttr(parts[2])
-	}
-	usage.Windows = legacyPercentWindows(usage, "ollama_settings")
-	return usage, nil
-}
-
-// legacyPercentWindows mirrors the settings-page percent fields into the
-// uniform window list, keeping the source tag so the UI can explain where
-// the reading came from.
-func legacyPercentWindows(b *storage.AccountUsageBlob, source string) []storage.UsageWindow {
-	var out []storage.UsageWindow
-	add := func(key, label string, used *float64, reset int64) {
+	add := func(key, label, block string) {
+		used, reset := extractUsagePercent(block), firstTimeAttr(block)
 		if used == nil && reset == 0 {
 			return
 		}
 		w := storage.UsageWindow{Key: key, Label: label, Kind: "percent",
-			ResetAt: reset, Source: source}
+			ResetAt: reset, Source: "ollama_settings"}
 		if used != nil {
 			u := *used
 			w.UsedPct = &u
 			remaining := 100 - u
 			w.RemainingPct = &remaining
 		}
-		out = append(out, w)
+		usage.Windows = append(usage.Windows, w)
 	}
-	add("session", "Session", b.SessionPct, b.SessionReset)
-	add("weekly", "Weekly", b.WeeklyPct, b.WeeklyReset)
-	return out
+	add("session", "Session", parts[1])
+	if len(parts) > 2 {
+		add("weekly", "Weekly", parts[2])
+	}
+	return usage, nil
 }
 
 // extractUsagePercent pulls the percent out of one usage-track block:
@@ -506,10 +494,7 @@ func fetchFirecrawlUsage(ctx context.Context, baseURL, apiKey string, client *ht
 	}
 	reset := parseRFC3339Unix(resp.Data.BillingPeriodEnd)
 	return &storage.AccountUsageBlob{
-		FetchedAt:        time.Now().Unix(),
-		RemainingCredits: resp.Data.RemainingCredits,
-		PlanCredits:      resp.Data.PlanCredits,
-		CreditsReset:     reset,
+		FetchedAt: time.Now().Unix(),
 		Windows: []storage.UsageWindow{{
 			Key: "credits", Label: "Credits", Kind: "credits", Unit: "credits",
 			Remaining: resp.Data.RemainingCredits, Limit: resp.Data.PlanCredits,

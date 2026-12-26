@@ -26,20 +26,21 @@ func TestParseOllamaSettingsUsage(t *testing.T) {
 	if usage == nil {
 		t.Fatal("usage = nil, want parsed windows")
 	}
-	if usage.SessionPct == nil || *usage.SessionPct < 28.7 || *usage.SessionPct > 28.9 {
-		t.Fatalf("session percent = %v, want 28.8 (aria-label)", usage.SessionPct)
-	}
-	if usage.SessionReset != 1_759_000_000 {
-		t.Fatalf("session reset = %d, want 1759000000 (data-time)", usage.SessionReset)
-	}
-	if usage.WeeklyPct == nil || *usage.WeeklyPct < 27.3 || *usage.WeeklyPct > 27.5 {
-		t.Fatalf("weekly percent = %v, want 27.4 (width style)", usage.WeeklyPct)
-	}
-	if usage.WeeklyReset != 1_759_500_000 {
-		t.Fatalf("weekly reset = %d, want 1759500000", usage.WeeklyReset)
-	}
 	if len(usage.Windows) != 2 {
-		t.Fatalf("windows = %+v, want the derived session+weekly entries", usage.Windows)
+		t.Fatalf("windows = %+v, want the parsed session+weekly entries", usage.Windows)
+	}
+	session, weekly := usage.Windows[0], usage.Windows[1]
+	if session.UsedPct == nil || *session.UsedPct < 28.7 || *session.UsedPct > 28.9 {
+		t.Fatalf("session used percent = %v, want 28.8 (aria-label)", session.UsedPct)
+	}
+	if session.ResetAt != 1_759_000_000 {
+		t.Fatalf("session reset = %d, want 1759000000 (data-time)", session.ResetAt)
+	}
+	if weekly.UsedPct == nil || *weekly.UsedPct < 27.3 || *weekly.UsedPct > 27.5 {
+		t.Fatalf("weekly used percent = %v, want 27.4 (width style)", weekly.UsedPct)
+	}
+	if weekly.ResetAt != 1_759_500_000 {
+		t.Fatalf("weekly reset = %d, want 1759500000", weekly.ResetAt)
 	}
 	if usage.Windows[0].Key != "session" || usage.Windows[0].Source != "ollama_settings" ||
 		usage.Windows[0].RemainingPct == nil || *usage.Windows[0].RemainingPct < 71.1 ||
@@ -92,7 +93,7 @@ func TestProbeOllamaUsage_SendsCookieAndRejectsSignedOut(t *testing.T) {
 
 // The official balance API is the preferred Ollama source: a Bearer key
 // (no browser cookie), remaining percentages and reset instants.
-func TestFetchOllamaBalance_LegacyWindows(t *testing.T) {
+func TestFetchOllamaBalance_Windows(t *testing.T) {
 	var gotPath, gotAuth string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -213,23 +214,20 @@ func TestFetchFirecrawlUsage(t *testing.T) {
 	if gotAuth != "Bearer fc-key" {
 		t.Errorf("Authorization = %q", gotAuth)
 	}
-	if blob.RemainingCredits == nil || *blob.RemainingCredits != 850 {
-		t.Errorf("remaining = %v, want 850", blob.RemainingCredits)
-	}
-	if blob.PlanCredits == nil || *blob.PlanCredits != 1000 {
-		t.Errorf("plan = %v, want 1000", blob.PlanCredits)
-	}
-	wantReset := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).Unix()
-	if blob.CreditsReset != wantReset {
-		t.Errorf("reset = %d, want %d", blob.CreditsReset, wantReset)
-	}
 	if !blob.HasWindows() {
 		t.Error("a credit window must count as a live window")
 	}
+	wantReset := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).Unix()
 	if len(blob.Windows) != 1 || blob.Windows[0].Key != "credits" ||
 		blob.Windows[0].Source != "firecrawl_credit_usage" ||
 		blob.Windows[0].Remaining == nil || *blob.Windows[0].Remaining != 850 {
-		t.Errorf("windows = %+v, want one firecrawl credit window", blob.Windows)
+		t.Fatalf("windows = %+v, want one firecrawl credit window", blob.Windows)
+	}
+	if blob.Windows[0].Limit == nil || *blob.Windows[0].Limit != 1000 {
+		t.Errorf("plan = %v, want 1000", blob.Windows[0].Limit)
+	}
+	if blob.Windows[0].ResetAt != wantReset {
+		t.Errorf("reset = %d, want %d", blob.Windows[0].ResetAt, wantReset)
 	}
 }
 

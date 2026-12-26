@@ -240,31 +240,13 @@ func buildProvider(ctx context.Context, store *storage.Store, row storage.Provid
 }
 
 // persistRateLimits maps one codex rate-limit snapshot into the account's
-// ADR-012 usage blob. The default family fills the legacy session/weekly
-// mirrors; every family (including extra limit ids) and the credit balance
-// become uniform windows. Unreported values stay zero/nil — the blob renders
-// them as unknown, never invented. A storage failure drops the snapshot
-// silently: usage display is not a dispatch concern, and the next response
-// writes a fresh one anyway.
+// ADR-012 usage blob: every family (including extra limit ids) and the
+// credit balance become uniform windows. Unreported values stay zero/nil —
+// the blob renders them as unknown, never invented. A storage failure drops
+// the snapshot silently: usage display is not a dispatch concern, and the
+// next response writes a fresh one anyway.
 func persistRateLimits(store *storage.Store, providerID string, rl codex.RateLimits) {
 	blob := storage.AccountUsageBlob{FetchedAt: time.Now().Unix()}
-	families := rl.Families
-	if len(families) == 0 && (rl.PrimaryUsedPct != nil || rl.SecondaryUsedPct != nil ||
-		rl.PrimaryResetAt > 0 || rl.SecondaryResetAt > 0) {
-		// Backward compatibility for callers that still fill only the
-		// legacy mirrors (the pre-window shape).
-		families = []codex.RateLimitFamily{{
-			ID: "codex", Name: "Codex",
-			Primary: &codex.RateLimitWindow{
-				UsedPct: rl.PrimaryUsedPct, WindowMinutes: rl.PrimaryWindowMinutes,
-				ResetAt: rl.PrimaryResetAt,
-			},
-			Secondary: &codex.RateLimitWindow{
-				UsedPct: rl.SecondaryUsedPct, WindowMinutes: rl.SecondaryWindowMinutes,
-				ResetAt: rl.SecondaryResetAt,
-			},
-		}}
-	}
 	addWindow := func(key, label string, w *codex.RateLimitWindow) {
 		if w == nil {
 			return
@@ -285,7 +267,7 @@ func persistRateLimits(store *storage.Store, providerID string, rl codex.RateLim
 		}
 		blob.Windows = append(blob.Windows, window)
 	}
-	for _, fam := range families {
+	for _, fam := range rl.Families {
 		prefix := "codex"
 		if fam.ID != "" && fam.ID != "codex" {
 			prefix = "codex." + fam.ID
@@ -305,23 +287,7 @@ func persistRateLimits(store *storage.Store, providerID string, rl codex.RateLim
 		}
 		blob.Windows = append(blob.Windows, window)
 	}
-	// Legacy mirrors for the default family (the session/weekly fields).
-	for _, fam := range families {
-		if fam.ID != "" && fam.ID != "codex" {
-			continue
-		}
-		if fam.Primary != nil {
-			blob.SessionPct = fam.Primary.UsedPct
-			blob.SessionReset = fam.Primary.ResetAt
-		}
-		if fam.Secondary != nil {
-			blob.WeeklyPct = fam.Secondary.UsedPct
-			blob.WeeklyReset = fam.Secondary.ResetAt
-		}
-		break
-	}
-	if len(blob.Windows) == 0 && blob.SessionPct == nil && blob.WeeklyPct == nil &&
-		blob.SessionReset == 0 && blob.WeeklyReset == 0 {
+	if len(blob.Windows) == 0 {
 		return
 	}
 	_ = store.PutAccountUsage(context.Background(), providerID, blob)
