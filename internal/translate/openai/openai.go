@@ -151,27 +151,35 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 			text := sb.String()
 			wm.Content = wireContent{Str: &text}
 		case ir.RoleUser:
-			// Anthropic carries tool results inside a user message, sometimes
-			// beside reminder text (Claude Code appends one per turn). The
-			// chat wire requires role:"tool" with the matching tool_call_id
-			// for each result, so emit those first and keep the remaining
-			// user content as its own message. A user message without tool
-			// results keeps the plain path (including the empty-content
-			// shape).
+			// Anthropic carries tool results — client tool and server tool
+			// alike — inside a user message, sometimes beside reminder text
+			// (Claude Code appends one per turn). The chat wire requires
+			// role:"tool" with the matching tool_call_id for each result,
+			// so every result comes first and the remaining user content
+			// keeps its own message.
 			rest := make([]ir.Part, 0, len(m.Parts))
 			hasResult := false
 			for _, p := range m.Parts {
-				tr, ok := p.(ir.ToolResultPart)
-				if !ok {
+				switch pt := p.(type) {
+				case ir.ToolResultPart:
+					hasResult = true
+					w.Messages = append(w.Messages, wireMessage{
+						Role:       "tool",
+						ToolCallID: pt.ToolUseID,
+						Content:    contentFromParts(pt.Content),
+					})
+				case ir.ServerToolResultPart:
+					// A replayed server-tool result standing in the
+					// following user turn (the Anthropic reference shape)
+					// answers the matching call the same way, with the
+					// model-facing payload — the native Ollama encoder
+					// carries it identically.
+					hasResult = true
+					w.Messages = append(w.Messages, serverToolResultMessage(pt.ToolUseID,
+						ir.ToolCallPart{ID: pt.ToolUseID, Name: pt.ToolName}, pt))
+				default:
 					rest = append(rest, p)
-					continue
 				}
-				hasResult = true
-				w.Messages = append(w.Messages, wireMessage{
-					Role:       "tool",
-					ToolCallID: tr.ToolUseID,
-					Content:    contentFromParts(tr.Content),
-				})
 			}
 			if !hasResult {
 				wm.Content = contentFromParts(m.Parts)

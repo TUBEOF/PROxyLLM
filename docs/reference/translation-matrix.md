@@ -59,7 +59,7 @@ pair + IR), **degraded** (translated with a recorded loss), **emulated**
 | Images in user content | translated (`image_url` ↔ `images[]`) | translated (`input_image`) | translated (`image` block) |
 | Images in tool results | translated for OpenAI/Anthropic clients; **degraded when the target is the Ollama-native wire** (catalog №1) | translated | translated |
 | Images with an Anthropic file source | degraded — the `file_id` decodes away (catalog №2) | degraded (catalog №2) | degraded (catalog №2) |
-| Server tools (`web_search` / `web_fetch`) | emulated (web-tool accounts, ADR-015); a replayed history's server-tool blocks reach the model as an assistant function call plus a `role:"tool"` message | emulated | translated (`server_tool_use` blocks) |
+| Server tools (`web_search` / `web_fetch`) | emulated (web-tool accounts, ADR-015); a replayed history's server-tool blocks reach the model as an assistant function call plus a `role:"tool"` message, whether the result stands in the assistant turn or in the following user message | emulated | translated (`server_tool_use` blocks) |
 | Stop reasons | translated | translated (`incomplete` reads as max-tokens) | translated |
 | Usage | translated (per-flavour counters, catalog №11) | translated | translated (cache counters, `server_tool_use` counters) |
 | Cache markers | not supported (catalog №9) | not supported | forwarded verbatim |
