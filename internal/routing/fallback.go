@@ -472,12 +472,21 @@ func (e *Executor) modelFallbacksEnabled(allowFallback bool, st *walkProgress) b
 }
 
 // fallbackEligible applies the chain's pre-dispatch gates to a linked target:
-// a registered provider, the request's required capabilities and the health
+// a stored wire name (an empty one is a guaranteed 400), a registered
+// provider, a credential, the request's required capabilities and the health
 // gate. Every exclusion is traced, exactly as a filtered chain entry is.
 func (e *Executor) fallbackEligible(entry ChainEntry, required provider.Capabilities, trace *Trace) bool {
+	if entry.Model == "" {
+		trace.Skip(entry.ProviderID, "linked model has no name")
+		return false
+	}
 	p, ok := e.cfg.Registry.Get(entry.ProviderID)
 	if !ok {
 		trace.Skip(entry.ProviderID, "provider not registered")
+		return false
+	}
+	if cp, credentialed := p.(provider.CredentialedProvider); credentialed && !cp.HasCredential() {
+		trace.Skip(entry.ProviderID, "account has no credential")
 		return false
 	}
 	if missing := missingCapabilities(p.Capabilities(), required); missing != "" {

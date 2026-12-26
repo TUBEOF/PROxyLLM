@@ -288,6 +288,115 @@ func TestExecute_ModelFallbackSkipsIneligibleTargets(t *testing.T) {
 	}
 }
 
+// credentiallessProvider is a provider whose account cannot authenticate: it
+// answers nothing, it is only ever reported credential-less.
+type credentiallessProvider struct {
+	scriptedProvider
+}
+
+func (p *credentiallessProvider) HasCredential() bool { return false }
+
+// TestExecute_ModelFallbackSkipsNamelessTarget: a model row stored without a
+// name would send the empty string as the wire name (a guaranteed 400), so a
+// linked target resolved to one is skipped (traced) and the next target serves
+// the request.
+func TestExecute_ModelFallbackSkipsNamelessTarget(t *testing.T) {
+	main := &scriptedProvider{id: "main", completeErrs: []error{upErr(429, "insufficient_quota")}}
+	unnamed := &scriptedProvider{id: "unnamed"}
+	target := &scriptedProvider{id: "target"}
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(main, unnamed, target),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(time.Duration) {},
+		ModelFallbackTargets: func(string) []string {
+			return []string{"nameless-model", "good-model"}
+		},
+		ModelFallbackEntry: func(_ context.Context, modelID string) (routing.ChainEntry, bool) {
+			switch modelID {
+			case "nameless-model":
+				return routing.ChainEntry{ProviderID: "unnamed", Model: ""}, true
+			case "good-model":
+				return routing.ChainEntry{ProviderID: "target", Model: "wire-good"}, true
+			}
+			return routing.ChainEntry{}, false
+		},
+	})
+
+	resp, trace, err := e.Execute(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "main", Model: "m"}}, ir.Request{Model: "src"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if resp.ID != "ok" || target.calls != 1 {
+		t.Errorf("answer = %q with %d calls, want the named target's answer", resp.ID, target.calls)
+	}
+	if unnamed.calls != 0 {
+		t.Errorf("nameless target calls = %d, want 0", unnamed.calls)
+	}
+	skipped := map[string]string{}
+	for _, ev := range trace.Events() {
+		if ev.Type == routing.EventSkipped {
+			skipped[ev.ProviderID] = ev.Reason
+		}
+	}
+	if skipped["unnamed"] != "linked model has no name" {
+		t.Errorf("nameless skip = %q, want the missing-name exclusion", skipped["unnamed"])
+	}
+	if hasModelFallback(trace, "src", "nameless-model") {
+		t.Error("trace records a dispatch to the nameless target")
+	}
+}
+
+// TestExecute_ModelFallbackSkipsCredentiallessAccount: a linked target whose
+// account has no credential is skipped (traced) like a credentialless chain
+// entry — it cannot authenticate, so dispatching it is a guaranteed failure.
+func TestExecute_ModelFallbackSkipsCredentiallessAccount(t *testing.T) {
+	main := &scriptedProvider{id: "main", completeErrs: []error{upErr(429, "insufficient_quota")}}
+	credless := &credentiallessProvider{scriptedProvider{id: "credless"}}
+	target := &scriptedProvider{id: "target"}
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(main, credless, target),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(time.Duration) {},
+		ModelFallbackTargets: func(string) []string {
+			return []string{"credless-model", "good-model"}
+		},
+		ModelFallbackEntry: func(_ context.Context, modelID string) (routing.ChainEntry, bool) {
+			switch modelID {
+			case "credless-model":
+				return routing.ChainEntry{ProviderID: "credless", Model: "wire-credless"}, true
+			case "good-model":
+				return routing.ChainEntry{ProviderID: "target", Model: "wire-good"}, true
+			}
+			return routing.ChainEntry{}, false
+		},
+	})
+
+	resp, trace, err := e.Execute(context.Background(),
+		[]routing.ChainEntry{{ProviderID: "main", Model: "m"}}, ir.Request{Model: "src"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if resp.ID != "ok" || target.calls != 1 {
+		t.Errorf("answer = %q with %d calls, want the credentialed target's answer", resp.ID, target.calls)
+	}
+	if credless.calls != 0 {
+		t.Errorf("credentialless target calls = %d, want 0", credless.calls)
+	}
+	skipped := map[string]string{}
+	for _, ev := range trace.Events() {
+		if ev.Type == routing.EventSkipped {
+			skipped[ev.ProviderID] = ev.Reason
+		}
+	}
+	if skipped["credless"] != "account has no credential" {
+		t.Errorf("credentialless skip = %q, want the missing-credential exclusion", skipped["credless"])
+	}
+	if hasModelFallback(trace, "src", "credless-model") {
+		t.Error("trace records a dispatch to the credentialless target")
+	}
+}
+
 // TestExecute_ModelFallbackWaitsLast: the announced wait (W03) is the last
 // resort. A chain entry and its linked target both announce a reset beyond the
 // retry budget; only after the target is spent does the wait re-dispatch the
