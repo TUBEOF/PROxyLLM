@@ -66,7 +66,7 @@ type Router struct {
 	// to the provider ID of its models-table row, honoring the request
 	// context (client disconnects cancel the read). Immutable after
 	// construction (option-injected, never swapped) — no lock needed.
-	// Nil disables the implicit route entirely (pre-ADR-011 behavior).
+	// Nil disables the implicit route entirely.
 	modelLookup func(ctx context.Context, modelID string) (providerID string, ok bool)
 
 	// visionLookup reports whether the MODEL ROW for (provider, model) has
@@ -143,7 +143,7 @@ func WithHealth(h *HealthTracker) Option {
 // request context (WithRequestContext — a client disconnect cancels the
 // read). When no rule matches, a row routes the request to its provider as
 // a one-entry chain (traced implicit_route — never silent). A nil lookup,
-// a missing row, or a lookup failure keeps the pre-ADR-011 behavior:
+// a missing row, or a lookup failure keeps the no-route rejection:
 // no rule → no route.
 func WithModelLookup(lookup func(ctx context.Context, modelID string) (providerID string, ok bool)) Option {
 	return func(r *Router) { r.modelLookup = lookup }
@@ -428,7 +428,7 @@ func (r *Router) resolveWithTrace(model string, required provider.Capabilities, 
 	// lexicographic — one deterministic answer). Claude Code fires auxiliary
 	// requests (the WebFetch apply call, the auto-mode classifier) with
 	// versioned Claude IDs — claude-sonnet-4-6, claude-haiku-5-5, the dated
-	// legacy spelling alike — that no operator can enumerate, so a `claude-*`
+	// spellings alike — that no operator can enumerate, so a `claude-*`
 	// or `claude-sonnet-*` pattern covers each family without an entry per
 	// release. The resolution is traced like any alias, and an alias target
 	// is never resolved again (no chains).
@@ -468,8 +468,8 @@ func (r *Router) resolveWithTrace(model string, required provider.Capabilities, 
 	}
 
 	// Step 5 (ADR-009): chain expansion. Each entry resolves as an exact
-	// provider ID first (legacy rows whose id equals a type string keep
-	// their behavior); otherwise a known provider type expands to all its
+	// provider ID first (a provider whose id equals a type string stays
+	// an exact account); otherwise a known provider type expands to all its
 	// credentialed accounts in stable registry order. Every expansion and
 	// every dead entry is traced — never silent.
 	entries, expansionErr := r.expandChain(rule.Chain, trace, model)
@@ -606,7 +606,7 @@ func (r *Router) expandChain(chain []string, trace *Trace, model string) ([]stri
 	for _, entry := range chain {
 		if p, ok := r.lookup(entry); ok {
 			// Exact ID beat: never expand a registered provider, even if
-			// its ID collides with a type string (legacy compatibility).
+			// its ID collides with a type string.
 			if cp, credentialed := p.(provider.CredentialedProvider); credentialed && !cp.HasCredential() {
 				trace.add(Event{Type: EventSkipped, ProviderID: entry, Reason: "account has no credential"})
 				continue

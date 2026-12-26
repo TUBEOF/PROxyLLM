@@ -224,7 +224,6 @@ func TestServer_WithEmulatorAnswersWebSearch(t *testing.T) {
 		ID:         "gpt-5",
 		ProviderID: "mock-main",
 		Name:       "gpt-5",
-		Compat:     json.RawMessage(`{"server_tool_emulation":"emulate-firecrawl"}`),
 	}); err != nil {
 		t.Fatalf("put model: %v", err)
 	}

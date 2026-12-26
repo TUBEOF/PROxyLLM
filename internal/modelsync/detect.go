@@ -147,11 +147,6 @@ func mergeDetected(row storage.Model, info provider.ModelInfo) (storage.Model, b
 			row.Compat = blob
 			changed = true
 		}
-	} else if emptyCompat {
-		// No detection and no pin: the empty blob still gets the default
-		// thinking handling so the row's policy is explicit.
-		row.Compat = json.RawMessage(`{"thinking_handling":"strip"}`)
-		changed = true
 	}
 	return row, changed
 }

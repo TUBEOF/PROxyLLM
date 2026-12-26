@@ -27,7 +27,7 @@ func TestModel_RoundTrip(t *testing.T) {
 		ProviderID:   "codex-1",
 		Name:         "GPT-5 Codex",
 		Capabilities: json.RawMessage(`{"streaming":true,"tools":true}`),
-		Compat:       json.RawMessage(`{"thinking_handling":"strip"}`),
+		Compat:       json.RawMessage(`{"context_window":131072}`),
 		Priority:     7,
 	}
 	if err := s.PutModel(ctx, in); err != nil {

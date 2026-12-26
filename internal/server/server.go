@@ -39,8 +39,8 @@ type Server struct {
 	// out).
 	syncCancel context.CancelFunc
 
-	// envEmulator is the ENV-wired web-tool emulator (the legacy
-	// PROXYLLM_FIRECRAWL_API_KEY path). Every provider reload rebuilds the
+	// envEmulator is the ENV-wired web-tool emulator (the
+	// PROXYLLM_FIRECRAWL_API_KEY configuration). Every provider reload rebuilds the
 	// emulator pool — dropping it there would turn web_search/web_fetch
 	// "unavailable" until restart, so the reloads pass this instance back.
 	envEmulator routing.Emulator
@@ -214,8 +214,8 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 
 	// ADR-010 web-tool emulator pool: the stored web_search/web_fetch
 	// fallback ACCOUNT KVs order the pool (decision 3, consumed now); the
-	// ENV emulator (o.emulator) rides the tail when set (the legacy
-	// PROXYLLM_FIRECRAWL_API_KEY configuration path stays functional).
+	// ENV emulator (o.emulator) rides the tail when set (the
+	// PROXYLLM_FIRECRAWL_API_KEY configuration stays functional).
 	emulatorPool := buildEmulatorPool(context.Background(), dbEmulators, o.emulator, store, logger)
 	if emulatorPool == nil {
 		// Loud in both directions (ADR-010): emulation itself is always on,
@@ -501,14 +501,13 @@ func buildToolResultCache(cfg *config.Config, logger *slog.Logger) *cache.Cache 
 
 // buildEmulatorPool assembles the executor's web-tool emulator (ADR-010):
 //   - no DB accounts and a fallback list that resolves to nothing → the
-//     ENV-wired emulator (o.emulator; the legacy PROXYLLM_FIRECRAWL_API_KEY
-//     path) or nil (the documented "unavailable" degrade state);
+//     ENV-wired emulator (o.emulator, the PROXYLLM_FIRECRAWL_API_KEY
+//     configuration) or nil (the documented "unavailable" degrade state);
 //   - otherwise → the EmulatorPool over the STORED web_search/web_fetch
 //     fallback KVs (ADR-010 decision 3): each
 //     list names ACCOUNT IDs in priority order; unknown entries skip with
 //     a warn; an empty/unresolvable list keeps the registry insertion
-//     order. Single-account pools behave exactly like the pre-ADR-010
-//     single emulator.
+//     order. A single-account pool is the one-emulator pool.
 //
 // A read failure on the fallback KVs logs and uses insertion order (never
 // de-route on store noise).
@@ -528,7 +527,7 @@ func buildEmulatorPool(ctx context.Context, accounts []NamedEmulator, envEmulato
 	searchEntries := namedToEmulatorEntries(search)
 	fetchEntries := namedToEmulatorEntries(fetch)
 	if envEmulator != nil {
-		// The legacy ENV path joins both families as the final entry under its
+		// The ENV path joins both families as the final entry under its
 		// fixed env-firecrawl identity — no account row, but the trace names
 		// the call's destination all the same. The per-account circuit never
 		// gates it (see EmulatorPool.reportFailure): it has no account state.

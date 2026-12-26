@@ -1397,8 +1397,8 @@ func (a *AdminAPI) putRoutingStrategy(w http.ResponseWriter, r *http.Request) {
 }
 
 // validateChain rejects chain entries that reference nothing (ADR-009).
-// Entries name a provider type, a provider ID, or — the legacy wire syntax
-// still stored by seeds and older rules — a "provider-id/model-id" pair;
+// Entries name a provider type, a provider ID, or a "provider-id/model-id"
+// pair;
 // the provider part before any "/" is what must resolve. The runtime
 // skip + trace stays as the safety net for accounts deleted after the
 // rule was saved — but entries that never referenced anything must not
@@ -1482,7 +1482,7 @@ func (a *AdminAPI) putModel(w http.ResponseWriter, r *http.Request) {
 	}
 	// The SPA does not send compat (the policy is
 	// derived server-side). An ABSENT field preserves the stored blob
-	// (the legacy read-only override must survive operator saves); an
+	// (the sync's detected context window must survive operator saves); an
 	// explicit field still replaces it. Presence, not value, is the signal.
 	if len(req.Compat) == 0 {
 		if existing, err := a.store.GetModel(r.Context(), id); err == nil {
@@ -2225,8 +2225,8 @@ type accountDTO struct {
 	Enabled bool `json:"enabled"`
 	// HasUsageCookie: the OPTIONAL ADR-012 scrape credential is present
 	// (ollama-cloud accounts only; the cookie itself never leaves the
-	// encrypted token store). omitempty keeps the pre-ADR-012 wire shape
-	// for types without the field.
+	// encrypted token store). omitempty keeps account types without the
+	// field off the wire entirely.
 	HasUsageCookie bool `json:"has_usage_cookie,omitempty"`
 }
 

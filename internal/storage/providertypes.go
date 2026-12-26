@@ -20,13 +20,13 @@ const providerTypeSettingsKey = "provider_type_settings"
 
 // DefaultRoutingStrategy is the global default when no override exists
 // (ADR-009 decision 3): round robin distributes load across all accounts
-// of a type; fill_first is the pre-ADR-009 ordered behavior, opt-in per
-// rule or globally.
+// of a type; fill_first is the ordered pin-everything-to-one behavior,
+// opt-in per rule or globally.
 const DefaultRoutingStrategy = "round_robin"
 
 // GetRoutingStrategy reads the global routing strategy override. A missing
-// or invalid value falls back to DefaultRoutingStrategy — the pre-ADR-009
-// ordered behavior is an explicit choice, never a silent default, and a
+// or invalid value falls back to DefaultRoutingStrategy — the ordered
+// fill_first behavior is an explicit choice, never a silent default, and a
 // corrupted row must never de-route the proxy (the model_aliases
 // invalid-blob-skip precedent).
 func (s *Store) GetRoutingStrategy(ctx context.Context) (string, error) {
@@ -52,7 +52,7 @@ func (s *Store) SetRoutingStrategy(ctx context.Context, strategy string) error {
 
 // GetProviderTypeSettings reads the per-type shared settings map. Unset or
 // corrupted rows degrade to an empty map — accounts with no shared settings
-// behave exactly as pre-ADR-009 (their own config is the whole story).
+// behave exactly as their own config says (the whole story).
 func (s *Store) GetProviderTypeSettings(ctx context.Context) (map[string]json.RawMessage, error) {
 	v, ok, err := s.GetConfigValue(ctx, providerTypeSettingsKey)
 	if err != nil || !ok {

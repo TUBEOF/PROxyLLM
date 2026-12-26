@@ -56,6 +56,9 @@ func (s *Store) PutModel(ctx context.Context, m Model) error {
 	if len(m.Compat) == 0 {
 		m.Compat = json.RawMessage("{}")
 	}
+	if err := rejectCompatPolicyKeys(m.Compat); err != nil {
+		return err
+	}
 	if m.Origin == "" {
 		m.Origin = ModelManualOrigin
 	}
@@ -160,6 +163,23 @@ func (s *Store) DeleteModel(ctx context.Context, id string) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("storage: model %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// rejectCompatPolicyKeys refuses a compat blob that tries to pin a policy
+// knob (thinking handling, emulation, clamps, cache markers). The compat
+// model carries facts the sync detects (the context window); policy comes
+// from the row's capabilities, never from a stored override with no writer.
+func rejectCompatPolicyKeys(compat json.RawMessage) error {
+	var blob map[string]json.RawMessage
+	if err := json.Unmarshal(compat, &blob); err != nil {
+		return fmt.Errorf("model compat: not a JSON object: %w: %w", ErrInvalid, err)
+	}
+	for k := range blob {
+		if k != "context_window" {
+			return fmt.Errorf("model compat: policy override %q has no writer — policy derives from the row's capabilities: %w", k, ErrInvalid)
+		}
 	}
 	return nil
 }

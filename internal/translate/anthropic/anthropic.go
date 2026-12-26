@@ -575,7 +575,7 @@ type wireUsage struct {
 	ServiceTier              string               `json:"service_tier"`
 	InferenceGeo             string               `json:"inference_geo"`
 	Speed                    string               `json:"speed"`
-	// Ephemeral* decode the LEGACY flat counters (older wire shapes /
+	// Ephemeral* decode the flat counters the API returns beside the nested
 	// golden fixtures); a decoder prefers the nested cache_creation object
 	// when present. With omitempty they never re-emit on a modern encode.
 	Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens,omitempty"`
@@ -610,7 +610,7 @@ func (w wireUsage) toIR() ir.Usage {
 		InferenceGeo:             w.InferenceGeo,
 		Speed:                    w.Speed,
 	}
-	// Nested cache_creation (v1.84+); the flat legacy counters fill the
+	// Nested cache_creation (v1.84+); the flat counters fill the
 	// same IR fields when the object is absent.
 	if w.CacheCreation != nil {
 		u.Ephemeral5mInputTokens = w.CacheCreation.Ephemeral5mInputTokens

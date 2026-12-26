@@ -189,7 +189,7 @@ func TestEmulatorPool_SearchTracedNamesEachAccount(t *testing.T) {
 	}
 }
 
-// A pool built without identity (the legacy constructor) reports no account —
+// A pool built without identity (the one-emulator constructor) reports no account —
 // there is nothing to name — and stays otherwise unchanged.
 func TestEmulatorPool_AnonymousPoolRecordsNoAttempts(t *testing.T) {
 	pool := NewEmulatorPool([]Emulator{&acctEmulator{}}, nil)

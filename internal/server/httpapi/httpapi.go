@@ -166,17 +166,6 @@ func New(p Params) *API {
 
 // --- shared pipeline ---
 
-// wireCompat is the JSON-tagged mirror of routing.Compat for decoding
-// models.compat rows (routing.Compat deliberately has no JSON tags — the
-// storage wire shape belongs to the HTTP layer).
-type wireCompat struct {
-	ThinkingHandling    string `json:"thinking_handling"`
-	ServerToolEmulation string `json:"server_tool_emulation"`
-	MaxTokensClamp      int    `json:"max_tokens_clamp"`
-	ContextWindow       int    `json:"context_window"`
-	CacheControl        string `json:"cache_control"`
-}
-
 // liveClientWebTools returns the live client-tool → family mapping.
 func (a *api) liveClientWebTools() map[string]string {
 	if v, ok := a.clientWebTools.Load().(map[string]string); ok {
@@ -196,9 +185,11 @@ func (a *api) liveWebToolFamilies() map[string]bool {
 
 // compatFor loads the compat policy of the model the request will LAND on.
 // The model row's capabilities drive the policy (there is no WebUI compat
-// editor — the defaults are internal policy, capability-aware): a stored
-// compat blob still wins when present (legacy rows keep their
-// explicitly-set behavior — read-only, the SPA does not write this field).
+// editor — the defaults are internal policy, capability-aware); the stored
+// compat blob contributes only the context window the model sync detected.
+// The policy knobs themselves (thinking handling, emulation, clamp, cache
+// markers) derive from the row's capabilities — an operator override would
+// have no writer, so none is applied.
 //
 // The landed model is what the policy belongs to, so the lookup follows the
 // same two shifts the router applies before it routes: the Claude Code
@@ -229,15 +220,9 @@ func (a *api) compatFor(ctx context.Context, model string) routing.Compat {
 		// apply. An unknown model is not an unconfigured one.
 		m = storage.Model{}
 	}
-	var w wireCompat
-	if len(m.Compat) > 0 {
-		_ = json.Unmarshal(m.Compat, &w)
-	}
-	c.ThinkingHandling = defaultThinkingFor(m.Capabilities, w.ThinkingHandling)
-	c.ServerToolEmulation = emulationFor(w.ServerToolEmulation)
-	c.MaxTokensClamp = w.MaxTokensClamp
-	c.ContextWindow = w.ContextWindow
-	c.CacheControl = defaultCacheControl(w.CacheControl)
+	c.ThinkingHandling = defaultThinkingFor(m.Capabilities)
+	c.ServerToolEmulation = routing.EmulationEmulateFirecrawl
+	c.ContextWindow = storage.ContextWindowFromCompat(m.Compat)
 	// The families an enabled web-tool account serves: the emulation policy
 	// adds one to a request that declares none, so a plain CLI still reaches
 	// the emulation loop.
@@ -251,14 +236,10 @@ func (a *api) compatFor(ctx context.Context, model string) routing.Compat {
 }
 
 // defaultThinkingFor derives the thinking policy from the model row's
-// capabilities when the stored blob left it unset (or was never written
-// again): a thinking-capable target maps the budget to the reasoning
+// capabilities: a thinking-capable target maps the budget to the reasoning
 // effort it actually understands; everything else strips (signatures
 // must never reach a non-thinking target).
-func defaultThinkingFor(capsJSON json.RawMessage, stored string) string {
-	if stored != "" {
-		return stored
-	}
+func defaultThinkingFor(capsJSON json.RawMessage) string {
 	for _, flag := range capabilityFlags(capsJSON) {
 		if flag == "thinking" {
 			return routing.ThinkingMapToEffort
@@ -292,37 +273,6 @@ func capabilityFlags(capsJSON json.RawMessage) []string {
 		}
 	}
 	return present
-}
-
-// defaultCacheControl pins the enforced cache-marker default: forward
-// markers only Anthropic→Anthropic (the caller decides by the target's
-// surface — for all other targets the stored value stays "" = the drop
-// default through compat.go).
-func defaultCacheControl(stored string) string {
-	if stored == routing.CacheControlForward {
-		return routing.CacheControlForward
-	}
-	return "" // compat.go: "" = drop for non-Anthropic targets
-}
-
-// emulationFor pins the emulation default: emulate-firecrawl for EVERY target
-// unless the row explicitly pinned `off`. The web-tool families are served by
-// the PROXY's web-tool accounts, never by a chat model's upstream — a dated
-// server-tool definition cannot ride to a provider that has never heard of it,
-// and letting it ride has only bad outcomes: the router's capability filter
-// skips every account that does not declare native web_search/web_fetch (the
-// request dies 404 before any fallback runs), or the model calls a function
-// the client cannot answer. A stored legacy `native` therefore reads as
-// emulate — the editor that could write it is gone, and no provider type in
-// this proxy speaks the server-tool wire. With no web-tool account configured
-// every emulated call degrades to the documented `unavailable` error result,
-// so the request still routes and the model can tell the client it could not
-// look the request up.
-func emulationFor(stored string) string {
-	if stored == "" || stored == routing.EmulationNative {
-		return routing.EmulationEmulateFirecrawl
-	}
-	return stored
 }
 
 // Settings keys read by this package (the SPA Settings surface writes them

@@ -110,8 +110,8 @@ func resolveCapabilityFallbacks(ctx context.Context, store *storage.Store, logge
 // entry is a WEB-TOOL ACCOUNT ID resolved to its emulator among the just-
 // loaded accounts. Unknown IDs are skipped with a warn (same
 // last-known-good contract as resolveCapabilityFallbacks; the Put path
-// already validated kind membership — a stale row can only exist from a
-// pre-validation database or a since-deleted account). An empty/unresolvable
+// already validated kind membership — a row that references nothing can
+// only be a since-deleted account). An empty/unresolvable
 // list falls back to the account insertion order (the pre-list behavior).
 // The store read failure is returned; callers keep the live pool.
 func resolveWebToolFallbacks(ctx context.Context, store *storage.Store, logger *slog.Logger, emus []NamedEmulator) (search, fetch []NamedEmulator, err error) {

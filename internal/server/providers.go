@@ -18,8 +18,7 @@ package server
 //
 // A row that fails construction is skipped with an error log — a single
 // bad row never takes the server down (the admin API re-validates on
-// every write, so a bad row can only exist from a pre-validation
-// database).
+// every write, so a bad row is never a persisted one).
 
 import (
 	"context"
