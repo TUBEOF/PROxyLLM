@@ -249,10 +249,10 @@ func TestExecutor_Caption_ConfigChangeInvalidatesTheCache(t *testing.T) {
 // replaced before dispatch: no rejected round trip, and no vision call.
 func TestExecutor_Caption_KnownBlindChainSkipsTheDispatch(t *testing.T) {
 	// ADR-018: on an all-known-blind chain the image never reaches the
-	// dispatch at all — not just on a cached second turn (the old reactive
-	// contract), but on the FIRST one: the rejection is certain in advance,
-	// and a hung upstream may never even send it (the transport timeout that
-	// masked the gap 400 and broke the rescue). Turn 1 describes, substitutes
+	// dispatch at all — not just on a cached second turn, but on the FIRST
+	// one: the rejection is certain in advance, and a hung upstream may never
+	// even send it (the transport timeout would otherwise mask the gap 400
+	// and break the rescue). Turn 1 describes, substitutes
 	// the placeholder, injects the analyze_image tool, and is served in one
 	// walk. Turn 2 re-sends the transcript: the description is already known
 	// (cache) and the tool rides along again; the describer is not paid twice.

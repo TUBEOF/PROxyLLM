@@ -1,12 +1,12 @@
 package httpapi
 
-// The compat editor is REMOVED from the WebUI — the
-// policy defaults are internal and CAPABILITY-AWARE. compatFor derives:
+// The WebUI has no compat editor: the policy defaults are internal and
+// CAPABILITY-AWARE. compatFor derives:
 //   - thinking → map-to-reasoning-effort when the model row's blob says
 //     thinking:true, else the strip default;
 //   - server-tool emulation → emulate-firecrawl when a web-tool account
 //     exists, else native;
-//   - cache_control → "" (the drop default; forward was and stays an
+//   - cache_control → "" (the drop default; forward is an
 //     Anthropic→Anthropic-only concern).
 // A stored compat blob still wins per field (legacy rows read-only).
 

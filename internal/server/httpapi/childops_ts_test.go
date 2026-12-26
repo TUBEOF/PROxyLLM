@@ -39,8 +39,8 @@ func TestChildOps_TSMidRequest(t *testing.T) {
 	}
 }
 
-// A v9 row (no at_ms on its events) keeps the old behavior: the child row's
-// time is the parent's write time.
+// A v9 row (no at_ms on its events) reads the child row's time as the
+// parent's write time.
 func TestChildOps_OldRowKeepsWriteTime(t *testing.T) {
 	trace := []byte(`{"version":9,"events":[
 		{"type":"failed","provider_id":"p1","class":"transport","reason":"boom"},

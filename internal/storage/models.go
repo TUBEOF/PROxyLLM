@@ -9,8 +9,8 @@ import (
 )
 
 // Model is one persisted model row: the
-// per-model compatibility policy lives in Compat JSON, WebUI-editable via
-// the "Models & Compatibility" area.
+// per-model compatibility policy lives in Compat JSON, a per-field override
+// of the policy the server derives from the capabilities.
 type Model struct {
 	ID           string
 	ProviderID   string
@@ -92,7 +92,7 @@ func (s *Store) GetModel(ctx context.Context, id string) (Model, error) {
 	return m, nil
 }
 
-// ListModels returns every model (WebUI "Models & Compatibility" list).
+// ListModels returns every model (the console's Models page list).
 func (s *Store) ListModels(ctx context.Context) ([]Model, error) {
 	return s.queryModels(ctx, `SELECT id, provider_id, name, capabilities, compat, priority, origin
 		FROM models ORDER BY id ASC`)
@@ -169,10 +169,10 @@ func (s *Store) DeleteModel(ctx context.Context, id string) error {
 // the compat blob's context_window key — the model sync's pin check reads it
 // through here.
 //
-// The window is detected and persisted as a fact about the model row. It no
-// longer gates the vision rescue: since ADR-014 the fallback models describe
-// an image rather than holding the conversation, so a small window cannot
-// disqualify a describer.
+// The window is detected and persisted as a fact about the model row. It does
+// not gate the vision rescue: the fallback models describe an image rather
+// than holding the conversation, so a small window cannot disqualify a
+// describer.
 func ContextWindowFromCompat(compat json.RawMessage) int {
 	if len(compat) == 0 {
 		return 0

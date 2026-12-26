@@ -62,9 +62,9 @@ func (s *Store) GetClientKey(ctx context.Context, id string) (ClientKey, error) 
 }
 
 // ListClientKeys returns the CURRENT keys for the WebUI /keys area —
-// deleted keys are hard-deleted (DeleteClientKey), and the migration that
-// introduced that behavior purged the old soft-deleted rows. Newest first:
-// the key an operator just created is the one they need to see.
+// deleted keys are hard-deleted (DeleteClientKey), so no soft-deleted row
+// survives. Newest first: the key an operator just created is the one they
+// need to see.
 func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, key_hash, key_prefix, scopes,

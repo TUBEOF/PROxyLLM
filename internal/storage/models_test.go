@@ -8,8 +8,8 @@ import (
 )
 
 // Spec: schema (models: id, provider_id, name, capabilities JSON, compat
-// JSON, priority); the per-model compat policy lives in models.compat,
-// WebUI-editable via the "Models & Compatibility" area.
+// JSON, priority); the per-model compat policy lives in models.compat as a
+// per-field override of the derived policy.
 
 func seedProvider(t *testing.T, s *Store, id string) {
 	t.Helper()

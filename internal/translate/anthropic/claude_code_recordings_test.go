@@ -117,8 +117,8 @@ func TestClaudeCodeRecording_Decodes(t *testing.T) {
 // A recorded placeholder tool carries defer_loading — the flag is part of
 // the tool identity the reference sends and must ride the IR (and, on a
 // same-protocol re-encode, the wire) rather than being mistaken for schema
-// noise (D behavior: passed to an Anthropic upstream, removed with a trace
-// event elsewhere).
+// noise (passed to an Anthropic upstream, removed with a trace event
+// elsewhere).
 func TestClaudeCodeRecording_DeferLoadingRidesTheIR(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "server", "httpapi", "testdata", "claude-code-2.1.337", "04-alias-model-first-request.json"))
 	// #nosec G304 -- a constant fixture name from the shared testdata

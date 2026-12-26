@@ -336,9 +336,9 @@ func TestProviders_CRUDAndSecretConfigRejected(t *testing.T) {
 	assertStatus(t, w, http.StatusNotFound, "delete missing provider")
 }
 
-// Models carry per-model compatibility settings (compat
-// JSON) — the "Models & Compatibility" editor's persistence backend. The
-// provider FK guarantee must surface as 400.
+// Models carry per-model compatibility settings (compat JSON) — a stored
+// blob is a per-field override. The provider FK guarantee must surface as
+// 400.
 func TestModels_CRUDAndCompatRoundTrip(t *testing.T) {
 	env := newAdminEnv(t)
 	s := env.bootstrap(t, "operator")
@@ -586,7 +586,7 @@ func TestClientKeys_DisplayOnceAndHashFreeList(t *testing.T) {
 		t.Errorf("deleted key still listed: %+v", list.Keys)
 	}
 
-	// The old /revoke route is a compatibility alias for the hard delete.
+	// The /revoke route is a compatibility alias for the hard delete.
 	if _, _, err := auth.CreateClientKey(ctx, env.api.store, "alias delete"); err != nil {
 		t.Fatalf("create second key: %v", err)
 	}
