@@ -23,9 +23,14 @@ func newUsageEnv(t *testing.T) (*adminEnv, *[]string) {
 	p := &probed
 	e.api.prober = func(ctx context.Context, accountID string, store *storage.Store) RefreshOutcome {
 		*p = append(*p, accountID)
-		pct := 12.5
+		used := 12.5
+		remaining := 87.5
 		if err := store.PutAccountUsage(ctx, accountID, storage.AccountUsageBlob{
-			FetchedAt: 1_790_000_000, SessionPct: &pct,
+			FetchedAt: 1_790_000_000,
+			Windows: []storage.UsageWindow{{
+				Key: "session", Label: "Session", Kind: "percent",
+				UsedPct: &used, RemainingPct: &remaining,
+			}},
 		}); err != nil {
 			return RefreshOutcome{Status: http.StatusInternalServerError, Text: "persist failed"}
 		}
@@ -48,10 +53,14 @@ func TestAccountUsage_ListsAccountsAndWindows(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	// A live blob (cached scrape).
-	pct := 33.3
+	used := 33.3
+	remaining := 66.7
 	if err := e.api.store.PutAccountUsage(ctx, "acc1", storage.AccountUsageBlob{
-		FetchedAt:  1_790_000_001,
-		SessionPct: &pct, SessionReset: 1_790_010_000,
+		FetchedAt: 1_790_000_001,
+		Windows: []storage.UsageWindow{{
+			Key: "session", Label: "Session", Kind: "percent",
+			UsedPct: &used, RemainingPct: &remaining, ResetAt: 1_790_010_000,
+		}},
 	}); err != nil {
 		t.Fatalf("blob: %v", err)
 	}
@@ -69,15 +78,15 @@ func TestAccountUsage_ListsAccountsAndWindows(t *testing.T) {
 	if a.AccountID != "acc1" || a.Type != "ollama-cloud" || a.Name != "Acc 1" {
 		t.Fatalf("account = %+v", a)
 	}
-	if a.Live == nil || a.Live.SessionPct == nil || *a.Live.SessionPct != 33.3 {
-		t.Fatalf("live = %+v", a.Live)
+	if a.Live == nil || len(a.Live.Windows) != 1 {
+		t.Fatalf("live = %+v, want the stored session window", a.Live)
 	}
 	if a.FetchedAt != 1_790_000_001 {
 		t.Fatalf("fetched_at = %d", a.FetchedAt)
 	}
-	if len(a.Live.Windows) != 1 || a.Live.Windows[0].Key != "session" ||
+	if a.Live.Windows[0].Key != "session" ||
 		a.Live.Windows[0].RemainingPct == nil || *a.Live.Windows[0].RemainingPct != 66.7 {
-		t.Fatalf("windows = %+v, want the derived session window (66.7 remaining)", a.Live.Windows)
+		t.Fatalf("windows = %+v, want the stored session window (66.7 remaining)", a.Live.Windows)
 	}
 }
 
@@ -231,8 +240,11 @@ func TestAccountUsage_IncludesProbedWebToolAccounts(t *testing.T) {
 	}
 	remaining, plan := 850.0, 1000.0
 	if err := e.api.store.PutAccountUsage(ctx, "fc1", storage.AccountUsageBlob{
-		FetchedAt: 1_790_000_003, RemainingCredits: &remaining, PlanCredits: &plan,
-		CreditsReset: 1_790_010_000,
+		FetchedAt: 1_790_000_003,
+		Windows: []storage.UsageWindow{{
+			Key: "credits", Label: "Credits", Kind: "credits", Unit: "credits",
+			Remaining: &remaining, Limit: &plan, ResetAt: 1_790_010_000,
+		}},
 	}); err != nil {
 		t.Fatalf("blob: %v", err)
 	}
@@ -257,17 +269,18 @@ func TestAccountUsage_IncludesProbedWebToolAccounts(t *testing.T) {
 	if !fc.Refreshable {
 		t.Error("firecrawl card is not marked refreshable")
 	}
-	if fc.Live == nil || fc.Live.Credits == nil {
-		t.Fatalf("firecrawl live = %+v, want a credits window", fc.Live)
+	if fc.Live == nil || len(fc.Live.Windows) != 1 || fc.Live.Windows[0].Key != "credits" {
+		t.Fatalf("firecrawl live = %+v, want one credits window", fc.Live)
 	}
-	if fc.Live.Credits.Remaining == nil || *fc.Live.Credits.Remaining != 850 {
-		t.Errorf("credits remaining = %v, want 850", fc.Live.Credits.Remaining)
+	wc := fc.Live.Windows[0]
+	if wc.Remaining == nil || *wc.Remaining != 850 {
+		t.Errorf("credits remaining = %v, want 850", wc.Remaining)
 	}
-	if fc.Live.Credits.Limit == nil || *fc.Live.Credits.Limit != 1000 {
-		t.Errorf("credits limit = %v, want 1000", fc.Live.Credits.Limit)
+	if wc.Limit == nil || *wc.Limit != 1000 {
+		t.Errorf("credits limit = %v, want 1000", wc.Limit)
 	}
-	if fc.Live.Credits.Reset != 1_790_010_000 {
-		t.Errorf("credits reset = %d", fc.Live.Credits.Reset)
+	if wc.ResetAt != 1_790_010_000 {
+		t.Errorf("credits reset = %d", wc.ResetAt)
 	}
 	if web, ok := byID["web1"]; !ok || !web.Refreshable {
 		t.Errorf("ollama-cloud-web card = %+v, want present and refreshable", web)

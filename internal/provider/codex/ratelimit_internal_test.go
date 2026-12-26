@@ -2,7 +2,7 @@ package codex
 
 // The rate-limit header family the ChatGPT backend sends on every
 // /codex/responses answer (codex-rs codex-api/src/rate_limits.rs,
-// parse_rate_limit_for_limit with the default legacy limit id "codex",
+// parse_rate_limit_for_limit with the default limit id "codex",
 // accessed 2026-10-23): x-codex-{primary,secondary}-{used-percent,
 // window-minutes,reset-at}. The reset is a unix timestamp.
 
@@ -23,18 +23,28 @@ func TestRateLimitFromHeaders_ParsesBothWindows(t *testing.T) {
 	if !ok {
 		t.Fatal("headers carry a rate limit; ok must be true")
 	}
-	if rl.PrimaryUsedPct == nil || *rl.PrimaryUsedPct != 12.5 {
-		t.Errorf("primary used = %v, want 12.5", rl.PrimaryUsedPct)
+	def := familiesOf(t, rl, 1)[0]
+	if def.Primary == nil || def.Primary.UsedPct == nil || *def.Primary.UsedPct != 12.5 {
+		t.Errorf("primary used = %+v, want 12.5", def.Primary)
 	}
-	if rl.PrimaryResetAt != 1771000000 {
-		t.Errorf("primary reset = %d, want 1771000000", rl.PrimaryResetAt)
+	if def.Primary.ResetAt != 1771000000 {
+		t.Errorf("primary reset = %d, want 1771000000", def.Primary.ResetAt)
 	}
-	if rl.SecondaryUsedPct == nil || *rl.SecondaryUsedPct != 40 {
-		t.Errorf("secondary used = %v, want 40", rl.SecondaryUsedPct)
+	if def.Secondary == nil || def.Secondary.UsedPct == nil || *def.Secondary.UsedPct != 40 {
+		t.Errorf("secondary used = %+v, want 40", def.Secondary)
 	}
-	if rl.SecondaryResetAt != 1772000000 {
-		t.Errorf("secondary reset = %d, want 1772000000", rl.SecondaryResetAt)
+	if def.Secondary.ResetAt != 1772000000 {
+		t.Errorf("secondary reset = %d, want 1772000000", def.Secondary.ResetAt)
 	}
+}
+
+// familiesOf returns the snapshot's families, asserting the count.
+func familiesOf(t *testing.T, rl RateLimits, want int) []RateLimitFamily {
+	t.Helper()
+	if len(rl.Families) != want {
+		t.Fatalf("families = %+v, want %d", rl.Families, want)
+	}
+	return rl.Families
 }
 
 // No rate-limit headers means no snapshot — a sink must not be called with
@@ -70,12 +80,13 @@ func TestRateLimitFromHeaders_ParsesWindowsFamiliesAndCredits(t *testing.T) {
 	if rl.Source != "codex_headers" {
 		t.Errorf("source = %q, want codex_headers", rl.Source)
 	}
-	if rl.PrimaryWindowMinutes != 300 || rl.SecondaryWindowMinutes != 10080 {
-		t.Errorf("window minutes = %d/%d, want 300/10080",
-			rl.PrimaryWindowMinutes, rl.SecondaryWindowMinutes)
+	def := familiesOf(t, rl, 2)[0]
+	if def.ID != "codex" {
+		t.Errorf("default family id = %q, want codex", def.ID)
 	}
-	if len(rl.Families) != 2 {
-		t.Fatalf("families = %+v, want the default + gpt-6", rl.Families)
+	if def.Primary == nil || def.Primary.WindowMinutes != 300 ||
+		def.Secondary == nil || def.Secondary.WindowMinutes != 10080 {
+		t.Errorf("window minutes = %+v/%+v, want 300/10080", def.Primary, def.Secondary)
 	}
 	if rl.Families[1].ID != "gpt-6" || rl.Families[1].Name != "GPT-6" {
 		t.Errorf("extra family = %+v, want gpt-6/GPT-6", rl.Families[1])
@@ -132,9 +143,10 @@ func TestSSERateLimitTap_ParsesFragmentedEvent(t *testing.T) {
 	if rl.Source != "codex_sse" || len(rl.Families) != 1 {
 		t.Fatalf("snapshot = %+v, want one codex_sse family", rl)
 	}
-	if rl.PrimaryUsedPct == nil || *rl.PrimaryUsedPct != 12.5 ||
-		rl.PrimaryWindowMinutes != 300 {
-		t.Errorf("primary = %+v, want 12.5%% / 300m", rl.PrimaryUsedPct)
+	def := familiesOf(t, rl, 1)[0]
+	if def.Primary == nil || def.Primary.UsedPct == nil || *def.Primary.UsedPct != 12.5 ||
+		def.Primary.WindowMinutes != 300 {
+		t.Errorf("primary = %+v, want 12.5%% / 300m", def.Primary)
 	}
 	if rl.Credits == nil || rl.Credits.Balance == nil || *rl.Credits.Balance != 12.5 {
 		t.Errorf("credits = %+v, want $12.50", rl.Credits)

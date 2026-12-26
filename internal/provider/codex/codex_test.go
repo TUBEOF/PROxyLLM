@@ -990,16 +990,20 @@ func TestComplete_RateLimitSinkReceivesSnapshot(t *testing.T) {
 	if sinkHits != 1 {
 		t.Fatalf("sink hits = %d, want 1", sinkHits)
 	}
-	if got.PrimaryUsedPct == nil || *got.PrimaryUsedPct != 25 {
-		t.Errorf("primary used = %v, want 25", got.PrimaryUsedPct)
+	if len(got.Families) != 1 {
+		t.Fatalf("families = %+v, want the default family", got.Families)
 	}
-	if got.PrimaryResetAt != 1771000000 {
-		t.Errorf("primary reset = %d, want 1771000000", got.PrimaryResetAt)
+	fam := got.Families[0]
+	if fam.Primary == nil || fam.Primary.UsedPct == nil || *fam.Primary.UsedPct != 25 {
+		t.Errorf("primary used = %+v, want 25", fam.Primary)
 	}
-	if got.SecondaryUsedPct == nil || *got.SecondaryUsedPct != 75 {
-		t.Errorf("secondary used = %v, want 75", got.SecondaryUsedPct)
+	if fam.Primary == nil || fam.Primary.ResetAt != 1771000000 {
+		t.Errorf("primary reset = %+v, want 1771000000", fam.Primary)
 	}
-	if got.SecondaryResetAt != 1772000000 {
-		t.Errorf("secondary reset = %d, want 1772000000", got.SecondaryResetAt)
+	if fam.Secondary == nil || fam.Secondary.UsedPct == nil || *fam.Secondary.UsedPct != 75 {
+		t.Errorf("secondary used = %+v, want 75", fam.Secondary)
+	}
+	if fam.Secondary == nil || fam.Secondary.ResetAt != 1772000000 {
+		t.Errorf("secondary reset = %+v, want 1772000000", fam.Secondary)
 	}
 }
