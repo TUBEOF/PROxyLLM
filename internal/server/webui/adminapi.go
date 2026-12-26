@@ -58,6 +58,10 @@ type AdminParams struct {
 	// backs; the web-tool lists are picked up by the provider reload's pool
 	// rebuild — same live-swap contract).
 	ReloadFallbacks func()
+	// ReloadModelFallbacks pushes the per-model fallback lists into the live
+	// router after every successful write (same live-swap contract as the
+	// other reload hooks).
+	ReloadModelFallbacks func()
 	// SyncNow runs one model-sync pass synchronously (ADR-010 WebUI "Sync
 	// now" button). nil when the sync is not wired (no master key).
 	SyncNow func(ctx context.Context) (storage.ModelSyncState, error)
@@ -108,10 +112,13 @@ type AdminAPI struct {
 	reloadSettings  func()
 	reloadStrategy  func()
 	reloadFallbacks func()
-	syncNow         func(ctx context.Context) (storage.ModelSyncState, error)
-	testModel       func(ctx context.Context, modelID string) (TestModelResult, error)
-	sessions        *auth.SessionManager
-	stream          *reqlog.Stream
+	// reloadModelFallbacks pushes the stored per-model fallback lists into
+	// the live router.
+	reloadModelFallbacks func()
+	syncNow              func(ctx context.Context) (storage.ModelSyncState, error)
+	testModel            func(ctx context.Context, modelID string) (TestModelResult, error)
+	sessions             *auth.SessionManager
+	stream               *reqlog.Stream
 	// streamHeartbeat is the SSE `: ping` interval (15 s in production;
 	// tests pin it lower to keep the gate fast).
 	streamHeartbeat time.Duration
@@ -143,23 +150,24 @@ func NewAdminAPI(p AdminParams) *AdminAPI {
 		logoDir = p.Store.DataDir()
 	}
 	return &AdminAPI{
-		store:           p.Store,
-		logoDir:         logoDir,
-		reloadRouting:   p.ReloadRouting,
-		reloadProviders: p.ReloadProviders,
-		reloadSettings:  p.ReloadSettings,
-		reloadStrategy:  p.ReloadStrategy,
-		reloadFallbacks: p.ReloadFallbacks,
-		syncNow:         p.SyncNow,
-		testModel:       p.TestModel,
-		sessions:        auth.NewSessionManager(p.Store, p.MasterKey, now, auth.WithTrustedProxies(p.TrustedProxies)),
-		healthSnapshot:  p.HealthSnapshot,
-		prober:          p.Prober,
-		stream:          p.Stream,
-		streamHeartbeat: logStreamHeartbeatDefault,
-		now:             now,
-		oauthFlows:      map[string]*codex.DeviceSession{},
-		pasteFlows:      map[string]anthropicoauth.Auth{},
+		store:                p.Store,
+		logoDir:              logoDir,
+		reloadRouting:        p.ReloadRouting,
+		reloadProviders:      p.ReloadProviders,
+		reloadSettings:       p.ReloadSettings,
+		reloadStrategy:       p.ReloadStrategy,
+		reloadFallbacks:      p.ReloadFallbacks,
+		reloadModelFallbacks: p.ReloadModelFallbacks,
+		syncNow:              p.SyncNow,
+		testModel:            p.TestModel,
+		sessions:             auth.NewSessionManager(p.Store, p.MasterKey, now, auth.WithTrustedProxies(p.TrustedProxies)),
+		healthSnapshot:       p.HealthSnapshot,
+		prober:               p.Prober,
+		stream:               p.Stream,
+		streamHeartbeat:      logStreamHeartbeatDefault,
+		now:                  now,
+		oauthFlows:           map[string]*codex.DeviceSession{},
+		pasteFlows:           map[string]anthropicoauth.Auth{},
 	}
 }
 
@@ -227,6 +235,11 @@ func (a *AdminAPI) Handler() http.Handler {
 	// Model test: one minimal "Sag OK" round trip per model
 	// row — the Models page's test button.
 	mux.Handle("POST /api/admin/models/test/{id...}", a.sessions.RequireAdmin(http.HandlerFunc(a.testModelHandler)))
+	// Per-model fallbacks: one ordered target list per source model, read
+	// and replaced as a whole.
+	mux.Handle("GET /api/admin/model-fallbacks", a.sessions.RequireAdmin(http.HandlerFunc(a.getModelFallbacks)))
+	mux.Handle("GET /api/admin/model-fallbacks/matches", a.sessions.RequireAdmin(http.HandlerFunc(a.getModelFallbackMatches)))
+	mux.Handle("PUT /api/admin/model-fallbacks", a.sessions.RequireAdmin(http.HandlerFunc(a.putModelFallbacks)))
 
 	mux.Handle("GET /api/admin/routing", a.sessions.RequireAdmin(http.HandlerFunc(a.listRouting)))
 	mux.Handle("PUT /api/admin/routing/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.putRoutingRule)))
@@ -1482,6 +1495,13 @@ func (a *AdminAPI) putModel(w http.ResponseWriter, r *http.Request) {
 	// null into a map is a silent nil).
 	if string(req.Capabilities) == "null" {
 		writeError(w, http.StatusBadRequest, "capabilities must be an object, not null")
+		return
+	}
+	// A model without a name dispatches the empty string as the upstream wire
+	// name — a guaranteed 400. Refuse the row here rather than store a target
+	// the linked fallback walk would link.
+	if strings.TrimSpace(req.Name) == "" {
+		writeError(w, http.StatusBadRequest, "name must not be empty")
 		return
 	}
 	// FK guarantee surfaced as a deterministic 400 — never a SQLite error

@@ -412,6 +412,35 @@ func TestModels_WebToolProviderRefused(t *testing.T) {
 	}
 }
 
+// A model without a name would send the empty string as the upstream wire
+// name (a guaranteed 400 at any provider), so the write is refused instead
+// of persisting a row — a linked fallback target pointing at it would otherwise
+// end every request there.
+func TestModels_PutModelRejectsEmptyName(t *testing.T) {
+	env := newAdminEnv(t)
+	s := env.bootstrap(t, "operator")
+	w := env.authedCall(t, http.MethodPut, "/api/admin/providers/prov-a",
+		`{"type":"ollama-cloud","name":"My endpoint","config":{}}`, s)
+	assertStatus(t, w, http.StatusOK, "put provider")
+
+	w = env.authedCall(t, http.MethodPut, "/api/admin/models/unnamed",
+		`{"provider_id":"prov-a","name":""}`, s)
+	assertStatus(t, w, http.StatusBadRequest, "put model without a name")
+
+	// The refusal must not have persisted a row.
+	w = env.authedCall(t, http.MethodGet, "/api/admin/models", "", s)
+	assertStatus(t, w, http.StatusOK, "list models")
+	var list struct {
+		Models []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	decodeJSON(t, w, &list)
+	if len(list.Models) != 0 {
+		t.Errorf("refused model was persisted: %+v", list.Models)
+	}
+}
+
 // WebUI rule edits must reach the live router without a
 // restart — every successful routing-rule write triggers the reload hook; a
 // rejected write must not. Rules list priority-DESC.

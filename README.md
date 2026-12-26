@@ -201,6 +201,7 @@ the client sees only the answer text.
 | Provider | Limitation |
 |---|---|
 | Custom provider | Speaks only the OpenAI-compatible chat format (`/chat/completions`, and `/models` for the sync). |
+| Model fallback | The response names the model the client requested, even when another provider answered; it does not show the provider. |
 
 ## Accounts, keys and sign-in
 
