@@ -3,8 +3,9 @@
 
 The Go, Node.js, Alpine and golangci-lint versions are pinned in several
 places (the module, the workflows, the Dockerfiles and the Makefile). When an
-official upstream feed carries a strictly higher release than a pin, this
-script opens one issue per tool (reused and updated on the next release). It
+official upstream feed carries a strictly higher release on a pin's own major
+line than the pin, this script opens one issue per tool (reused and updated
+on the next release). It
 never opens a pull request: a tool bump touches several places at once and is
 one reviewed change.
 
@@ -114,56 +115,71 @@ def collect_pins(root: Path) -> dict[str, list[Pin]]:
     return pins
 
 
-def parse_latest(tool: str, body: str) -> str:
-    """The newest stable release in an upstream feed body, as a bare release."""
+def parse_releases(tool: str, body: str) -> list[str]:
+    """Every stable release an upstream feed body carries, as bare releases."""
     if tool == "go":
-        releases = json.loads(body)
-        for entry in releases:
-            version = release(entry.get("version", ""))
-            if entry.get("stable") and parse_release(version):
-                return version
+        entries = json.loads(body)
+        releases = [release(entry.get("version", "")) for entry in entries
+                    if entry.get("stable")
+                    and parse_release(release(entry.get("version", "")))]
     elif tool == "node":
-        # The index starts with prereleases; the first bare release is current.
-        for entry in json.loads(body):
-            version = release(entry.get("version", ""))
-            if parse_release(version):
-                return version
+        # The index starts with prereleases; keep the bare releases.
+        entries = json.loads(body)
+        releases = [version for version in
+                    (release(entry.get("version", "")) for entry in entries)
+                    if parse_release(version)]
     elif tool == "alpine":
         match = re.search(r"(?m)^\s*version:\s*(\d+\.\d+\.\d+)\s*$", body)
-        if match:
-            return match.group(1)
+        releases = [match.group(1)] if match else []
     elif tool == "golangci-lint":
         version = release(json.loads(body).get("tag_name", ""))
-        if parse_release(version):
-            return version
-    raise ValueError(f"{tool}: no stable release in the upstream response")
+        releases = [version] if parse_release(version) else []
+    else:
+        raise ValueError(f"{tool}: unknown tool key")
+    if not releases:
+        raise ValueError(f"{tool}: no stable release in the upstream response")
+    return releases
 
 
-def fetch_latest(tool: Tool) -> str:
+def fetch_body(tool: Tool) -> str:
     request = urllib.request.Request(
         tool.source, headers={"User-Agent": "proxyllm-tool-versions"})
     token = os.environ.get("GH_TOKEN")
     if token and tool.key == "golangci-lint":
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=30) as response:
-        return parse_latest(tool.key, response.read().decode("utf-8"))
+        return response.read().decode("utf-8")
 
 
-def latest_versions(recorded: str | None) -> dict[str, str]:
+def latest_versions(recorded: str | None) -> dict[str, list[str]]:
+    """Every stable release per tool, from a recording or the live feeds."""
     if recorded:
         bodies = json.loads(Path(recorded).read_text(encoding="utf-8"))
-        return {tool.key: parse_latest(tool.key, bodies[tool.key]) for tool in TOOLS}
-    return {tool.key: fetch_latest(tool) for tool in TOOLS}
+    else:
+        bodies = {tool.key: fetch_body(tool) for tool in TOOLS}
+    return {tool.key: parse_releases(tool.key, bodies[tool.key]) for tool in TOOLS}
 
 
-def tool_plan(tool: Tool, pins: list[Pin], latest: str) -> Finding | None:
-    """The finding for a tool: only pins a strictly higher release beats."""
-    behind = [pin for pin in pins if is_newer(pin.version, latest)]
+def newest_of_line(releases: list[str], pinned: str) -> str | None:
+    """The newest release of the pinned version's major line in the feed;
+    None when the feed carries no release of that line."""
+    line = [r for r in releases if r.split(".", 1)[0] == pinned.split(".", 1)[0]]
+    return max(line, key=parse_release) if line else None
+
+
+def tool_plan(tool: Tool, pins: list[Pin], releases: list[str]) -> Finding | None:
+    """The finding for a tool: each pin is compared with the newest release of
+    its own major line, so a newer release of another pinned line never
+    reports a pin behind."""
+    latest = max(releases, key=parse_release)
+    behind = [pin for pin in pins
+              if (newest := newest_of_line(releases, pin.version))
+              and is_newer(pin.version, newest)]
     return Finding(tool, latest, behind) if behind else None
 
 
 def plan_tools(pins: dict[str, list[Pin]],
-               latest: dict[str, str]) -> list[Finding]:
+               feeds: dict[str, list[str]]) -> list[Finding]:
     findings: list[Finding] = []
     for tool in TOOLS:
         pinned = pins.get(tool.key) or []
@@ -171,12 +187,14 @@ def plan_tools(pins: dict[str, list[Pin]],
             # A silent pass would hide that the monitoring no longer reads the
             # pin; refuse instead.
             raise SystemExit(f"{tool.key}: no pinned version found")
-        current = ", ".join(sorted({pin.version for pin in pinned}))
-        finding = tool_plan(tool, pinned, latest[tool.key])
+        current = ", ".join(sorted({pin.version for pin in pinned},
+                                   key=parse_release))
+        latest = max(feeds[tool.key], key=parse_release)
+        finding = tool_plan(tool, pinned, feeds[tool.key])
         if finding is None:
-            print(f"{tool.key}: pinned {current}, latest {latest[tool.key]} — no update")
+            print(f"{tool.key}: pinned {current}, latest {latest} — no update")
             continue
-        print(f"{tool.key}: pinned {current}, latest {latest[tool.key]} — update available")
+        print(f"{tool.key}: pinned {current}, latest {latest} — update available")
         findings.append(finding)
     return findings
 
