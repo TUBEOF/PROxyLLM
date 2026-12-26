@@ -254,6 +254,10 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 		// WebSearch ride as client tools, so only this claim makes the proxy
 		// serve them. The settings reload refreshes it live.
 		ClientWebTools: loadClientWebTools(context.Background(), store, logger),
+		// The families the emulator pool can actually serve: the emulation
+		// policy adds one to a request that declares none, so a model never
+		// offers a web tool the proxy could only answer "unavailable" for.
+		WebToolFamilies: routing.WebToolFamilies(emulatorPool),
 	})
 	// The proxy API mounts at /v1/ (every httpapi route lives there), so the
 	// SPA can own the root: a browser hitting / gets the WebUI without a
@@ -326,7 +330,9 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 				if entries, rerr := resolveCapabilityFallbacks(context.Background(), store, logger); rerr == nil {
 					exec.SetCapabilityFallbacks(entries)
 				}
-				exec.SetEmulator(buildEmulatorPool(context.Background(), emus, s.envEmulator, store, logger))
+				emu := buildEmulatorPool(context.Background(), emus, s.envEmulator, store, logger)
+				exec.SetEmulator(emu)
+				handler.SetWebToolFamilies(routing.WebToolFamilies(emu))
 			},
 			ReloadSettings: func() {
 				// Settings KV writes reach the live runtime without restart:
@@ -365,7 +371,9 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 				if err != nil {
 					return
 				}
-				exec.SetEmulator(buildEmulatorPool(context.Background(), emus, s.envEmulator, store, logger))
+				emu := buildEmulatorPool(context.Background(), emus, s.envEmulator, store, logger)
+				exec.SetEmulator(emu)
+				handler.SetWebToolFamilies(routing.WebToolFamilies(emu))
 			},
 			SyncNow: func(ctx context.Context) (storage.ModelSyncState, error) {
 				return modelsync.New(store, reg, logger).Run(ctx)

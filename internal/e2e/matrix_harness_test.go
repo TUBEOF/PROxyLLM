@@ -163,9 +163,12 @@ func buildMatrixEnv(t *testing.T, emuFactory func(base string) routing.Emulator,
 	})
 	// The shipped claim mapping rides with the assembly, as the server wires
 	// it (loadClientWebTools): a client function tool the mapping names is
-	// the proxy's to serve through the emulator pool.
+	// the proxy's to serve through the emulator pool. The emulator's families
+	// ride the same way: only a family a configured account serves is added
+	// to a request that declares none.
 	h := httpapi.New(httpapi.Params{Store: st, Router: router, Executor: exec,
-		ClientWebTools: httpapi.DefaultClientWebTools()})
+		ClientWebTools:  httpapi.DefaultClientWebTools(),
+		WebToolFamilies: routing.WebToolFamilies(emu)})
 
 	st.SetKeyHasher(storage.NewKeyHasher([]byte(testMasterKey)))
 	_, key, err := auth.CreateClientKey(ctx, st, "matrix-test")
