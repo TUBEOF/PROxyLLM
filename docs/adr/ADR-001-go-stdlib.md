@@ -37,7 +37,7 @@ Scored 1–5 per criterion, P0/P1 double-weighted:
 
 ## Decision
 
-**Go + stdlib `net/http`** — Go 1.22+ `http.ServeMux` with method+path
+**Go + stdlib `net/http`** — Go 1.27+ `http.ServeMux` with method+path
 patterns; middleware as `func(http.Handler) http.Handler` chains. Wire
 protocols handled with `encoding/json` + bufio SSE parsing. Official SDKs
 exist (anthropic-sdk-go, openai-go) but raw HTTP is ideal for a proxy that
