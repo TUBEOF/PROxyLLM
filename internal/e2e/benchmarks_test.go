@@ -37,10 +37,8 @@ import (
 // HTTP client, so measured overhead is the proxy's own, not an SDK's.
 //
 // The measured path is the PRODUCTION one, key check included. Measuring an
-// auth-disabled mirror instead would exclude key verification — with Argon2id
-// that was ~20 ms per request, deliberately slow, authentication cost rather
-// than proxy overhead. Client keys now verify with a
-// keyed MAC, and the gap between the two paths is within measurement noise
+// auth-disabled mirror instead would exclude key verification, and the
+// keyed-MAC gap between the two paths is within measurement noise
 // (internal/e2e/scalability_test.go asserts exactly that), so excluding the
 // auth path would only mean measuring something nobody runs.
 type benchEnv struct {

@@ -136,9 +136,7 @@ func newEnvWithAuthOpts(t *testing.T, authOpts []auth.Option, rules ...routing.R
 	h := New(Params{Store: st, Router: router, Executor: exec})
 
 	// Production parity: main derives the client-key hasher from
-	// the master key; without it this store would issue legacy Argon2id rows and
-	// every request in this suite would pay a KDF that no production request
-	// pays.
+	// the master key; without one, key creation is refused.
 	st.SetKeyHasher(storage.NewKeyHasher([]byte(testMasterKey)))
 	keyID, key, err := auth.CreateClientKey(ctx, st, "httpapi-test")
 	if err != nil {

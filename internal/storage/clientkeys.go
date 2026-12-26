@@ -134,16 +134,6 @@ func (s *Store) TouchClientKey(ctx context.Context, id string) error {
 	return err
 }
 
-// UpdateClientKeyHash rewrites one row's stored hash — the transparent upgrade
-// of a legacy Argon2id hash to the keyed-MAC scheme, done on the first
-// successful verify of that key. The secret is never stored, so a
-// row that is never used again simply stays on the scheme it was written with;
-// both schemes verify (see VerifyClientKeyHash).
-func (s *Store) UpdateClientKeyHash(ctx context.Context, id, keyHash string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE client_keys SET key_hash = $1 WHERE id = $2`, keyHash, id)
-	return err
-}
-
 // DeleteClientKey removes the row outright. The operator's rule is that a
 // deleted key leaves the database, not an audit trail: the row (name,
 // prefix, hash) is gone, and the key stops authenticating immediately
