@@ -62,10 +62,15 @@ func NewWithLogger(id, baseURL, apiKey string, caps provider.Capabilities, logge
 	}
 	return &Provider{
 		client: httpx.Client{
-			BaseURL:    strings.TrimSuffix(baseURL, "/"), // a stored "…/" must not yield //v1/chat/completions
-			ChatPath:   "/v1/chat/completions",           // OpenAI-compat endpoint
-			APIKey:     apiKey,                           // Bearer $OLLAMA_API_KEY
-			ErrorShape: httpx.ErrorOpenAI,
+			BaseURL:  strings.TrimSuffix(baseURL, "/"), // a stored "…/" must not yield //v1/chat/completions
+			ChatPath: "/v1/chat/completions",           // OpenAI-compat endpoint
+			APIKey:   apiKey,                           // Bearer $OLLAMA_API_KEY
+			// The chat wire is OpenAI-compatible; non-2xx bodies come in
+			// BOTH shapes the Ollama error reference documents (the plain
+			// `{"error":"<text>"}` of the local server and the compatible
+			// endpoints' structured object) — the object's error.code is
+			// the tier routing classifies on.
+			ErrorShape: httpx.ErrorOllama,
 			// Streaming transport: no total-body budget (long generations
 			// must not be cut off), but redirects re-validated against the
 			// private-address SSRF guard — the Bearer header would ride a
@@ -236,6 +241,41 @@ func (s showResponse) contextLength() int {
 // hasCapability reports whether the capabilities list names cap.
 func (s showResponse) hasCapability(cap string) bool {
 	return slices.Contains(s.Capabilities, cap)
+}
+
+// quotaExhaustedMarkers maps Ollama Cloud's usage-limit wording onto the
+// account usage window each names. A 429 with none of these is queue
+// saturation ("too many concurrent requests") and stays a rate limit.
+// "upgrade for higher limits" is part of the exhausted-limit message but
+// names no window, so it maps to the empty key (unknown reset).
+var quotaExhaustedMarkers = []struct {
+	marker string
+	window string
+}{
+	{"session usage limit", "session"},
+	{"weekly usage limit", "weekly"},
+	{"upgrade for higher limits", ""},
+}
+
+// QuotaExhausted reports the usage window an Ollama Cloud 429 says is
+// exhausted (provider.QuotaExhaustedReporter). The status and message are
+// the upstream's only signal: a full request queue and an exhausted usage
+// window share 429, and the wording separates them.
+func (p *Provider) QuotaExhausted(err *provider.UpstreamError) (string, bool) {
+	if err == nil || err.HTTPStatus != http.StatusTooManyRequests {
+		return "", false
+	}
+	msg := strings.ToLower(err.Message)
+	window, exhausted := "", false
+	for _, m := range quotaExhaustedMarkers {
+		if strings.Contains(msg, m.marker) {
+			exhausted = true
+			if m.window != "" {
+				window = m.window
+			}
+		}
+	}
+	return window, exhausted
 }
 
 // RefreshCredentials is a no-op: Ollama Cloud authenticates with a static

@@ -308,14 +308,20 @@ func TestRoutingDeterminism_Pipeline(t *testing.T) {
 			},
 			aliases: map[string]string{"claude-sonnet-5": "gpt-5"}, // Claude Code style alias
 			providers: []provider.Provider{
-				&scriptedProvider{id: "dead", completeErrs: []error{upErr(500, "")}},
+				&scriptedProvider{id: "dead", completeErrs: []error{upErr(500, ""), upErr(500, ""), upErr(500, "")}},
 				&scriptedProvider{id: "alive"},
 			},
 			request: ir.Request{Model: "claude-sonnet-5"},
 			// resolve: alias event → executor: attempt dead → failed →
-			// failover → attempt alive.
+			// retry (×2) → failed → failover → attempt alive.
 			wantEventTypes: []routing.EventType{
 				routing.EventAlias,
+				routing.EventAttempt,
+				routing.EventFailed,
+				routing.EventRetry,
+				routing.EventAttempt,
+				routing.EventFailed,
+				routing.EventRetry,
 				routing.EventAttempt,
 				routing.EventFailed,
 				routing.EventFailover,

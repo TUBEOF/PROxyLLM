@@ -61,8 +61,8 @@ const (
 	// the retry budget is spent.
 	ClassRateLimit Class = "rate_limit"
 
-	// ClassServerError: 5xx/529/408 or body code server_error — fail over
-	// fast, no same-provider retry.
+	// ClassServerError: 5xx/529/408 or body code server_error — retry the
+	// same provider with backoff, fail over once the retry budget is spent.
 	ClassServerError Class = "server_error"
 
 	// ClassContentFilter: body code content_filter /
@@ -98,15 +98,17 @@ const (
 	ClassContextWindow Class = "context_window_exceeded"
 
 	// ClassTransport: no HTTP response at all (connection refused, TLS
-	// reset, timeout) — retryable/failover pre-stream.
+	// reset, timeout) — retry the same provider pre-stream, then fail over.
 	ClassTransport Class = "transport"
 
 	// ClassNetwork: the request never reached the provider — the dial, the
 	// name lookup or the TLS handshake failed before a byte was sent. The
 	// provider may be perfectly healthy and only the path to it broken, so
 	// this is never evidence about its health; it is a different class from a
-	// connection that died mid-answer, which is. Fail over: the next entry
-	// reaches a different host.
+	// connection that died mid-answer, which is. A failed dial retries the same
+	// provider first, then fails over: the next entry reaches a different host.
+	// A name that does not resolve or a certificate the client will not accept
+	// cannot succeed on a retry, so those fail over at once.
 	ClassNetwork Class = "network"
 
 	// ClassClientAbort: the answer is no longer wanted. Either the client
@@ -144,16 +146,19 @@ type Classification struct {
 //
 //	Tier 2 first (body error.code — more specific than the status):
 //	  rate_limit_exceeded          → rate_limit    → retry same (backoff), failover on budget exhaustion
-//	  server_error                 → server_error  → failover fast
+//	  server_error                 → server_error  → retry same (backoff), failover on budget exhaustion
 //	  content_filter /
 //	  content_policy_violation     → content_filter → NEVER fail over
 //	  insufficient_quota           → insufficient_quota → failover immediately
 //	  context_length_exceeded      → context_window → failover (the model is too small, the request is fine)
 //	Tier 1 (HTTP status, when no known body code):
 //	  429                          → rate_limit    → retry same
-//	  408, 5xx, 529                → server_error  → failover fast
+//	  408, 5xx, 529                → server_error  → retry same (backoff), failover on budget exhaustion
 //	  400/401/403/404/422          → client_error  → terminal
-//	  no response (transport)      → transport     → failover pre-stream
+//	  no response (transport)      → transport     → retry same pre-stream, failover on budget exhaustion
+//	  dial failure                 → network       → retry same pre-stream, failover on budget exhaustion
+//	  unresolvable name /
+//	  rejected certificate         → network       → failover at once (the retry cannot succeed)
 //
 // Mid-stream failures are ALWAYS terminal: the action applies
 // only pre-stream. Enforced here, once, so the failover loop needs no
@@ -178,14 +183,50 @@ func ClassifyError(err error, position FailurePosition) Classification {
 	return c
 }
 
+// ClassifyErrorFor classifies one failed attempt of a specific provider: the
+// shared table, plus the provider's optional own reading of a response that
+// status and body code cannot separate. An upstream can answer both an
+// exhausted usage window and a full request queue with 429; only its wording
+// tells them apart, and that wording belongs to the provider, not to this
+// table.
+func ClassifyErrorFor(p provider.Provider, err error, position FailurePosition) Classification {
+	c := ClassifyError(err, position)
+	// Only a rate-limit rejection is reconsidered, and only pre-stream: the
+	// mid-stream rule is terminal whatever the class, and a body code that
+	// already named the quota class needs no wording.
+	if c.Class != ClassRateLimit || position == MidStream {
+		return c
+	}
+	q, ok := p.(provider.QuotaExhaustedReporter)
+	if !ok {
+		return c
+	}
+	var ue *provider.UpstreamError
+	if !errors.As(err, &ue) {
+		return c
+	}
+	if _, exhausted := q.QuotaExhausted(ue); exhausted {
+		c.Class = ClassInsufficientQuota
+		c.Action = ActionFailOver
+	}
+	return c
+}
+
 // classifyPreStream applies the body-then-status table to a failure,
 // position aside.
 func classifyPreStream(err error) Classification {
 	// Before anything else: did the request reach the provider at all? A
 	// failure that never got there says nothing about the service, and counting
-	// it would let a broken network path mark healthy accounts as down.
+	// it would let a broken network path mark healthy accounts as down. A
+	// failed dial is worth one more attempt — the path may return within the
+	// retry budget; a name that does not resolve or a certificate the client
+	// rejects will fail identically, so those move on immediately.
 	if neverReached(err) {
-		return Classification{Class: ClassNetwork, Action: ActionFailOver}
+		action := ActionRetrySame
+		if permanentConnectFailure(err) {
+			action = ActionFailOver
+		}
+		return Classification{Class: ClassNetwork, Action: action}
 	}
 	// Tier 2: the structured body error code, when a typed upstream error
 	// carries one. Status codes alone are insufficient — the body
@@ -193,15 +234,15 @@ func classifyPreStream(err error) Classification {
 	if status, code, ok := AsUpstreamError(err); ok {
 		if status == 0 {
 			// Typed error that never saw a response (the provider failed
-			// before headers — e.g. wrapping a transport error): the
-			// retryable class, not a server-error failover.
-			return Classification{Class: ClassTransport, Action: ActionFailOver}
+			// before headers — e.g. wrapping a transport error): retry the
+			// same provider, like every other connection failure.
+			return Classification{Class: ClassTransport, Action: ActionRetrySame}
 		}
 		switch code {
 		case "rate_limit_exceeded":
 			return Classification{Class: ClassRateLimit, Action: ActionRetrySame}
 		case "server_error":
-			return Classification{Class: ClassServerError, Action: ActionFailOver}
+			return Classification{Class: ClassServerError, Action: ActionRetrySame}
 		case "content_filter", "content_policy_violation":
 			return Classification{Class: ClassContentFilter, Action: ActionTerminal}
 		case "insufficient_quota":
@@ -226,8 +267,9 @@ func classifyPreStream(err error) Classification {
 	}
 	// No typed upstream error: the connection opened and then failed, or a
 	// deadline of ours expired while it was open. Either way the provider was
-	// reachable, so this stays the class that counts against it.
-	return Classification{Class: ClassTransport, Action: ActionFailOver}
+	// reachable, so this stays the class that counts against it — and the
+	// retry gets one more attempt before the chain moves on.
+	return Classification{Class: ClassTransport, Action: ActionRetrySame}
 }
 
 // neverReached reports whether the failure happened before the request could be
@@ -240,15 +282,22 @@ func classifyPreStream(err error) Classification {
 // there and then failed — so it is not included.
 func neverReached(err error) bool {
 	var opErr *net.OpError
-	if errors.As(err, &opErr) {
-		return opErr.Op == "dial"
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
 	}
+	return permanentConnectFailure(err)
+}
+
+// permanentConnectFailure reports whether a never-reached failure names a
+// cause that fails again on every attempt against the same host: a name that
+// does not resolve or a certificate the client will not accept. A refused or
+// unreachable dial is not included — that path may return within the retry
+// budget.
+func permanentConnectFailure(err error) bool {
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		return true
 	}
-	// A TLS handshake that fails for a certificate reason never sent the
-	// request either: the connection was refused, not the request.
 	var unknownAuth x509.UnknownAuthorityError
 	var hostnameErr x509.HostnameError
 	var certInvalid x509.CertificateInvalidError
@@ -263,8 +312,9 @@ func classifyByStatus(status int) Classification {
 		return Classification{Class: ClassRateLimit, Action: ActionRetrySame}
 	case status == 408 || status >= 500:
 		// 529 is the Anthropic overload status; >= 500 covers all
-		// server statuses including it.
-		return Classification{Class: ClassServerError, Action: ActionFailOver}
+		// server statuses including it. A server error is a load signal:
+		// retry the same provider first, fail over after the budget.
+		return Classification{Class: ClassServerError, Action: ActionRetrySame}
 	case status >= 400 && status < 500:
 		// Every remaining 4xx (405, 409, 413, 415, 431, …) is the request's
 		// or the operator's fault, not the account's: terminal, no breaker.
