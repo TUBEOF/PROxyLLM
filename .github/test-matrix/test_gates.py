@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -169,6 +170,17 @@ class WordingGateTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("crush.md", output)
         self.assertNotIn("codex.md", output)
+
+
+class WorkflowGateTests(unittest.TestCase):
+    """Counter-checks over the workflow and template files the gates govern."""
+
+    repo = Path(__file__).resolve().parents[2]
+
+    def test_pr_template_has_the_four_description_parts(self) -> None:
+        text = (self.repo / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+        for heading in ("## Problem", "## Change", "## Verification", "## Limits"):
+            self.assertIn(heading + "\n", text, f"{heading} missing from the PR template")
 
 
 if __name__ == "__main__":

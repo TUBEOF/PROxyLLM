@@ -84,7 +84,10 @@ upstream conditions that block them are in the
 
 - Conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`,
   `refactor:`), subject ≤ 72 characters, imperative mood, English.
+- A commit title starts with the type of change and says what was changed;
+  the text below says what the change does.
 - One logical change per commit; a change and its documentation in the same
   commit.
-- A pull request says what changed, why, and how it was verified —
-  including the commands you ran.
+- A pull request description has the parts Problem, Change and Verification,
+  and Limits when there are any.
+- Release notes are published on the GitHub release page of a version.
