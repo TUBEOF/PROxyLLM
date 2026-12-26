@@ -959,12 +959,12 @@ func TestExecuteStream_EmulatedRoundWithoutDoneIsAnError(t *testing.T) {
 	}
 }
 
-// TestExecuteStream_EmulatedStartEventCarriesIDAndModel pins the Start
-// snapshot executeEmulatedAsStream opens with: every writer relays
-// Start.Response.ID and Start.Response.Model verbatim
-// (message_start.message.id/model, the Chat chunk id, response.created), so
-// an empty id leaves every surface without one.
-func TestExecuteStream_EmulatedStartEventCarriesIDAndModel(t *testing.T) {
+// TestExecuteStream_EmulatedStartEventCarriesModel pins the Start snapshot
+// executeEmulatedAsStream opens with: the request's model reaches every wire.
+// The id is deliberately absent — each wire's writer mints its own (chatcmpl-,
+// resp_, msg_; asserted against the surfaces in httpapi), so no surface
+// answers with another wire's prefix.
+func TestExecuteStream_EmulatedStartEventCarriesModel(t *testing.T) {
 	p := &emulProvider{}
 	e := roundTripExecutor(p, &fakeEmulator{searchAnswers: []string{`[]`}})
 	req := emulatedSearchRequest()
@@ -981,11 +981,8 @@ func TestExecuteStream_EmulatedStartEventCarriesIDAndModel(t *testing.T) {
 		t.Fatalf("events = %v, want a Start with a response snapshot first", streamEventTypes(events))
 	}
 	start := events[0].Response
-	if start.ID == "" {
-		t.Error("Start.Response.ID is empty: the writers relay it as the message id")
-	}
-	if !strings.HasPrefix(start.ID, "msg_") {
-		t.Errorf("Start.Response.ID = %q, want the msg_ prefix", start.ID)
+	if start.ID != "" {
+		t.Errorf("Start.Response.ID = %q, want empty (the wire writers mint their own prefixes)", start.ID)
 	}
 	if start.Model != req.Model {
 		t.Errorf("Start.Response.Model = %q, want the request model %q", start.Model, req.Model)

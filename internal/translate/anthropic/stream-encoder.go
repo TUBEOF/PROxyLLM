@@ -197,7 +197,7 @@ func (e *streamEncoder) encode(ev ir.StreamEvent) ([]wireEvent, error) {
 		}
 		// An upstream that names no message (native Ollama's wire has no id
 		// field) still owes the client an addressable one; a set id — an
-		// upstream's or the executor's emulated-stream id — is relayed
+		// upstream's or a transport's own per-connection mint — is relayed
 		// verbatim.
 		if resp.ID == "" {
 			resp.ID = translate.MintID("msg_")
