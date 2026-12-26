@@ -40,6 +40,23 @@ Four ways in, depending on what you are doing.
 
 `docs/api/openapi.json` is an OpenAPI 3.1 description of the client surfaces.
 
+## Provider profiles
+
+One page per provider type the catalogue offers: base address and endpoints,
+sign-in, the status table with the proxy's reaction, limits and headers,
+error shape, streaming events, and the exact sources with their revisions.
+
+| Provider type | Profile |
+|---|---|
+| Ollama Cloud (`ollama-cloud`) | [Ollama Cloud](providers/ollama-cloud.md) |
+| Ollama native (`ollama-native`) | [Ollama (native)](providers/ollama-native.md) |
+| OpenAI-compatible (`custom-openai`) | [OpenAI-compatible providers](providers/custom-openai.md) |
+| Anthropic (`anthropic`) | [Anthropic](providers/anthropic.md) |
+| Anthropic OAuth (`anthropic-oauth`) | [Anthropic OAuth](providers/anthropic-oauth.md) |
+| ChatGPT / Codex (`codex-oauth`) | [ChatGPT / Codex](providers/codex-oauth.md) |
+| Firecrawl (`firecrawl`) | [Firecrawl](providers/firecrawl.md) |
+| Ollama Cloud Web Tools (`ollama-cloud-web`) | [Ollama Cloud Web Tools](providers/ollama-cloud-web.md) |
+
 ## Build it
 
 | Question | Page |
@@ -89,6 +106,7 @@ Start from the template that matches the page's layer:
 | A reference page (what exists, precisely) | [`_templates/reference-page.md`](_templates/reference-page.md) |
 | An endpoint block in `api/` | [`_templates/api-endpoint.md`](_templates/api-endpoint.md) |
 | A client program profile | [`_templates/program-profile.md`](_templates/program-profile.md) |
+| A provider profile | [`_templates/provider-profile.md`](_templates/provider-profile.md) |
 | An ADR | [`adr/TEMPLATE.md`](adr/TEMPLATE.md) |
 | A wire fixture | [`../testdata/golden/_templates/fixture.meta.json`](../testdata/golden/_templates/fixture.meta.json) |
 
