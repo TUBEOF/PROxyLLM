@@ -1,6 +1,6 @@
 # OpenCode program profile
 
-OpenCode is a supported client of PROxyLLM. This page records what the
+OpenCode is a supported client of PROxyLLM [OC1]. This page records what the
 pinned release sends to a gateway and what it expects back; the proxy-side
 setup is in [OpenCode against PROxyLLM](../cli-opencode.md).
 

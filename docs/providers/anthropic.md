@@ -108,11 +108,11 @@ model's context window is read by the message heuristics [S3].
 The Messages API sends named SSE events, each with an `event:` line and a
 matching `type` in its JSON data. The documented flow is [S6]:
 
-1. `message_start` — a `Message` object with empty content.
+1. `message_start` — a `Message` object with empty content [S6].
 2. Per content block: `content_block_start`, any number of
-   `content_block_delta`, then `content_block_stop`.
-3. One or more `message_delta` events with top-level changes.
-4. `message_stop`.
+   `content_block_delta`, then `content_block_stop` [S6].
+3. One or more `message_delta` events with top-level changes [S6].
+4. `message_stop` [S6].
 
 `ping` events may appear anywhere [S6]. A `content_block_delta` carries one
 of `text_delta`, `thinking_delta`, `signature_delta` or `input_json_delta`

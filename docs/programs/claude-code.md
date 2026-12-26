@@ -1,6 +1,6 @@
 # Claude Code program profile
 
-Claude Code is a supported client of PROxyLLM. This page records what the
+Claude Code is a supported client of PROxyLLM [CC9]. This page records what the
 pinned release sends to a gateway and what it expects back; the proxy-side
 setup is in [Claude Code with non-Claude models](../cli-claude-code.md).
 
@@ -25,7 +25,7 @@ points at a gateway [CC2].
 Request headers on API calls [CC2]:
 
 - `Authorization`, `x-api-key` — the configured credential, in one or both
-  headers (section 3).
+  headers (section 3) [CC2].
 - `anthropic-version` — `2023-06-01` [CC2] [CC1].
 - `anthropic-beta` — comma-separated capabilities; the set changes between
   releases and is forwarded verbatim [CC2].
