@@ -541,14 +541,24 @@ not an HTTP error status.
 
 Between a round's events the proxy can be busy with no upstream connection
 open: an emulated tool call runs against the web-tool account, and a walk
-between rounds can pay an announced wait. The open stream does not sit silent
-through those stretches — a keepalive goes out every 10 seconds
+can pay an announced wait — between rounds, or before a plain stream's first
+byte, where the wait runs inside the dispatch call. The open stream does not
+sit silent through those stretches — a keepalive goes out every 10 seconds
 (`ExecutorConfig.KeepaliveInterval`), in the client's own form: an Anthropic
-`ping` event, an SSE comment line on the chat and Responses HTTP wires, and a
-WebSocket Ping frame on the Responses WebSocket transport. An upstream `ping`
-or comment inside a round is relayed the same way instead of being swallowed.
-The native Ollama NDJSON stream has no comment channel, so a keepalive has no
-representation there and is not emitted.
+`ping` event, an SSE comment line on the chat and Responses HTTP wires, and
+a Ping frame on the Responses WebSocket transport. An upstream `ping` or
+comment inside a round is relayed the same way instead of being swallowed.
+
+The WebSocket Ping frame is the proxy's own liveness form, not part of the
+transport's stated contract: the official Responses WebSocket description
+names the connection's 60-minute limit and says nothing about ping, pong or
+idle handling. The frame is the protocol's control frame (RFC 6455 sections
+5.5.2/5.5.3) and it is best effort: a peer that never pongs is logged and
+never ends the turn through it. Two limits of the native Ollama NDJSON wire
+are the exception to the coverage above: it defines no stream-id field (the
+client-facing writers mint the id they name the stream with), and it has no
+keep-alive channel, so a keepalive has no representation there and is not
+emitted.
 
 ## Failover semantics
 
