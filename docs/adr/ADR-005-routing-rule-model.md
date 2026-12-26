@@ -20,7 +20,8 @@ resolution, per-model compatibility policies.
    code_execution, streaming, thinking. Vision is deliberately NOT gated
    here: a vision request goes out, and a real upstream
    rejection fails over. The context window is likewise not gated on the
-   rule chain — the fallback walk gates on it instead (ADR-013).
+   rule chain — an over-long input is its own failure class that fails over
+   (ADR-013).
 4. **Chain resolution** — ordered provider/model fallback chain; providers
    failing the capability filter are skipped with a logged reason.
 5. **Health gate** — circuit breaker (consecutive failures), exponential

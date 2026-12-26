@@ -11,17 +11,18 @@ request path with that number in mind turned up work that is negligible at one
 client and a ceiling at hundreds — none of it a correctness bug, all of it paid
 per request:
 
-1. **A KDF on every authenticated request.** Client keys were verified with
-   Argon2id (19 MiB, t=2, plus a per-request `last_used_at` write). Measured on
-   this machine: an authenticated request cost **86.7 ms** p99 against **15.7 ms**
-   for the same path with the key check removed — the difference is the KDF and
-   the extra DB round trips, on every request.
-2. **Store queries with no concurrency budget.** Six to ten queries run per
-   request; on a single connection they serialize, reads included.
-3. **An untuned HTTP transport.** Go's `MaxIdleConnsPerHost` default is 2, so
-   beyond two in-flight requests to one upstream nothing is pooled: a burst of 8
-   concurrent requests, twice, opened **11** connections instead of 8.
-4. **Locks that serialize unrelated work.** The live-log hub took one global
+1. **A KDF on every authenticated request is the cost to remove.** Argon2id
+   verification (19 MiB, t=2, plus a per-request `last_used_at` write) costs
+   **86.7 ms** p99 on this machine against **15.7 ms** for the same path with
+   the key check removed — the difference is the KDF and the extra DB round
+   trips, on every request. A 256-bit CSPRNG secret has nothing for a KDF to
+   protect, so a keyed MAC removes that work.
+2. **Store queries need a concurrency budget.** Six to ten queries run per
+   request; on a single connection they would serialize, reads included.
+3. **An untuned HTTP transport pools nothing beyond two in-flight requests per
+   host** (Go's `MaxIdleConnsPerHost` default is 2): a burst of 8 concurrent
+   requests, twice, opened **11** connections instead of 8.
+4. **Locks must not serialize unrelated work.** The live-log hub took one global
    mutex once per subscriber per event; the provider registry took a write lock
    for reads; the router took its rule mutex to increment a round-robin counter;
    the health tracker had one mutex for every operation.
@@ -55,10 +56,10 @@ measurement asks for them.**
 
 - **Client keys**: `$hmacsha256$v=1$<salt>$<mac>`, MAC key
   `HMAC-SHA256(masterKey, "proxyllm.client-key-hash/v1")` derived once at
-  startup. Verification is a constant-time compare; a 256-bit CSPRNG secret has
-  nothing for a KDF to protect. Legacy Argon2id rows keep verifying and are
-  rewritten on their first successful use, so no issued key stops working.
-  Admin passwords stay on Argon2id: they are human-chosen, low-entropy secrets.
+  startup. Verification is a constant-time compare. Argon2id rows already in
+  the table keep verifying and are rewritten on their first successful use, so
+  no issued key stops working. Admin passwords stay on Argon2id: they are
+  human-chosen, low-entropy secrets.
 - **Store**: `MaxOpenConns` 4. PostgreSQL serves concurrent readers and writers;
   the pool exists so that a request's queries stop queueing behind each other.
 - **Transport**: `MaxIdleConnsPerHost` 32, `MaxIdleConns` 200, an explicit dial
@@ -74,20 +75,20 @@ measurement asks for them.**
 
 ## Consequences
 
-Easier: authentication no longer dominates a request (measured: the auth-on
-path's p99 fell from 86.7 ms to 16.6 ms here, against 15.7 ms with the key check
-removed — the gap is now within noise, which is what
-`internal/e2e/scalability_test.go` asserts); bursts reuse connections; a
-request's registration no longer queues behind the log broadcast.
+Easier: authentication does not dominate a request (measured: the auth-on
+path's p99 is 16.6 ms here, against 15.7 ms with the key check removed — the gap
+is within noise, which is what `internal/e2e/scalability_test.go` asserts);
+bursts reuse connections; a request's registration does not queue behind the
+log broadcast.
 
 Harder / accepted:
 
-- **Master-key rotation now also invalidates client keys.** They are
+- **Master-key rotation also invalidates client keys.** They are
   display-once, so the secrets cannot be recovered to be re-hashed. Rotation
   already requires re-entering provider credentials, so this widens an existing
   operation rather than adding a new one; the versioned hash prefix leaves room
   for a multi-key ring if that becomes worth building. A store with no master
-  key keeps the legacy scheme (tests, and any embedding that never configured
+  key uses the Argon2id scheme (tests, and any embedding that never configured
   one) — verification is by the hash's own prefix, so a mixed table is valid.
 - **A read/write split is deferred** until database contention is actually
   observed; the concurrency test asserts correctness (every request served and
@@ -96,8 +97,7 @@ Harder / accepted:
   the synchronous id, and the current measurement does not justify that.
 - **Health sharding** (one mutex per provider shard) is deferred for the same
   reason.
-- **The absolute latency budget (10 ms p99) is unchanged and still needs a
-  quiet-runner recalibration**: this container measures 16.6 ms for code the
-  release runner historically measured at 2.6-5.9 ms. The measurement was
-  switched to the PRODUCTION path (key check included), which is what makes the
-  number meaningful now that the KDF is gone.
+- **The absolute latency budget (10 ms p99) needs a quiet-runner
+  calibration**: this container measures 16.6 ms. The scalability test measures
+  the PRODUCTION path (key check included), so the number covers what a client
+  actually waits for.

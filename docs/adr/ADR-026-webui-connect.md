@@ -9,8 +9,8 @@ The console can create a client key, but it does not tell the operator what to
 do with it. The path "key created → CLI running" is the largest usability gap
 in the product: the operator must know each CLI's configuration format, where
 its file lives, which model ids the proxy exposes and which discovery flags
-exist. The v2.0.0 work order asks for guided setup in three places: the key
-dialog, the setup wizard and a dedicated page.
+exist. Guided setup lives in three places: the key dialog, the setup wizard
+and a dedicated page.
 
 Every surface must respect the console's rules: display-once key semantics,
 design tokens only, lazy loading for the initial bundle budget, and no token
@@ -35,12 +35,12 @@ material after the one display moment.
 
 ## Decision
 
-1. **Keys page:** after a key is created, the display-once dialog gains a
+1. **Keys page:** after a key is created, the display-once dialog shows a
    "Connect your CLI" area with one block per CLI: environment variables, the
    installer one-liner pre-filled with the console origin and the new key, and
    a link to the full page.
-2. **Setup wizard:** a new skippable `connect` step between `key` and `done`.
-   The onboarding state vocabulary gains the id; no schema migration.
+2. **Setup wizard:** a skippable `connect` step between `key` and `done`.
+   The onboarding state vocabulary includes the id; no schema migration.
 3. **`/connect` route** (lazy-loaded), with tabs for Claude Code, Codex,
    OpenCode and a generic OpenAI client. Each tab is a step list: install →
    base URL and key → model choice from the admin model list → the finished
@@ -57,12 +57,12 @@ not shown. Colour, spacing and components come from `design/DESIGN.md` and
 
 ## Consequences
 
-- New route and components, a sidebar entry in the Access section, one
+- The route and its components, a sidebar entry in the Access section, one
   onboarding step id and its admin-API vocabulary, and Playwright specs for
   the connect page, the key dialog and the wizard step.
-- Visual baselines change and are refreshed through the
-  `update-visual-baselines` workflow, never by hand.
+- Visual baselines are refreshed through the `update-visual-baselines`
+  workflow, never by hand.
 - The Connect page is lazy-loaded like Logs, so the initial bundle budget is
-  unaffected; the measured number is reported in the PR.
+  unaffected.
 - The admin API does not need a new endpoint: models and key creation already
   exist.

@@ -6,33 +6,28 @@
 ## Context
 
 The web-tool emulation layer (ADR-010) gives `web_search`/`web_fetch` the same
-failover discipline the chat chains have: an ordered list of Firecrawl accounts,
-walked until one answers. In the field the operator reported three symptoms —
-searches that sometimes returned nothing, fetches that came back wrong, and
-calls that took an unbounded time — and reading the code showed four distinct
-causes, none of which was Firecrawl being slow:
+failover discipline the chat chains have: an ordered list of web-tool accounts,
+walked until one answers. Four properties decide whether such a walk is honest
+and bounded:
 
-1. **An empty answer was indistinguishable from a failure.** The walk stopped on
-   the first account that returned no error, and an empty result set is not an
-   error — so a search finding nothing in account A never reached account B,
-   which may well have had the results. The reference makes this exact shape
-   explicit: `data.web: []` with `success: true`.
-2. **A page the service could not serve looked like a document.** Firecrawl
-   reports an unservable page INSIDE an HTTP 200 body, via `metadata.statusCode`
-   and `metadata.error`. The adapter read `data.markdown` and handed the model
-   the 404 page's own text as if it were the page it asked for.
-3. **`warning` was typed as an array.** The reference types it as a nullable
-   string. A non-empty warning therefore failed `json.Unmarshal` for the whole
-   response, turning a soft "1 of 3 sources unavailable" note into a hard
-   emulator error.
-4. **Nothing was bounded.** The walk had no budget of its own, so one tool call
-   could cost N × the client timeout inline; the round-trip loop was bounded in
-   COUNT (32 rounds) but not in time; and a misconfigured account was retried
+1. **An empty answer must be distinguishable from a failure.** An empty result
+   set is not an error — a search finding nothing in account A must reach
+   account B, which may well have the results. The reference makes this exact
+   shape explicit: `data.web: []` with `success: true`.
+2. **A page the service could not serve must not look like a document.**
+   Firecrawl reports an unservable page INSIDE an HTTP 200 body, via
+   `metadata.statusCode` and `metadata.error`; reading `data.markdown` would
+   hand the model the 404 page's own text as if it were the page it asked for.
+3. **`warning` is a nullable string.** A non-empty warning must not fail
+   `json.Unmarshal` for the whole response, turning a soft "1 of 3 sources
+   unavailable" note into a hard emulator error.
+4. **Every call and the round-trip loop need a budget.** One tool call must not
+   cost N × the client timeout inline; the round-trip loop is bounded in count
+   (32 rounds) and in time; and a misconfigured account must not be retried
    first on every call, paying its failure every time.
 
-A fifth problem was diagnostic rather than functional: the walk happened inside
-the pool, so the log could say a web tool ran but not which account was asked or
-why it found nothing.
+A fifth requirement is diagnostic: the walk happens inside the pool, so the log
+must say which account was asked and why it found nothing.
 
 ## Criteria
 
@@ -50,7 +45,7 @@ why it found nothing.
 | A richer result type (`Empty bool`) on the Emulator interface | Explicit | Touches every implementation and every test fake for no capability the pool closure does not already have |
 | Per-account circuit keyed by list position | No wiring change | Forgets a cooling account the moment the operator reorders the list |
 | Restore token streaming for the emulated class | Familiar shape | Puts tool round trips on the client wire and breaks ADR-005's no-mid-stream-swap invariant |
-| Keep the emulated class buffered | Preserves ADR-005 | The client waits for the whole answer (documented; a streaming option exists) |
+| Buffer the whole emulated answer | Simplest loop | The client waits for the whole answer; the stream opens only after the last model call |
 
 ## Decision
 
@@ -73,9 +68,8 @@ Concretely:
   (30 s, doubling to a 5-minute ceiling), a success resets it, and when every
   account is cooling the list is walked anyway as a probe. Accounts are
   identified by provider row id, which survives a live swap.
-- Each attempt is an `emulated_tool_attempt` event (route_trace v7, additive)
-  naming the account and its outcome, and the substitution event names the
-  account that answered.
+- Each attempt is an `emulated_tool_attempt` event naming the account and its
+  outcome, and the substitution event names the account that answered.
 - Every account shares one HTTP client, so connections are reused across a
   failover.
 - The emulated class delivers during the loop (see
@@ -138,7 +132,7 @@ wire change, not a backend concern.
 ## Emulation is the default for every target
 
 **Emulation is the policy for every target**: `emulate-firecrawl` unless the
-row explicitly pinned `off`, and a stored legacy `native` reads as emulation —
+row explicitly pinned `off`, and a stored `native` reads as emulation —
 no provider type in this proxy speaks the server-tool wire, so `native` could
 only produce a dated server-tool definition riding to an upstream that has
 never heard of it, the capability filter skipping every account that does not
@@ -178,7 +172,7 @@ the claim off and leaves the client's tools to the client.
 
 ## The claim covers every surface
 
-A chat client (OpenCode, Qwen, Cline) offers its web tool as an ordinary
+A chat client such as OpenCode offers its web tool as an ordinary
 function too; limiting the claim to the Anthropic surface leaves it off there,
 so the CLI fetches the page itself and the proxy never sees a web-tool request
 — neither the accounts nor the trace can be exercised. A Responses client

@@ -5,7 +5,7 @@
 
 ## Context
 
-Operating v1.1.0 surfaced a UX trap with a real support cost: a client
+A fresh installation can advertise models it cannot route: a client
 requests a model that is **listed** by `/v1/models` and visible in the
 WebUI (e.g. `ollama-cloud/glm-5.3`, created by the ADR-010 model sync)
 and receives a 404 whose route_trace says only
@@ -67,8 +67,8 @@ Option C, guarded:
 - **Aliases win.** The lookup uses the post-alias name, so aliases keep
   their resolution semantics unchanged.
 - **Never silent.** Every implicit route is traced as
-  `implicit_route` (route_trace v5), carrying the model ID and the
-  provider. The trace makes the routing decision reviewable in the
+  `implicit_route`, carrying the model ID and the provider. The trace
+  makes the routing decision reviewable in the
   request log — the WebUI shows the raw trace.
 - **The row is the operator's decision, not a guess.** A models-table
   row exists only because the operator connected the provider and ran
@@ -89,13 +89,14 @@ rejection — the last-known-good read contract.
   model requests route. Rules become what they always meant to be —
   policy (fallback chains, priorities, strategies) — not a prerequisite
   for basic operation.
-- The "no matching routing rule" 404 now means exactly "unknown model"
+- The "no matching routing rule" 404 means exactly "unknown model"
   (no row, no rule) — the error message keeps its name; docs updated.
-- Route_trace schema bumps to v5 (`implicit_route` event). Additive —
-  the WebUI renders raw JSON, old rows render unchanged.
-- Multi-provider setups where operators previously relied on "no rule →
-  no routing" as a kill switch must use key scopes or delete/disable
-  the model rows instead. Documented in routing-and-fallbacks.md.
+- The route_trace carries the `implicit_route` event. The event is
+  additive — the WebUI renders raw JSON, so rows written by any version
+  render unchanged.
+- A multi-provider setup that wants "no rule → no routing" as a kill
+  switch uses key scopes or deletes/disables the model rows instead.
+  Documented in routing-and-fallbacks.md.
 - Web-tool account IDs can never be implicit targets: they do not
   implement model discovery, are never synced, and a hand-written row
   pointing at one still hits the unchanged "provider not registered"

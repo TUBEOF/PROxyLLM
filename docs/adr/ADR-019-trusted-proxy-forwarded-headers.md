@@ -12,7 +12,7 @@ scheme from `r.TLS`, host from `r.Host`. A TLS terminator in front
 both halves: it speaks plain HTTP to the server, so `r.TLS` is nil and
 the scheme reconstructs as `http` while the browser sends
 `Origin: https://…`, and the Host header may be the upstream address.
-Every console mutation answered `403 origin mismatch` — the console was
+Every console mutation answers `403 origin mismatch` — the console is
 unusable behind the very setup the deployment doc prescribes.
 
 ## Criteria
@@ -45,7 +45,7 @@ silently widens the boundary.
 The console works behind a TLS terminator when the operator names the
 proxy; the security posture of a default deployment is unchanged (an
 untrusted client's forwarded headers are ignored —
-TestCSRF_UntrustedForwardedHeadersIgnored pins that). The operator now
+TestCSRF_UntrustedForwardedHeadersIgnored pins that). The operator
 owns a trust decision: listing a range wider than the actual proxies
 lets anything in that range spoof the public origin, so the docs
 recommend the narrowest workable CIDR. Cookie semantics are unchanged:
