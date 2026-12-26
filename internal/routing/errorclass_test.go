@@ -160,7 +160,9 @@ func TestClassify_ConnectionErrorRetriesSameProviderFirst(t *testing.T) {
 // TestClassify_InvalidCertificateFailsOverWithoutRetry: a certificate the
 // client will not accept and a hostname that does not resolve cannot succeed
 // on a second attempt — the class still names the network failure, but the
-// chain moves on at once.
+// chain moves on at once. A refused or unreachable dial is the contrast case:
+// the same class, but the path may return within the retry budget, so it
+// retries the same provider first.
 func TestClassify_InvalidCertificateFailsOverWithoutRetry(t *testing.T) {
 	cases := []struct {
 		name string
@@ -178,6 +180,15 @@ func TestClassify_InvalidCertificateFailsOverWithoutRetry(t *testing.T) {
 				t.Errorf("class %s action %s, want network/failover", got.Class, got.Action)
 			}
 		})
+	}
+
+	// The permanent failures above must not swallow the retryable dials with
+	// them: a refused connection failed over identically before the
+	// network/transport split grew the permanent-vs-retryable distinction, so
+	// this case is what separates the two readings of the class.
+	got := routing.ClassifyError(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, routing.PreStream)
+	if got.Class != routing.ClassNetwork || got.Action != routing.ActionRetrySame {
+		t.Errorf("refused dial = class %s action %s, want network/retry_same (only the permanent connect failures fail over at once)", got.Class, got.Action)
 	}
 }
 

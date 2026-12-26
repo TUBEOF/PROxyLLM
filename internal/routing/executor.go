@@ -422,13 +422,19 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 			case ActionTerminal:
 				return ir.Response{}, err
 			case ActionRetrySame:
-				// A retry is only worth making inside the time we are willing to
-				// wait. When the provider announces a window longer than that —
-				// a daily quota that replenishes tonight, not in a minute —
-				// retrying after our own ceiling would be a wasted round trip
-				// against an account we already know is out. Cool it for as long
-				// as it asked and move on.
-				if reset > e.cfg.BackoffCeiling {
+				// An account set aside for an announced wait is a RATE-LIMIT
+				// fact only: a quota the upstream named a window for. A server
+				// error's Retry-After or a connection error carries no such
+				// commitment — those wait the backoff and retry the same
+				// provider within the per-provider limit, below.
+				//
+				// A retry is only worth making inside the time we are willing
+				// to wait. When the provider announces a window longer than
+				// that — a daily quota that replenishes tonight, not in a
+				// minute — retrying after our own ceiling would be a wasted
+				// round trip against an account we already know is out. Cool
+				// it for as long as it asked and move on.
+				if e.cfg.Health != nil && c.Class == ClassRateLimit && reset > e.cfg.BackoffCeiling {
 					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
 					trace.Retry(entry.ProviderID,
 						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
@@ -437,7 +443,7 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 				}
 				if attempt+1 < attempts {
 					pendingBackoff = e.retryDelay(err, attempt+1)
-					trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
+					trace.Retry(entry.ProviderID, string(c.Class)+": retry same provider within budget")
 					continue
 				}
 				// Budget spent: fail over.
@@ -1148,13 +1154,12 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 				if cancel != nil {
 					cancel()
 				}
-				// A retry is only worth making inside the time we are willing to
-				// wait. When the provider announces a window longer than that —
-				// a daily quota that replenishes tonight, not in a minute —
-				// retrying after our own ceiling would be a wasted round trip
-				// against an account we already know is out. Cool it for as long
-				// as it asked and move on.
-				if reset > e.cfg.BackoffCeiling {
+				// The complete path's rule: only a rate-limit rejection with an
+				// announced wait beyond the retry budget cools the account and
+				// moves on; a server error or a connection error waits the
+				// backoff and retries the same provider within the per-provider
+				// limit (below).
+				if e.cfg.Health != nil && c.Class == ClassRateLimit && reset > e.cfg.BackoffCeiling {
 					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
 					trace.Retry(entry.ProviderID,
 						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
@@ -1163,7 +1168,7 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 				}
 				if attempt+1 < attempts {
 					pendingBackoff = e.retryDelay(err, attempt+1)
-					trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
+					trace.Retry(entry.ProviderID, string(c.Class)+": retry same provider within budget")
 					continue
 				}
 				// Budget spent: fail over.
