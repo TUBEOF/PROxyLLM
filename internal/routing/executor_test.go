@@ -3,7 +3,10 @@ package routing_test
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -813,6 +816,12 @@ func announcedWaitErr(wait time.Duration) error {
 	return &provider.UpstreamError{HTTPStatus: 429, RetryAfter: wait, Message: "slow down"}
 }
 
+// announcedServerErr is a 503 that announced the same window shape a rate
+// limit would: the contrast for the rate-limit-only account cooldown.
+func announcedServerErr(status int) error {
+	return &provider.UpstreamError{HTTPStatus: status, RetryAfter: 5 * time.Second, Message: "overloaded"}
+}
+
 // retryReason reports whether the trace holds a retry for providerID whose
 // reason contains want.
 func retryReason(trace *routing.Trace, providerID, want string) bool {
@@ -866,6 +875,178 @@ func TestExecute_AnnouncedWaitFailsOverBeforeWaiting(t *testing.T) {
 	}
 	if attemptCount(trace, "p1") != 1 {
 		t.Errorf("trace p1 attempts = %d, want 1", attemptCount(trace, "p1"))
+	}
+}
+
+// TestExecute_AnnouncedWaitFailsOverBeforeWaitingServerError: the same
+// failover shape applies ONLY to rate limits. A announced-wait server error
+// (503 with a Retry-After beyond the ceiling) waits the backoff and re-asks
+// the same provider within its budget — the account is neither cooled nor
+// skipped, and the first entry serves the request. This case fails against a
+// reading that cools the account for every announced wait.
+func TestExecute_AnnouncedWaitFailsOverBeforeWaitingServerError(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{announcedServerErr(http.StatusServiceUnavailable), nil}}
+	p2 := &scriptedProvider{id: "p2"}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1, p2),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	resp, trace, err := e.Execute(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+	if err != nil || resp.ID != "ok" {
+		t.Fatalf("Execute = %+v, %v; want the same-provider retry to serve", resp, err)
+	}
+	if p1.calls != 2 {
+		t.Errorf("p1.calls = %d, want 2 (a server error waits the backoff, it does not cool the account)", p1.calls)
+	}
+	if p2.calls != 0 {
+		t.Errorf("p2.calls = %d, want 0 (the chain never moves for a retryable server error)", p2.calls)
+	}
+	if len(slept) != 1 || slept[0] != 3*time.Second {
+		t.Errorf("slept = %v, want [3s] (the announced wait capped by the 3s backoff ceiling)", slept)
+	}
+	if !retryReason(trace, "p1", "server_error") {
+		t.Errorf("trace = %+v, want the retry reason to name the server_error class", trace.Events())
+	}
+}
+
+// dialRefused is a connection error the executor must recognize as retryable:
+// the dial never completed, a second attempt against the same host is worth
+// its backoff.
+func dialRefused() error {
+	return &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+}
+
+// TestExecute_ServerErrorAnnouncedWaitRetriesSameProvider — server errors
+// (408, 5xx, 529) are the same-provider retry class for every announced wait
+// shape: the account is neither cooled nor skipped, the backoff is the
+// announced wait capped by the ceiling, and the retry reason names the class.
+// (The rate-limit 429 is the contrasting class: beyond the ceiling it cools
+// the account — TestExecute_AnnouncedWaitFailsOverBeforeWaiting.)
+func TestExecute_ServerErrorAnnouncedWaitRetriesSameProvider(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+	}{
+		{"408 request timeout", http.StatusRequestTimeout},
+		{"500 internal server error", http.StatusInternalServerError},
+		{"529 overloaded", 529},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p1 := &scriptedProvider{id: "p1", completeErrs: []error{announcedServerErr(tc.status), nil}}
+			p2 := &scriptedProvider{id: "p2"}
+			var slept []time.Duration
+			e := routing.NewExecutor(routing.ExecutorConfig{
+				Registry:     regOf(p1, p2),
+				Health:       routing.NewHealthTracker(),
+				RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+			})
+
+			resp, trace, err := e.Execute(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+			if err != nil || resp.ID != "ok" {
+				t.Fatalf("Execute = %+v, %v; want the same-provider retry to serve", resp, err)
+			}
+			if p1.calls != 2 || p2.calls != 0 {
+				t.Errorf("p1.calls = %d, p2.calls = %d, want 2/0 (the server error waits the backoff and retries in place)", p1.calls, p2.calls)
+			}
+			if len(slept) != 1 || slept[0] != 3*time.Second {
+				t.Errorf("slept = %v, want [3s] (announced wait capped by the ceiling)", slept)
+			}
+			if !retryReason(trace, "p1", "server_error") {
+				t.Errorf("trace = %+v, want the retry reason to name the server_error class", trace.Events())
+			}
+		})
+	}
+}
+
+// TestExecute_ConnectionErrorRetriesSameProvider: a refused dial is worth a
+// second attempt on the same provider before the chain moves (the path may
+// return within the budget) — permanent connect failures (unresolvable name,
+// rejected certificate) fail over at once instead.
+func TestExecute_ConnectionErrorRetriesSameProvider(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{dialRefused(), nil}}
+	p2 := &scriptedProvider{id: "p2"}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1, p2),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	resp, trace, err := e.Execute(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+	if err != nil || resp.ID != "ok" {
+		t.Fatalf("Execute = %+v, %v; want the same-provider retry to serve", resp, err)
+	}
+	if p1.calls != 2 || p2.calls != 0 {
+		t.Errorf("p1.calls = %d, p2.calls = %d, want 2/0 (the refused dial retries the same provider first)", p1.calls, p2.calls)
+	}
+	if len(slept) != 1 {
+		t.Errorf("slept = %v, want one backoff before the retry", slept)
+	}
+	if !retryReason(trace, "p1", "network") {
+		t.Errorf("trace = %+v, want the retry reason to name the network class", trace.Events())
+	}
+}
+
+// TestExecuteStream_ServerErrorAnnouncedWaitRetriesSameProvider: the stream
+// path applies the same rule before its first byte — a stream that fails to
+// dispatch with a server error waits the backoff and re-asks the same
+// provider, on the reason naming the class.
+func TestExecuteStream_ServerErrorAnnouncedWaitRetriesSameProvider(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1",
+		streamErr: []error{announcedServerErr(http.StatusServiceUnavailable), nil}}
+	p2 := &scriptedProvider{id: "p2"}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1, p2),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+	drainStream(t, ch)
+	if p1.calls != 2 || p2.calls != 0 {
+		t.Errorf("p1.calls = %d, p2.calls = %d, want 2/0 (the server error waits the backoff and retries in place)", p1.calls, p2.calls)
+	}
+	if len(slept) != 1 || slept[0] != 3*time.Second {
+		t.Errorf("slept = %v, want [3s] (announced wait capped by the ceiling)", slept)
+	}
+	if !retryReason(trace, "p1", "server_error") {
+		t.Errorf("trace = %+v, want the retry reason to name the server_error class", trace.Events())
+	}
+}
+
+// TestExecuteStream_ConnectionErrorRetriesSameProvider: the stream path's
+// counterpart of the dial rule — a refused dial retries the same provider
+// before the chain moves.
+func TestExecuteStream_ConnectionErrorRetriesSameProvider(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", streamErr: []error{dialRefused(), nil}}
+	p2 := &scriptedProvider{id: "p2"}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1, p2),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	ch, cancel, trace, err := e.ExecuteStream(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
+	if err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	defer cancel()
+	drainStream(t, ch)
+	if p1.calls != 2 || p2.calls != 0 {
+		t.Errorf("p1.calls = %d, p2.calls = %d, want 2/0 (the refused dial retries the same provider first)", p1.calls, p2.calls)
+	}
+	if !retryReason(trace, "p1", "network") {
+		t.Errorf("trace = %+v, want the retry reason to name the network class", trace.Events())
 	}
 }
 
@@ -923,6 +1104,31 @@ func TestExecute_AnnouncedWaitAboveCapEndsRequest(t *testing.T) {
 	var ue *provider.UpstreamError
 	if !errors.As(err, &ue) || ue.HTTPStatus != 429 {
 		t.Errorf("err = %v, want the upstream 429 surfaced", err)
+	}
+}
+
+// TestExecute_AnnouncedWaitWithinCapIsPaid: the contrast to the cap — a wait
+// inside it IS paid on a chain where no other entry can serve, and the
+// re-queried entry answers the request. Without this half the cap test could
+// pass against an executor that never waits at all.
+func TestExecute_AnnouncedWaitWithinCapIsPaid(t *testing.T) {
+	p1 := &scriptedProvider{id: "p1", completeErrs: []error{announcedWaitErr(5 * time.Second), nil}}
+	var slept []time.Duration
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     regOf(p1),
+		Health:       routing.NewHealthTracker(),
+		RetrySleeper: func(d time.Duration) { slept = append(slept, d) },
+	})
+
+	resp, _, err := e.Execute(context.Background(), chain("p1"), ir.Request{Model: "m"})
+	if err != nil || resp.ID != "ok" {
+		t.Fatalf("Execute = %+v, %v; want the paid wait to serve", resp, err)
+	}
+	if len(slept) != 1 || slept[0] != 5*time.Second {
+		t.Errorf("slept = %v, want exactly [5s] — a request inside the cap waits (the above-cap case must still end)", slept)
+	}
+	if p1.calls != 2 {
+		t.Errorf("p1.calls = %d, want 2 (the cooled attempt plus the re-query)", p1.calls)
 	}
 }
 
