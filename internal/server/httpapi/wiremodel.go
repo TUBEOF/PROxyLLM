@@ -3,10 +3,9 @@ package httpapi
 // Wire-name resolution (model identity): the client-facing model
 // ID is a prefixed routing identity ("ollamacloud/glm-5.3"); the upstream
 // request body must carry the bare wire name ("glm-5.3"). Rows created by
-// the model sync store the wire name in models.name; legacy unprefixed rows
-// (and operator rows without a store entry) pass through unchanged — the
-// fallback keeps every pre-existing configuration routing exactly as
-// before.
+// the model sync store the wire name in models.name; an operator row
+// without a store entry passes through unchanged — the fallback keeps a
+// hand-entered ID routing exactly as it was typed.
 //
 // The resolution rewrites the CHAIN ENTRIES' model strings, not the request:
 // the executor stamps each entry's model onto the request at dispatch
@@ -31,7 +30,8 @@ import (
 //     wire name ("ollamacloud/glm-5.3" → "glm-5.3"; a wire name with a
 //     slash itself, e.g. "openrouter/qwen/qwen-3", keeps its shape only
 //     via a store row);
-//   - neither: the ID is its own wire name (legacy behavior).
+//   - neither: the ID is its own wire name (a hand-entered row without a
+//     slash in its ID).
 //
 // All entries of one resolved chain share the same model string (the
 // router stamps the post-alias model onto every entry), so one store read

@@ -62,23 +62,63 @@ running proxy.
 | Route | Notes |
 |---|---|
 | `GET /providers` | `{"providers":[{"id","type","name","config"}]}`, `[]` when empty. |
-| `PUT /providers/{id}` | `{"type","name","config","api_key","usage_cookie"}`, upsert. A non-empty `api_key` is sealed into the encrypted token store as kind `access_token` — it never enters `config`. Secrets in `config` are refused by the store. `usage_cookie` follows **presence, not value**: absent keeps the stored cookie (an API-key rotation must not drop it), `""` clears it, a value sets or replaces it — and a cookie on a type that never reads one (anything but the ollama.com types) is `400`. Type and config are validated (see [validation](#provider-config-validation)). |
+| `PUT /providers/{id}` | `{"type","name","config","api_key","usage_cookie"}`, upsert. A non-empty `api_key` is sealed into the encrypted token store as kind `access_token` — it never enters `config`. Secrets in `config` are refused by the store. A `custom-openai` row's tag is required and fixed: a config blob without one is `400`, a blob carrying a different tag than the stored one is `400`, and one without a tag keeps the stored tag. The save reserves the tag the custom-provider form does (fixed-type tags, other custom providers' tags, additional names) and equally checks a submitted `tag_names` list; a create whose tag another custom row already claims answers `409`. A blob without `tag_names` or `logo_image` keeps the stored list and image — a blob that carries `tag_names` is collision-checked too. `usage_cookie` follows **presence, not value**: absent keeps the stored cookie (an API-key rotation must not drop it), `""` clears it, a value sets or replaces it — and a cookie on a type that never reads one (anything but the ollama.com types) is `400`. Type and config are validated (see [validation](#provider-config-validation)). |
 | `PUT /providers/{id}/enabled` | `{"enabled":true|false}` — the pool switch. A disabled account is not constructed into the live registry at all: no routing, no chain expansion of its type, no health tracking, no model sync, no web-tool emulation pool. Its rows stay, so re-enabling restores it whole. The provider set is reloaded after the write; an unknown id is `404`. |
-| `DELETE /providers/{id}` | Cascades the account's tokens and model rows in one transaction, drops any in-flight OAuth flow for it, reloads providers. |
+| `DELETE /providers/{id}` | Cascades the account's tokens and model rows in one transaction, drops any in-flight OAuth flow for it, reloads providers. Deleting the last row of a custom provider also deletes its uploaded logo file. |
 | `POST /providers/{id}/oauth/start` | Starts the flow for the provider's type and answers `{"flow","status",…}`, no token material. `codex-oauth` (`flow: "device"`): `{"user_code","verification_url","interval_seconds"}`; one flow per account, a second start replaces the first, a flow expires after 15 minutes. `anthropic-oauth` (`flow: "paste"`, ADR-022): `{"flow_id","authorize_url","redirect_uri","expires_at"}`; open the authorize URL, then complete with the pasted callback. `400` for a non-OAuth type; `502` when the flow cannot start. |
 | `POST /providers/{id}/oauth/poll` | Device flow only: one issuer round trip per call. `{"status":"pending"}` or `{"status":"approved","account_id":"…"}` — on approval the tokens are already stored and the flow is gone (the auth code is single-use). `400` when no flow is active or for a paste flow, `502` on a terminal failure. |
 | `POST /providers/{id}/oauth/complete` | Paste flow only: `{"flow_id","input"}` where input is the full callback URL, `code#state`, or a bare code. The server validates the state against the pending flow and exchanges the code; answers `{"status":"approved","account_id":"…"}`. `400` for an unknown/expired flow or a state mismatch (the flow is consumed either way), `502` when the issuer rejects the exchange. |
 | `POST /provider-types/{type}/risk-ack` | Acknowledges the type's versioned risk notice (`risk_ack:<type>` in the config KV, value = the current version). `400` for a type without a notice; `404` for an unknown type. |
 | `DELETE /provider-types/{type}/risk-ack` | Clears the acknowledgement, re-opening the warning. |
 
+### Custom providers
+
+An OpenAI-compatible endpoint is a provider of its own: its address, logo,
+tag and capability pins live in the provider row's config, never in the
+shared `custom-openai` type settings. The catalogue hides that type; these
+routes create and edit one provider per endpoint. Rows sharing a tag are the
+same provider — the first is its display row, the rest are its keys. The
+model sync reads the provider's list from `GET <endpoint>/models`; a failed
+read skips the provider with the reason in `POST /model-sync/run`'s
+`last_run`, and models added by hand stay in place.
+
+The card mark is an uploaded raster image (`logo_image`) or the operator's
+short text mark (`logo`); with neither, the console renders its default
+provider mark.
+
+| Route | Notes |
+|---|---|
+| `POST /custom-providers` | `{"name","endpoint","api_key","logo","tag","capabilities"}`; the server mints the provider ID. `name` and `endpoint` are required; an empty `tag` is derived from the name (lowercase letters, digits and hyphens). `api_key` is optional and lands in the encrypted token store as kind `access_token`, never in the config. A tag already used by another custom provider or reserved by a fixed provider type is `400`, as is an endpoint the private-address guard refuses. Answers `{"provider":{…}}`. |
+| `GET /custom-providers/{id}` | `{"provider":{…},"settings":{"endpoint","tag","tag_names","logo","logo_image","capabilities"},"accounts":[…]}`. `accounts` lists every key of the provider (the rows sharing its tag) with `has_credential` and `enabled`. A row whose own config has no endpoint displays the shared type settings endpoint here. A missing or non-custom row is `404`. |
+| `PUT /custom-providers/{id}` | `{"name","endpoint","tag","logo","capabilities","api_key"}` — the same validation as create, applied to every key of the provider; the addressed row takes the new name. The tag is fixed at creation: a different one is `400`, an absent one keeps the stored tag. The additional names and the uploaded image are managed by their own routes and survive a settings save. A non-empty `api_key` rotates that row's credential. |
+| `PUT /custom-providers/{id}/tag-names` | `{"tag_names":["…"]}` — the provider's additional model-ID prefixes, applied to every key of the provider. Each name is shaped like a tag (lowercase letters, digits, hyphens, at most 64 characters), at most eight are allowed, and a name already used by another provider (its main prefix or one of its additional names) is `400`. A name routes a request exactly like the provider's tag; see [additional names](#additional-names). |
+| `POST /custom-providers/{id}/accounts` | `{"name","api_key"}` — adds one key: a new provider row carrying the provider's config and its own encrypted credential. An empty name uses the provider's name. Answers `{"account":{…}}`. |
+| `POST /custom-providers/{id}/logo` | `{"data":"<base64>"}` — the card image. PNG, JPEG or WebP, at most 200 KiB, decided from the bytes and never from the file name; SVG, GIF and anything larger are `400`. JSON+base64 rather than multipart, because the CSRF layer admits `application/json` on mutations. The body is capped at 300 KiB (the base64 form of the largest image plus the JSON envelope). The server stores the image in its data directory as `logos/<provider-id>-<nonce>.<ext>` — the request never names a file — writes that file name into every key's config as `logo_image`, and replaces a previous image. Answers `{"logo_image":"…"}`. |
+| `GET /custom-providers/{id}/logo` | The stored image with its own `Content-Type` and `Cache-Control: no-store`. Session-gated like every admin route, so the console's `<img>` rides the session cookie. `404` when the provider has no image. |
+| `DELETE /custom-providers/{id}/logo` | Clears `logo_image` from every key's config and deletes the file. Answers `{"ok":true}`. |
+
+### Additional names
+
+A provider — a fixed type or a custom provider — may answer to up to eight
+alternative model-ID prefixes. A request for `<name>/<model>` routes exactly
+like `<tag>/<model>`: same model resolution, capabilities and accounts, while
+the response echoes the name the client typed. The names are independent of
+model aliases and never appear in `/v1/models` or on the Models page. A name
+may not equal any provider's main prefix (its own included) or another
+provider's additional name, and a provider's main prefix may not equal an
+existing additional name — the save is refused with `400` instead of
+resolving a collision to a winner. Changing or removing a name changes what
+existing clients can call; the names live on the provider's page.
+
 ## Provider types
 
 | Route | Notes |
 |---|---|
-| `GET /provider-types` | The catalogue: type, label, description, kind (`llm` / `web_tool`), auth kind, the OAuth flow (`device` / `paste`) for OAuth types, `risk_notice` + `risk_notice_version` + the computed `risk_acknowledged`, form field descriptors, and the type's default capability pins. A `web_tool` type is a web-tool backend, not a chat provider. |
-| `GET /provider-types/{type}` | `{"settings": <blob or null>, "accounts":[…]}`. Each account carries `has_credential` (a presence probe — the secret itself never leaves the store), `enabled` (the pool switch) and, for the ollama.com types, `has_usage_cookie`. An unknown type is `404`, never an empty form. |
-| `PUT /provider-types/{type}/settings` | `{"settings": {…}}` — the type-wide shared settings every account of that type inherits (account fields win per key). Validated like an account config, plus a `model_prefix` uniqueness check across LLM types. Reloads providers *and* settings, because type settings may carry aliases. |
-| `POST /provider-types/{type}/accounts` | `{"name","api_key","config","usage_cookie"}`; the server mints the account ID. The name is required; an OAuth type refuses an API key and an API-key type requires one (an explicit empty `config` object is legal for a keyless local endpoint). `usage_cookie` is stored under its own token kind so rotating the API key never touches the scrape credential. Answers `{"account":{…}}`. |
+| `GET /provider-types` | The catalogue: type, tag, label, description, kind (`llm` / `web_tool`), auth kind, the OAuth flow (`device` / `paste`) for OAuth types, `risk_notice` + `risk_notice_version` + the computed `risk_acknowledged`, form field descriptors, and the type's default capability pins. `tag` is the type's fixed model-identity prefix (its synced models import as `<tag>/<model>`). A `web_tool` type is a web-tool backend, not a chat provider. `custom-openai` is deliberately absent: custom providers are created per endpoint through [their own routes](#custom-providers). |
+| `GET /provider-types/{type}` | `{"settings": <blob or null>, "accounts":[…]}`. Each account carries `has_credential` (a presence probe — the secret itself never leaves the store), `enabled` (the pool switch) and, for the ollama.com types, `has_usage_cookie`. An unknown type is `404`, never an empty form; a type hidden from the catalogue (custom-openai) is refused alike. |
+| `PUT /provider-types/{type}/settings` | `{"settings": {…}}` — the type-wide shared settings every account of that type inherits (account fields win per key). Validated like an account config. Reloads providers *and* settings, because type settings may carry aliases. The additional names are managed by their own route and survive a settings save. |
+| `PUT /provider-types/{type}/tag-names` | `{"tag_names":["…"]}` — the type's additional model-ID prefixes. Each name is shaped like a tag (lowercase letters, digits, hyphens, at most 64 characters), at most eight are allowed, and a name already used by another provider (its main prefix or one of its additional names) is `400`. The save reloads the live routing map, so the names resolve on the next request. See [additional names](#additional-names). |
+| `POST /provider-types/{type}/accounts` | `{"name","api_key","config","usage_cookie"}`; the server mints the account ID. The name is required; an OAuth type refuses an API key and an API-key type requires one (an explicit empty `config` object is legal for a keyless local endpoint); a type hidden from the catalogue is `404`. `usage_cookie` is stored under its own token kind so rotating the API key never touches the scrape credential. Answers `{"account":{…}}`. |
 
 ## Models
 
@@ -244,11 +284,21 @@ is their home, this one only describes the API that writes them.
 ## Provider config validation
 
 Every route that writes a provider config (account upsert, type settings,
-account creation) runs the same validator. It rejects unknown fields and
-trailing data, requires `base_url` for `custom-openai` and `issuer` for
-`codex-oauth`, refuses the other type's URL field, and validates
-`model_prefix` (lowercase letters, digits and hyphens, at most 64
-characters) and the alias map (both sides non-empty).
+account creation, custom-provider create/edit) runs the same validator. It
+rejects unknown fields and trailing data, requires `base_url` for
+`custom-openai` and `issuer` for `codex-oauth`, refuses the other type's URL
+field, and validates the alias map (both sides non-empty).
+`tag` and `logo` are `custom-openai` fields: the tag is the provider's model
+identity (its models import as `<tag>/<model>`); it is required on every
+`custom-openai` configuration and fixed once the provider
+is created, and it must be unique among custom providers, never equal a
+fixed type's tag, and never equal another provider's additional name; the
+logo is a short plain text mark (max 32 characters, no control characters).
+`logo_image` is the stored file name of the uploaded
+card image: server-written, a bare file name inside the data directory's
+`logos/` folder, never a client-chosen path. `tag_names` holds a provider's
+additional model-ID prefixes (any type): at most eight, each non-empty,
+tag-shaped and unique.
 
 Capability pins are limited to the seven known names — `streaming`, `tools`,
 `vision`, `web_search`, `web_fetch`, `code_execution`, `thinking` — and

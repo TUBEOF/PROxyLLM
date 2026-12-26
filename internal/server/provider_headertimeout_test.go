@@ -40,7 +40,7 @@ func TestServer_ProviderLoadHonorsUpstreamHeaderTimeoutKV(t *testing.T) {
 
 	if err := st.PutProvider(ctx, storage.Provider{
 		ID: "custom-hang", Type: "custom-openai", Name: "Custom Hang",
-		Config: json.RawMessage(`{"base_url":"` + ts.URL + `"}`),
+		Config: json.RawMessage(`{"base_url":"` + ts.URL + `","tag":"custom-hang"}`),
 	}); err != nil {
 		t.Fatalf("put provider: %v", err)
 	}

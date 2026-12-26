@@ -28,13 +28,13 @@ func TestServer_DisabledAccountLeavesTheRegistry(t *testing.T) {
 	// web-tool emulator.
 	if err := st.PutProvider(ctx, storage.Provider{
 		ID: "llm-a", Type: "custom-openai", Name: "LLM A",
-		Config: json.RawMessage(`{"base_url":"https://api.example.com/v1"}`),
+		Config: json.RawMessage(`{"base_url":"https://api.example.com/v1","tag":"llm-a"}`),
 	}); err != nil {
 		t.Fatalf("put llm-a: %v", err)
 	}
 	if err := st.PutProvider(ctx, storage.Provider{
 		ID: "llm-b", Type: "custom-openai", Name: "LLM B",
-		Config: json.RawMessage(`{"base_url":"https://api.example.com/v1"}`),
+		Config: json.RawMessage(`{"base_url":"https://api.example.com/v1","tag":"llm-b"}`),
 	}); err != nil {
 		t.Fatalf("put llm-b: %v", err)
 	}

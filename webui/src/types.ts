@@ -39,6 +39,9 @@ export interface ProviderTypeField {
 
 export interface ProviderType {
   type: string;
+  // The type's fixed model-identity prefix: its synced models import as
+  // "<tag>/<model>".
+  tag: string;
   label: string;
   description: string;
   // ADR-010: "llm" (routable chat models) or "web_tool" (emulator backend
@@ -65,6 +68,32 @@ export interface ProviderTypesResponse {
 export interface ProviderTypeDetailResponse {
   settings: unknown;
   accounts: Account[];
+}
+
+// Custom provider (one OpenAI-compatible endpoint per provider): the
+// settings live in the provider row's own config, its keys are provider rows
+// sharing the tag. GET/PUT /api/admin/custom-providers/{id}.
+export interface CustomProviderSettings {
+  endpoint: string;
+  tag: string;
+  // Alternative model-ID prefixes that route exactly like the tag (the
+  // dedicated tag-names route writes them; a settings save preserves them).
+  tag_names: string[] | null;
+  logo: string;
+  // The stored file name of the uploaded card image; empty when the provider
+  // shows the text logo or the default mark.
+  logo_image: string;
+  capabilities: Record<string, boolean>;
+}
+
+export interface CustomProviderDetailResponse {
+  provider: Provider;
+  settings: CustomProviderSettings;
+  accounts: Account[];
+}
+
+export interface CustomProviderCreatedResponse {
+  provider: Provider;
 }
 
 export interface Model {

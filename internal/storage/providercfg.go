@@ -187,14 +187,35 @@ func (s *Store) ListProvidersByProviderType(ctx context.Context, providerType st
 
 // DeleteProvider removes a provider together with its models and its
 // (encrypted) token rows in one transaction — no orphan rows, no credential
-// residue for a provider the operator removed. Missing rows are
+// residue for a provider the operator removed. When reassignTo names another
+// provider, the deleted row's model rows move to it in the same transaction:
+// a custom provider is a group of key rows sharing one tag, so a model
+// entered on one key belongs to the provider and outlives the key's delete.
+// A model ID the target already owns keeps the target's existing meaning if
+// it is synced (the upstream list refreshes it); a hand-entered row is the
+// operator's, so it wins and the target's duplicate goes. Missing rows are
 // ErrNotFound.
-func (s *Store) DeleteProvider(ctx context.Context, id string) error {
+func (s *Store) DeleteProvider(ctx context.Context, id, reassignTo string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if reassignTo != "" {
+		// Drop the target's row for an ID that is being moved: it is the
+		// same model identity, and the deleted row's version survives below.
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM models
+			WHERE provider_id = ? AND id IN (SELECT id FROM models WHERE provider_id = ?)`,
+			reassignTo, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE models SET provider_id = ? WHERE provider_id = ?`,
+			reassignTo, id); err != nil {
+			return err
+		}
+	}
 
 	// A provider may legitimately exist without a token row; the provider
 	// delete below decides the ErrNotFound outcome.
@@ -216,4 +237,85 @@ func (s *Store) DeleteProvider(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return tx.Commit()
+}
+
+// PutProviderTagExclusive upserts one provider row and reserves its
+// model-identity tag in the same transaction: a tag lives inside the
+// config blob, so a UNIQUE column cannot express it. The guard scans the
+// sibling rows of the same provider type inside one immediate transaction
+// — SQLite admits one writer at a time — and refuses a tag any of them
+// already carries (rows in exempt belong to the same provider group and
+// are skipped). Two parallel same-tag calls can therefore never both store
+// a row: the loser gets ErrConflict, never a silent duplicate.
+func (s *Store) PutProviderTagExclusive(ctx context.Context, p Provider, exempt map[string]bool) error {
+	if p.ID == "" {
+		return fmt.Errorf("provider without id: %w", ErrInvalid)
+	}
+	if p.Type == "" {
+		return fmt.Errorf("provider %s: missing type: %w", p.ID, ErrInvalid)
+	}
+	if err := rejectSecretConfig(p.Config); err != nil {
+		return err
+	}
+	if len(p.Config) == 0 {
+		p.Config = json.RawMessage("{}")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, config FROM providers WHERE type = ?`, p.Type)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id, cfg string
+		if err := rows.Scan(&id, &cfg); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if exempt[id] {
+			continue
+		}
+		var blob struct {
+			Tag string `json:"tag"`
+		}
+		if json.Unmarshal([]byte(cfg), &blob) != nil {
+			continue
+		}
+		if blob.Tag != "" && blob.Tag == effectiveTag(p.Config) {
+			_ = rows.Close()
+			return fmt.Errorf("storage: provider tag %q: %w", blob.Tag, ErrConflict)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO providers (id, type, name, config) VALUES (?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			type   = excluded.type,
+			name   = excluded.name,
+			config = excluded.config`,
+		p.ID, p.Type, p.Name, string(p.Config)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// effectiveTag reads the config blob's model-identity tag ("" when absent
+// or malformed — the guard then matches nothing).
+func effectiveTag(cfg json.RawMessage) string {
+	var blob struct {
+		Tag string `json:"tag"`
+	}
+	if json.Unmarshal(cfg, &blob) != nil {
+		return ""
+	}
+	return blob.Tag
 }

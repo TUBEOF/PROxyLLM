@@ -99,7 +99,10 @@ type HealthView struct {
 // except the OAuth device-flow registry: active flows are transient session
 // state (issuer-side, single-use authorization codes), never persisted.
 type AdminAPI struct {
-	store           *storage.Store
+	store *storage.Store
+	// logoDir is the store's data directory, where uploaded provider logos
+	// live (logoDir/logos). Derived from the store, not configured separately.
+	logoDir         string
 	reloadRouting   func()
 	reloadProviders func()
 	reloadSettings  func()
@@ -135,8 +138,13 @@ func NewAdminAPI(p AdminParams) *AdminAPI {
 	if now == nil {
 		now = func() int64 { return time.Now().Unix() }
 	}
+	logoDir := ""
+	if p.Store != nil {
+		logoDir = p.Store.DataDir()
+	}
 	return &AdminAPI{
 		store:           p.Store,
+		logoDir:         logoDir,
 		reloadRouting:   p.ReloadRouting,
 		reloadProviders: p.ReloadProviders,
 		reloadSettings:  p.ReloadSettings,
@@ -170,10 +178,25 @@ func (a *AdminAPI) Handler() http.Handler {
 	mux.Handle("GET /api/admin/provider-types", a.sessions.RequireAdmin(http.HandlerFunc(a.listProviderTypes)))
 	mux.Handle("GET /api/admin/provider-types/{type}", a.sessions.RequireAdmin(http.HandlerFunc(a.getProviderType)))
 	mux.Handle("PUT /api/admin/provider-types/{type}/settings", a.sessions.RequireAdmin(http.HandlerFunc(a.putProviderTypeSettings)))
+	mux.Handle("PUT /api/admin/provider-types/{type}/tag-names", a.sessions.RequireAdmin(http.HandlerFunc(a.putProviderTypeTagNames)))
 	mux.Handle("POST /api/admin/provider-types/{type}/accounts", a.sessions.RequireAdmin(http.HandlerFunc(a.postProviderTypeAccount)))
 	mux.Handle("GET /api/admin/providers", a.sessions.RequireAdmin(http.HandlerFunc(a.listProviders)))
 	mux.Handle("PUT /api/admin/providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.putProvider)))
 	mux.Handle("DELETE /api/admin/providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.deleteProvider)))
+	// Custom providers: one OpenAI-compatible endpoint per provider, its
+	// keys grouped by tag. The endpoint lives in the row's own config — no
+	// shared type settings are written here.
+	mux.Handle("POST /api/admin/custom-providers", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProvider)))
+	mux.Handle("GET /api/admin/custom-providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.getCustomProvider)))
+	mux.Handle("PUT /api/admin/custom-providers/{id}", a.sessions.RequireAdmin(http.HandlerFunc(a.putCustomProvider)))
+	mux.Handle("PUT /api/admin/custom-providers/{id}/tag-names", a.sessions.RequireAdmin(http.HandlerFunc(a.putCustomProviderTagNames)))
+	mux.Handle("POST /api/admin/custom-providers/{id}/accounts", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProviderAccount)))
+	// The provider's card image: uploaded as JSON+base64 (the CSRF layer
+	// admits application/json only on mutations), stored in the data
+	// directory and served back through the same session gate.
+	mux.Handle("POST /api/admin/custom-providers/{id}/logo", a.sessions.RequireAdmin(http.HandlerFunc(a.postCustomProviderLogo)))
+	mux.Handle("GET /api/admin/custom-providers/{id}/logo", a.sessions.RequireAdmin(http.HandlerFunc(a.getCustomProviderLogo)))
+	mux.Handle("DELETE /api/admin/custom-providers/{id}/logo", a.sessions.RequireAdmin(http.HandlerFunc(a.deleteCustomProviderLogo)))
 	// OAuth device flow: start surfaces the operator pair
 	// (user_code + verification URL); poll performs ONE issuer round trip
 	// per call, throttled to the issuer interval. There is deliberately NO
@@ -196,7 +219,7 @@ func (a *AdminAPI) Handler() http.Handler {
 
 	// Model IDs are prefixed routing identities (model
 	// identity, "ollamacloud/glm-5.3") — the {id...} wildcard captures the
-	// full multi-segment ID (legacy unprefixed IDs match it too). The test
+	// full multi-segment ID. The test
 	// route puts the ID last ({...} wildcards must end the pattern).
 	mux.Handle("GET /api/admin/models", a.sessions.RequireAdmin(http.HandlerFunc(a.listModels)))
 	mux.Handle("PUT /api/admin/models/{id...}", a.sessions.RequireAdmin(http.HandlerFunc(a.putModel)))
@@ -513,21 +536,76 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "config is not valid JSON")
 		return
 	}
-	// Canonical provider types + URL/issuer validation incl. the
-	// private-address SSRF guard — against the MERGED config (type
-	// settings overlaid by the account's own), the same shape
-	// construction builds from. An edit whose config blob is empty (the
-	// console edit form's body) keeps the STORED own config: name,
-	// credential and cookie are its only fields.
+	// The row lookup comes first: the type-edit guard and a custom
+	// provider's tag rebuild both read the stored row.
+	existing, err := a.store.GetProvider(r.Context(), id)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		writeStoreError(w, err)
+		return
+	}
+	// A provider's type is not an editable field: the credential shape,
+	// model rows and constructor all depend on it. Re-typing an account
+	// would carry the old OAuth/API key to the new base URL and leave the
+	// old model rows behind; delete and recreate instead.
+	if err == nil && existing.Type != req.Type {
+		writeError(w, http.StatusBadRequest, "provider type cannot be changed; delete and recreate the account")
+		return
+	}
 	own := req.Config
 	if len(own) == 0 || string(own) == "{}" {
-		if existing, err := a.store.GetProvider(r.Context(), id); err == nil {
+		if err == nil {
 			own = existing.Config
 		}
 		if len(own) == 0 {
 			own = json.RawMessage("{}")
 		}
 	}
+	// A custom provider's tag is its model identity: like the type, it is not
+	// an editable field. A config blob carrying a different tag is refused; a
+	// blob that does not name it keeps the row's stored tag.
+	if err == nil && existing.Type == ProviderTypeCustomOpenAI {
+		var stored struct {
+			Tag       string   `json:"tag"`
+			TagNames  []string `json:"tag_names"`
+			LogoImage string   `json:"logo_image"`
+		}
+		var submitted struct {
+			Tag string `json:"tag"`
+		}
+		_ = json.Unmarshal(existing.Config, &stored)
+		_ = json.Unmarshal(own, &submitted)
+		switch {
+		case submitted.Tag != "" && submitted.Tag != stored.Tag:
+			writeError(w, http.StatusBadRequest, "tag cannot be changed after the provider is created")
+			return
+		case submitted.Tag == "" && stored.Tag != "":
+			var blob map[string]json.RawMessage
+			if err := json.Unmarshal(own, &blob); err == nil && blob != nil {
+				tag, _ := json.Marshal(stored.Tag)
+				blob["tag"] = tag
+				if merged, err := json.Marshal(blob); err == nil {
+					own = merged
+				}
+			}
+		}
+		// Additional names and the uploaded logo have their own routes: a
+		// blob that omits them keeps the stored values, an explicitly empty
+		// list or reference clears them.
+		var keys map[string]json.RawMessage
+		if json.Unmarshal(own, &keys) == nil {
+			if _, ok := keys["tag_names"]; !ok && len(stored.TagNames) > 0 {
+				if merged, merr := withTagNames(own, stored.TagNames); merr == nil {
+					own = merged
+				}
+			}
+			if _, ok := keys["logo_image"]; !ok && stored.LogoImage != "" {
+				if merged, merr := withLogoImage(own, stored.LogoImage); merr == nil {
+					own = merged
+				}
+			}
+		}
+	}
+	var cfg ProviderConfig
 	if settings, err := a.store.GetProviderTypeSettings(r.Context()); err != nil {
 		writeStoreError(w, err)
 		return
@@ -537,28 +615,48 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, merr.Error())
 			return
 		}
-		if _, err := ParseProviderConfig(req.Type, merged); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		var perr error
+		cfg, perr = ParseProviderConfig(req.Type, merged)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, perr.Error())
 			return
+		}
+	}
+	// A custom provider's tag is a model-identity namespace, so the generic
+	// save route runs the collision checks the custom-provider form runs —
+	// fixed-type tags, other custom providers' tags, additional names of
+	// other providers — for the tag and, equally, for a submitted
+	// additional-names list.
+	if req.Type == ProviderTypeCustomOpenAI {
+		exempt := map[string]bool{}
+		if err == nil {
+			if group, gerr := a.customProviderGroup(r.Context(), *existing); gerr == nil {
+				for _, member := range group {
+					exempt[member.ID] = true
+				}
+			}
+		}
+		if cerr := a.ensureCustomTagFree(r.Context(), cfg.Tag, exempt); cerr != nil {
+			writeError(w, http.StatusBadRequest, cerr.Error())
+			return
+		}
+		taken, terr := a.takenTagNames(r.Context(), cfg.Tag)
+		if terr != nil {
+			writeStoreError(w, terr)
+			return
+		}
+		for _, name := range cfg.TagNames {
+			if where, ok := taken[name]; ok {
+				writeError(w, http.StatusBadRequest,
+					fmt.Sprintf("additional name %q is already used by %s", name, where))
+				return
+			}
 		}
 	}
 	// A usage cookie on a type that never reads it would be a credential
 	// stored for nothing: only the ollama.com account types carry one.
 	if req.UsageCookie != nil && *req.UsageCookie != "" && !allowsUsageCookie(req.Type) {
 		writeError(w, http.StatusBadRequest, usageCookieRefusal)
-		return
-	}
-	// A provider's type is not an editable field: the credential shape,
-	// model rows and constructor all depend on it. Re-typing an account
-	// would carry the old OAuth/API key to the new base URL and leave the
-	// old model rows behind; delete and recreate instead.
-	existing, err := a.store.GetProvider(r.Context(), id)
-	if err != nil && !errors.Is(err, storage.ErrNotFound) {
-		writeStoreError(w, err)
-		return
-	}
-	if err == nil && existing.Type != req.Type {
-		writeError(w, http.StatusBadRequest, "provider type cannot be changed; delete and recreate the account")
 		return
 	}
 	if err := a.store.PutProvider(r.Context(), storage.Provider{
@@ -612,15 +710,36 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) deleteProvider(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteProvider(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	// A custom provider's uploaded image lives on disk: when the last row of
+	// the group goes, its file goes with it.
+	logoName := a.lastCustomProviderLogoName(r.Context(), id)
+	// A custom provider is a group of key rows sharing one tag; a model
+	// entered on one key belongs to the provider, not the key. When a
+	// remaining row keeps the group, the delete moves the model rows to it
+	// (same transaction, storage side). Deleting a group's last row cascades
+	// its models, like every other provider type.
+	reassignTo := ""
+	if row, err := a.store.GetProvider(r.Context(), id); err == nil && row.Type == ProviderTypeCustomOpenAI {
+		if group, gerr := a.customProviderGroup(r.Context(), *row); gerr == nil {
+			for _, member := range group {
+				if member.ID != id {
+					reassignTo = member.ID
+					break
+				}
+			}
+		}
+	}
+	if err := a.store.DeleteProvider(r.Context(), id, reassignTo); err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	a.removeProviderLogo(logoName)
 	// A deleted provider's active flow dies with it — the SPA cannot poll a
 	// ghost.
 	a.oauthMu.Lock()
-	delete(a.oauthFlows, r.PathValue("id"))
-	delete(a.pasteFlows, r.PathValue("id"))
+	delete(a.oauthFlows, id)
+	delete(a.pasteFlows, id)
 	a.oauthMu.Unlock()
 	// DeleteProvider cascades models + tokens, so the live registry must
 	// drop the provider too (deletes take effect without
@@ -859,10 +978,13 @@ func (a *AdminAPI) oauthPoll(w http.ResponseWriter, r *http.Request) {
 // change.
 func (a *AdminAPI) listProviderTypes(w http.ResponseWriter, r *http.Request) {
 	acks := a.riskAcks(r.Context())
-	types := make([]providerTypeDesc, len(providerTypes))
-	copy(types, providerTypes)
-	for i := range types {
-		types[i].RiskAcknowledged = acks[types[i].Type]
+	types := make([]providerTypeDesc, 0, len(providerTypes))
+	for _, pt := range providerTypes {
+		if pt.Hidden {
+			continue
+		}
+		pt.RiskAcknowledged = acks[pt.Type]
+		types = append(types, pt)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"types": types})
 }
@@ -921,7 +1043,11 @@ func (a *AdminAPI) riskAck(w http.ResponseWriter, r *http.Request) {
 // server does not know.
 func (a *AdminAPI) getProviderType(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
-	if _, ok := providerTypeByID(typ); !ok {
+	desc, ok := providerTypeByID(typ)
+	// A type hidden from the catalog (a custom provider is created through
+	// its own form) is not a console-manageable resource either: an account
+	// reached through the type surface could not be repaired in the console.
+	if !ok || desc.Hidden {
 		writeError(w, http.StatusNotFound, "unknown provider type")
 		return
 	}
@@ -962,11 +1088,10 @@ func (a *AdminAPI) getProviderType(w http.ResponseWriter, r *http.Request) {
 // putProviderTypeSettings validates and persists one type's shared
 // settings. The per-type parse runs the write-path validation (URL shape +
 // private-address SSRF guard) — type settings are provider config like any
-// other. A model prefix must be unique across types: two types sharing a
-// prefix would collide their model identities. A successful save reloads
-// the live provider set (construction overlays type settings with account
-// config, server/providers.go) and the live alias map (type aliases merge
-// into the router — see server.loadModelAliases).
+// other. A successful save reloads the live provider set (construction
+// overlays type settings with account config, server/providers.go) and the
+// live alias map (type aliases merge into the router — see
+// server.loadModelAliases).
 func (a *AdminAPI) putProviderTypeSettings(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
 	if _, ok := providerTypeByID(typ); !ok {
@@ -983,18 +1108,29 @@ func (a *AdminAPI) putProviderTypeSettings(w http.ResponseWriter, r *http.Reques
 	if len(req.Settings) == 0 {
 		req.Settings = json.RawMessage("{}")
 	}
-	parsed, err := ParseProviderConfig(typ, req.Settings)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := a.validateModelPrefix(r.Context(), typ, parsed.ModelPrefix); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	settings, err := a.store.GetProviderTypeSettings(r.Context())
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	// The extra names have their own route and the settings form does not
+	// carry them: preserve the stored list so a settings save cannot wipe it.
+	var submitted map[string]json.RawMessage
+	if json.Unmarshal(req.Settings, &submitted) == nil {
+		if _, ok := submitted["tag_names"]; !ok {
+			var stored struct {
+				TagNames []string `json:"tag_names"`
+			}
+			_ = json.Unmarshal(settings[typ], &stored)
+			if len(stored.TagNames) > 0 {
+				if merged, merr := withTagNames(req.Settings, stored.TagNames); merr == nil {
+					req.Settings = merged
+				}
+			}
+		}
+	}
+	if _, err := ParseProviderConfig(typ, req.Settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	settings[typ] = req.Settings
@@ -1013,46 +1149,6 @@ func (a *AdminAPI) putProviderTypeSettings(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// validateModelPrefix enforces prefix uniqueness across types: a prefix is
-// a model-identity namespace, and two types claiming the same one would
-// collide their synced model IDs at the next sync. The type's own current
-// value is exempt (an unchanged prefix must not trip its own check).
-func (a *AdminAPI) validateModelPrefix(ctx context.Context, typ, prefix string) error {
-	if prefix == "" {
-		return nil
-	}
-	settings, err := a.store.GetProviderTypeSettings(ctx)
-	if err != nil {
-		return err
-	}
-	// The type string itself is reserved per type by construction — the
-	// default. A custom prefix colliding with another type's STRING is a
-	// future ID collision too (that type's default-prefixed models).
-	for _, other := range providerTypes {
-		if other.Type == typ || other.Kind != KindLLM {
-			continue
-		}
-		if prefix == other.Type {
-			return errors.New("model_prefix " + prefix + " collides with the type string of " + other.Type)
-		}
-	}
-	for otherTyp, blob := range settings {
-		if otherTyp == typ {
-			continue
-		}
-		var otherCfg struct {
-			ModelPrefix string `json:"model_prefix"`
-		}
-		if len(blob) == 0 || json.Unmarshal(blob, &otherCfg) != nil {
-			continue
-		}
-		if otherCfg.ModelPrefix != "" && otherCfg.ModelPrefix == prefix {
-			return errors.New("model_prefix " + prefix + " is already used by type " + otherTyp)
-		}
-	}
-	return nil
-}
-
 // postProviderTypeAccount creates one account (providers row) of a type —
 // the form path of the provider settings page. The server mints the ID
 // (operator-supplied IDs are a footgun: they collide with type strings and
@@ -1063,7 +1159,10 @@ func (a *AdminAPI) validateModelPrefix(ctx context.Context, typ, prefix string) 
 func (a *AdminAPI) postProviderTypeAccount(w http.ResponseWriter, r *http.Request) {
 	typ := r.PathValue("type")
 	desc, ok := providerTypeByID(typ)
-	if !ok {
+	// A type hidden from the catalog has no console-managed forms either: an
+	// account created here (no tag, no endpoint of its own, nothing the type
+	// settings could fill) is dead state the console cannot repair.
+	if !ok || desc.Hidden {
 		writeError(w, http.StatusNotFound, "unknown provider type")
 		return
 	}
