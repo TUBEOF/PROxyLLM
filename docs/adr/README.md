@@ -37,7 +37,7 @@ the architecture as it stands; the identifier and the file name stay.
 | [ADR-026](ADR-026-webui-connect.md) | Console "Connect a CLI": key dialog, wizard step and a lazy `/connect` page | Accepted |
 | [ADR-027](ADR-027-ci-extensions.md) | CI extensions: ShellCheck, OpenAPI contract gate, spec-sync cells, testcontainers MockServer | Accepted |
 | [ADR-028](ADR-028-golden-update.md) | Golden fixture update workflow: `GOLDEN_UPDATE=1` locally, CI always fails with a diff | Accepted |
-| [ADR-029](ADR-029-versioning-v2.md) | Versioning and release policy: SemVer, migration page, maintainer-owned publish | Accepted |
+| [ADR-029](ADR-029-versioning.md) | Versioning and release policy: SemVer from v0.1.0, immutable releases, maintainer-owned tag | Accepted |
 | [ADR-030](ADR-030-installer-single-pass-flow.md) | Installer single-pass flow: arrow-key menus, remembered choices, inline verify | Accepted |
 
 ADR template: [TEMPLATE.md](TEMPLATE.md)
