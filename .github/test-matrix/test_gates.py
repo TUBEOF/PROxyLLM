@@ -24,6 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_manifest
 import check_cli_manifest
+import check_cli_versions
+import check_tool_versions
 import cli_plain
 
 
@@ -93,6 +95,66 @@ class CheckCLIManifestTests(unittest.TestCase):
 
     def test_shard_missing_from_workflow_is_rejected(self) -> None:
         self.assertTrue(check_cli_manifest.validate(self.manifest(), {"answer"}, ""))
+
+
+class VersionBumpGateTests(unittest.TestCase):
+    """The daily version check refuses an incomplete bump pull request: the
+    adapter pin and the matrix install cell must both carry the new version.
+    A matrix that still installs the old CLI would test the wrong binary."""
+
+    workflow = 'run: npm install -g "@openai/codex@${CODEX_VERSION}"'
+
+    def adapter(self, tested: str) -> str:
+        return json.dumps({"tested": tested,
+                           "install": f"npm install -g @openai/codex@{tested}"})
+
+    def test_pr_without_the_version_change_is_rejected(self) -> None:
+        problems = check_cli_versions.incomplete_bump(
+            self.adapter("0.166.0"), self.workflow, "@openai/codex", "0.167.0")
+        self.assertTrue(problems)
+
+    def test_matrix_cell_on_the_old_version_is_rejected(self) -> None:
+        problems = check_cli_versions.incomplete_bump(
+            self.adapter("0.167.0"), 'run: npm install -g "@openai/codex@0.166.0"',
+            "@openai/codex", "0.167.0")
+        self.assertTrue(problems)
+
+    def test_complete_bump_passes(self) -> None:
+        problems = check_cli_versions.incomplete_bump(
+            self.adapter("0.167.0"), self.workflow, "@openai/codex", "0.167.0")
+        self.assertEqual(problems, [])
+
+
+class ToolFindingGateTests(unittest.TestCase):
+    """The tool version check refuses an issue nobody could act on: it must
+    name the upstream release and every pinned location with its version."""
+
+    def finding(self, pins: list[check_tool_versions.Pin] | None = None) -> check_tool_versions.Finding:
+        return check_tool_versions.Finding(
+            check_tool_versions.TOOLS[0], "1.28.0",
+            [check_tool_versions.Pin("go.mod", "1.27.3"),
+             check_tool_versions.Pin("docker/Dockerfile", "1.27.4")]
+            if pins is None else pins)
+
+    def test_complete_finding_passes(self) -> None:
+        finding = self.finding()
+        body = check_tool_versions.issue_body(finding)
+        self.assertEqual(check_tool_versions.incomplete_finding(finding, body), [])
+
+    def test_finding_without_a_pinned_version_is_rejected(self) -> None:
+        finding = self.finding()
+        body = check_tool_versions.issue_body(finding).replace("1.27.3", "")
+        self.assertTrue(check_tool_versions.incomplete_finding(finding, body))
+
+    def test_finding_without_a_location_is_rejected(self) -> None:
+        finding = self.finding()
+        body = check_tool_versions.issue_body(finding).replace("docker/Dockerfile", "")
+        self.assertTrue(check_tool_versions.incomplete_finding(finding, body))
+
+    def test_finding_without_any_pin_is_rejected(self) -> None:
+        finding = self.finding(pins=[])
+        body = check_tool_versions.issue_body(finding)
+        self.assertTrue(check_tool_versions.incomplete_finding(finding, body))
 
 
 class Fault529GateTests(unittest.TestCase):
