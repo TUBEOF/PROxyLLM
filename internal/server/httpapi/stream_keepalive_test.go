@@ -224,7 +224,7 @@ func TestStreamKeepalive_UpstreamPingRelayedInOrder(t *testing.T) {
 		upstreamInterval = 30 * time.Millisecond
 		proxyInterval    = 500 * time.Millisecond
 	)
-	e, _ := newSimEnv(t, streamsim.Config{TTFT: ttft, KeepaliveInterval: upstreamInterval},
+	e, simURL := newSimEnv(t, streamsim.Config{TTFT: ttft, KeepaliveInterval: upstreamInterval},
 		"long_ttft_keepalive", proxyInterval)
 	resp, start := e.openTimed(t, context.Background(), "/v1/messages",
 		fmt.Sprintf(anthropicStreamBody, "long_ttft_keepalive"))
@@ -234,17 +234,43 @@ func TestStreamKeepalive_UpstreamPingRelayedInOrder(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	chunks, raw := readTimedBody(t, resp, start)
 	pingTimes := patternTimes(chunks, "event: ping")
-	if len(pingTimes) < 3 || len(pingTimes) > 6 {
-		t.Fatalf("relayed upstream pings = %d, want the upstream's cadence (3..6); body %s", len(pingTimes), raw)
-	}
 	msgStart := strings.Index(raw, "event: message_start")
 	content := strings.Index(raw, "event: content_block_start")
 	if msgStart < 0 || content < 0 || content <= msgStart {
 		t.Fatalf("expected message_start before content_block_start: %s", raw)
 	}
-	firstPing := strings.Index(raw, "event: ping")
-	if firstPing <= msgStart || firstPing >= content {
-		t.Errorf("upstream ping out of order: message_start=%d ping=%d content=%d", msgStart, firstPing, content)
+	// Every upstream keepalive must arrive, between message_start and the
+	// first content, in the upstream's own cadence — this is a relay of the
+	// upstream pings, not a proxy-generated substitute (the proxy's own
+	// interval is far longer than this wait).
+	upstreamPings := 0
+	for _, rec := range simRequests(t, simURL) {
+		if rec.Scenario != "long_ttft_keepalive" {
+			continue
+		}
+		for _, ev := range rec.Events {
+			if ev.Kind == "keepalive" {
+				upstreamPings++
+			}
+		}
+	}
+	if upstreamPings < 3 {
+		t.Fatalf("simulator recorded %d keepalives, want >= 3", upstreamPings)
+	}
+	if len(pingTimes) != upstreamPings {
+		t.Fatalf("relayed pings = %d, upstream sent %d; body %s", len(pingTimes), upstreamPings, raw)
+	}
+	if n := strings.Count(raw[:msgStart], "event: ping"); n != 0 {
+		t.Errorf("%d pings before message_start: %s", n, raw)
+	}
+	if n := strings.Count(raw[content:], "event: ping"); n != 0 {
+		t.Errorf("%d pings after content started: %s", n, raw)
+	}
+	for i := 1; i < len(pingTimes); i++ {
+		gap := pingTimes[i] - pingTimes[i-1]
+		if gap < upstreamInterval/4 || gap > 12*upstreamInterval {
+			t.Errorf("relayed ping gap %v, want the upstream cadence around %v", gap, upstreamInterval)
+		}
 	}
 	if gap := pingTimes[0]; gap < upstreamInterval/2 {
 		t.Errorf("first upstream ping after %v, want around %v", gap, upstreamInterval)
@@ -347,8 +373,11 @@ func TestStreamKeepalive_OllamaStaysValidNDJSON(t *testing.T) {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, raw := readTimedBody(t, resp, start)
-	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+	chunks, raw := readTimedBody(t, resp, start)
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	var contentAt time.Duration
+	foundContent, foundDone := false, false
+	for _, line := range lines {
 		if line == "" {
 			continue
 		}
@@ -356,6 +385,34 @@ func TestStreamKeepalive_OllamaStaysValidNDJSON(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &obj); err != nil {
 			t.Errorf("non-JSON NDJSON line from keepalive: %q (%v)", line, err)
 		}
+		if msg, ok := obj["message"].(map[string]any); ok && msg["content"] == "hi" {
+			foundContent = true
+		}
+		if obj["done"] == true {
+			foundDone = true
+			if obj["done_reason"] != "stop" {
+				t.Errorf("done_reason = %v, want stop", obj["done_reason"])
+			}
+		}
+	}
+	if !foundContent || !foundDone {
+		t.Fatalf("NDJSON missing content/done (content=%v done=%v): %s", foundContent, foundDone, raw)
+	}
+	if len(lines) != 3 {
+		t.Errorf("NDJSON lines = %d, want framing + content + done (no keepalive line): %s", len(lines), raw)
+	}
+	// The silence between the framing line and the delayed content must carry
+	// no bytes: Ollama's wire has no comment/keepalive channel (negative
+	// control for the no-emission contract; this path already emitted nothing
+	// before the keepalive work).
+	for _, c := range chunks {
+		if strings.Contains(c.s, `"content":"hi"`) {
+			contentAt = c.at
+			break
+		}
+	}
+	if contentAt > 0 && contentAt < 100*time.Millisecond {
+		t.Errorf("content arrived at %v, want the 120ms upstream delay with no keepalive bytes in between", contentAt)
 	}
 }
 
@@ -410,6 +467,62 @@ func TestStreamKeepalive_ErrorBeforeAndAfterHeaders(t *testing.T) {
 			t.Errorf("a failed stream must not end with message_stop: %s", raw)
 		}
 	})
+}
+
+// A slow upstream failure — a 429 or 529 that answers only after the
+// keepalive committed the stream — cannot become an HTTP error status
+// anymore: the client sees HTTP 200, keepalives, and the surface's terminal
+// stream error event, with no Retry-After header on the committed response.
+func TestStreamKeepalive_SlowRateLimitAfterCommitBecomesStreamError(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		retry    string
+		wireType string
+		message  string
+	}{
+		{name: "429", status: http.StatusTooManyRequests, retry: "1", wireType: "rate_limit_error", message: "rate limited, retry later"},
+		{name: "529", status: 529, wireType: "server_error", message: "overloaded"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnvWithKeepalive(t, 20*time.Millisecond)
+			errBody := fmt.Sprintf(`{"error":{"message":%q,"type":%q}}`, tc.message, tc.wireType)
+			// The executor's per-provider retry budget is 3 attempts; each
+			// attempt withholds its headers past the first keepalive tick.
+			for i := 0; i < 3; i++ {
+				e.mock.Enqueue(mockprovider.NewScript().
+					WithholdHeaders(80*time.Millisecond).
+					Fail(tc.status, errBody, tc.retry))
+			}
+			resp, start := e.openTimed(t, context.Background(), "/v1/messages",
+				fmt.Sprintf(anthropicStreamBody, "gpt-5"))
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200 after the stream committed", resp.StatusCode)
+			}
+			if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+				t.Errorf("Content-Type = %q, want text/event-stream", ct)
+			}
+			if ra := resp.Header.Get("Retry-After"); ra != "" {
+				t.Errorf("Retry-After = %q after commit, want none", ra)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			_, raw := readTimedBody(t, resp, start)
+			errIdx := strings.Index(raw, "event: error")
+			if errIdx < 0 {
+				t.Fatalf("slow %d became no stream error event: %s", tc.status, raw)
+			}
+			if !strings.Contains(raw[:errIdx], "event: ping") {
+				t.Errorf("keepalive did not precede the slow %d error event: %s", tc.status, raw)
+			}
+			if !strings.Contains(raw[errIdx:], tc.wireType) || !strings.Contains(raw[errIdx:], tc.message) {
+				t.Errorf("error event lost type/message for slow %d: %s", tc.status, raw)
+			}
+			if strings.Contains(raw, "event: message_stop") {
+				t.Errorf("a failed stream must not end with message_stop: %s", raw)
+			}
+		})
+	}
 }
 
 // A client that disconnects while the upstream is still withholding headers

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -683,5 +684,48 @@ func TestWSConn_KeepalivePingFrame(t *testing.T) {
 		t.Fatalf("no WebSocket Ping frame: Comment returned %v", err)
 	case <-ctx.Done():
 		t.Fatal("no WebSocket Ping frame within the deadline")
+	}
+}
+
+// TestResponsesWS_KeepalivePingDuringSilence: in a live response turn the
+// shared relay emits ir.Ping while the upstream is silent; over WebSocket
+// that becomes a Ping frame, and a client that answers the Pong keeps the
+// turn alive to response.completed.
+func TestResponsesWS_KeepalivePingDuringSilence(t *testing.T) {
+	e := newEnvWithKeepalive(t, 20*time.Millisecond)
+	opening := `data: {"id":"c1","object":"chat.completion.chunk","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}` + "\n\n"
+	rest := `data: {"id":"c1","object":"chat.completion.chunk","model":"gpt-5","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}` + "\n\n" +
+		`data: [DONE]` + "\n\n"
+	e.mock.Enqueue(mockprovider.NewScript().SSEFrames(opening).Delay(120 * time.Millisecond).SSEFrames(rest))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var pings atomic.Int64
+	wsURL := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/responses"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + e.key}},
+		OnPingReceived: func(context.Context, []byte) bool {
+			pings.Add(1)
+			return true // auto-Pong so the server's Ping does not stall
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+	frame := `{"type":"response.create","model":"gpt-5","input":"Hello","stream":true}`
+	if err := conn.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	events, _ := readWSEvents(t, ctx, conn)
+	if got := joinedTextDeltas(events); !strings.Contains(got, "hi") {
+		t.Errorf("relayed text = %q, want hi", got)
+	}
+	if last := lastEvent(events); last == nil || last["type"] != "response.completed" {
+		t.Fatalf("last event = %v, want response.completed", last)
+	}
+	if pings.Load() < 1 {
+		t.Error("no WebSocket Ping frame reached the client during the upstream silence")
 	}
 }

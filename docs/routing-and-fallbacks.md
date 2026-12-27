@@ -581,15 +581,20 @@ WebSocket Ping frame on the Responses WebSocket transport. The native Ollama
 NDJSON wire has no documented keepalive event or comment channel, so nothing
 is emitted there and every line stays valid NDJSON.
 
-The response headers commit together with the first wire frame — the first
-upstream event or the first idle keepalive — so a client sees the stream open
-even while the upstream withholds its own response headers. The boundary
-also fixes the error shape: a dispatch failure that arrives before any frame
-is committed keeps its HTTP error status, while a failure after the commit
-goes out as the surface's terminal stream error event (HTTP 200, because the
-status is already on the wire). Upstream `ping` events and SSE comments are
-relayed in order and reset the idle timer; the timer stops at the terminal
-event, so no keepalive follows it.
+The exact commit rule: the stream status and headers are written and flushed
+immediately before the first encoded wire frame, or on the first keepalive
+tick when no upstream frame has arrived — so a client sees response headers
+even while the upstream withholds its own. On the Ollama NDJSON surface that
+keepalive tick encodes to no bytes, but it still commits and flushes the
+headers. The commit boundary also fixes the error shape: a dispatch failure
+that arrives before the commit keeps its HTTP error status (including a
+429/529 and its `Retry-After` header); once the commit happened, HTTP 200 is
+already on the wire, so any later failure — including a slow 429/529 that
+answers only after the first keepalive tick — goes out as the surface's
+terminal stream error event, and no HTTP error status or `Retry-After`
+header can follow. Upstream `ping` events and SSE comments are relayed in
+order and reset the idle timer; the timer stops at the terminal event, so no
+keepalive follows it.
 
 ## Failover semantics
 

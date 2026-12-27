@@ -214,10 +214,12 @@ its idle watchdog (300 seconds on a custom base URL, with a 5-minute body
 idle timeout counting the wait for headers), and `ping` events count as
 bytes (checked 2026-12-27:
 [Claude Code network configuration](https://code.claude.com/docs/en/network-config)).
-PROxyLLM therefore commits the stream headers at the first frame and emits
-an Anthropic `ping` on `/v1/messages` every 10 seconds
-(`ExecutorConfig.KeepaliveInterval`) while the upstream is silent — including
-while it withholds its own response headers during a long first-token wait.
+PROxyLLM therefore commits the stream headers immediately before the first
+wire frame or on the first idle keepalive tick, and emits an Anthropic `ping`
+on `/v1/messages` every 10 seconds (`ExecutorConfig.KeepaliveInterval`) while
+the upstream is silent — including while it withholds its own response
+headers during a long first-token wait. A failure that answers after that
+commit is a terminal `event: error` over HTTP 200, not an HTTP error status.
 Upstream pings are relayed in order, and no keepalive follows the terminal
 event. See
 [stream liveness](routing-and-fallbacks.md#stream-liveness-and-early-headers).
