@@ -64,6 +64,7 @@ async function stubWizard(page: import('@playwright/test').Page) {
     if (path === '/api/admin/onboarding' && method === 'GET') {
       return ok({
         needs_setup: needsSetup,
+        has_state: true,
         state: { version: 1, completed, dismissed, completed_at: dismissed ? 1 : 0 },
         counts: {
           providers: completed.includes('provider') ? 1 : 0,
@@ -208,6 +209,9 @@ test('Skip for now dismisses the wizard without claiming completion', async ({ p
   const captured = await stubWizard(page);
   await page.goto('/setup');
   await page.getByRole('button', { name: 'Skip for now' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Skip setup?');
+  await dialog.getByRole('button', { name: 'Skip setup' }).click();
   await expect(page).toHaveURL('/');
   const put = captured.filter((c) => c.path === '/api/admin/onboarding').at(-1);
   expect(JSON.stringify(put?.body)).toContain('"dismissed":true');
@@ -263,4 +267,141 @@ test('the connect step is reachable from the step rail without a key', async ({ 
   await rail.getByRole('button', { name: 'Connect a CLI' }).click();
   await expect(page.getByRole('heading', { name: 'Connect a CLI' })).toBeVisible();
   await expect(page.locator('.connect-snippet pre').first()).toContainText('pk_...');
+});
+
+// The server has no endpoint that reports whether an onboarding entry
+// exists for a signed-out caller, so the fixture's control route clears the
+// KV entry first and the seeded state is restored through the admin API.
+const SEEDED_STEPS = ['provider', 'web_tools', 'fallbacks', 'routing', 'key', 'done'];
+
+// Mutations need the CSRF token the server re-issues on authenticated
+// responses; page.request does not run the SPA's api client.
+async function adminToken(page: import('@playwright/test').Page): Promise<string> {
+  const probe = await page.request.get('/api/admin/providers');
+  const token = probe.headers()['x-csrf-token'];
+  if (!token) throw new Error('missing CSRF token on the authenticated response');
+  return token;
+}
+
+async function restoreSeededOnboarding(page: import('@playwright/test').Page): Promise<void> {
+  // Clear first: a terminal state refuses the transition back to progress.
+  await page.request.post('/__fixture__/onboarding/clear');
+  const probe = await page.request.get('/api/admin/onboarding');
+  await page.request.put('/api/admin/onboarding', {
+    headers: { 'X-CSRF-Token': probe.headers()['x-csrf-token'] ?? '' },
+    data: {
+      version: 1,
+      completed: SEEDED_STEPS,
+      dismissed: false,
+      completed_at: 0,
+    },
+  });
+}
+
+// The shared fixture store is left as seeded for the specs that follow.
+test('TestOnboarding_StartsAfterFirstSignIn', async ({ page, request }) => {
+  await request.post('/__fixture__/onboarding/clear');
+  try {
+    await login(page);
+    await expect(page).toHaveURL('/setup');
+    await expect(page.getByRole('heading', { name: 'Set up PROxyLLM' })).toBeVisible();
+  } finally {
+    await restoreSeededOnboarding(page);
+  }
+});
+
+// The skip is a one-way door: the shared confirmation names what is skipped,
+// and afterwards /setup always lands on the overview again.
+test('TestOnboarding_SkipIsFinal', async ({ page, request }) => {
+  await request.post('/__fixture__/onboarding/clear');
+  try {
+    await login(page);
+    await expect(page).toHaveURL('/setup');
+
+    await page.getByRole('button', { name: 'Skip for now' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('will not offer first-run setup again');
+    await expect(dialog).toContainText('Nothing is deleted');
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await dialog.getByRole('button', { name: 'Skip setup' }).click();
+    await expect(page).toHaveURL('/');
+
+    await page.goto('/setup');
+    await expect(page).toHaveURL('/');
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+
+    const status = await page.request.get('/api/admin/onboarding');
+    const onboarding = (await status.json()) as {
+      needs_setup: boolean;
+      state: { dismissed: boolean };
+    };
+    expect(onboarding.state.dismissed).toBe(true);
+    expect(onboarding.needs_setup).toBe(false);
+  } finally {
+    await restoreSeededOnboarding(page);
+  }
+});
+
+// Reaching the last step and finishing is equally final: the wizard cannot
+// be re-entered, and deleting a provider does not bring a prompt back.
+test('TestOnboarding_CompletedIsFinal', async ({ page, request }) => {
+  await request.post('/__fixture__/onboarding/clear');
+  try {
+    await login(page);
+    await expect(page).toHaveURL('/setup');
+
+    const rail = page.getByRole('navigation', { name: 'Setup steps' });
+    await rail.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Finish setup' }).click();
+    await expect(page).toHaveURL('/');
+
+    await page.goto('/setup');
+    await expect(page).toHaveURL('/');
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+
+    // The fixture store is shared, so the deleted provider is one the test
+    // created itself rather than a seeded row other specs rely on.
+    const token = await adminToken(page);
+    const created = await page.request.post('/api/admin/custom-providers', {
+      headers: { 'X-CSRF-Token': token },
+      data: { name: 'Disposable provider', endpoint: 'https://example.com/v1', tag: 'e02-disposable' },
+    });
+    expect(created.ok()).toBe(true);
+    const { provider } = (await created.json()) as { provider: { id: string } };
+    const deleted = await page.request.delete(`/api/admin/providers/${provider.id}`, {
+      headers: { 'X-CSRF-Token': token },
+    });
+    expect(deleted.ok()).toBe(true);
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Finish setup' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Open setup' })).toHaveCount(0);
+  } finally {
+    await restoreSeededOnboarding(page);
+  }
+});
+
+// Even a server answer that still reports incomplete counts renders no setup
+// prompt on the Overview: the wizard is entered once, not advertised.
+test('TestOnboarding_OverviewHasNoSetupPrompt', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/admin/onboarding', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'X-CSRF-Token': 'setup-e2e-csrf' },
+      body: JSON.stringify({
+        needs_setup: true,
+        has_state: true,
+        state: { version: 1, completed: [], dismissed: false, completed_at: 0 },
+        counts: {
+          providers: 0, llm_providers: 0, web_tools: 0, models: 0, routing_rules: 0, client_keys: 0,
+        },
+      }),
+    }),
+  );
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Finish setup' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Open setup' })).toHaveCount(0);
 });

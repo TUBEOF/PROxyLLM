@@ -33,16 +33,17 @@ export default function Login() {
       try {
         if (setupMode) {
           await createFirstAdmin(username, password);
-          // The first admin lands in the setup wizard; existing operators
-          // keep the normal redirect.
+          // The first admin lands in the setup wizard; a sign-in on an
+          // installation without persisted progress lands there too.
           navigate('/setup', { replace: true });
           return;
         }
-        await signIn(username, password);
+        const firstRun = await signIn(username, password);
         // Back to where the user was headed (RequireAuth stashed `from`),
-        // or the overview.
+        // or the overview; an installation that was never set up (and never
+        // skipped or completed) opens the wizard instead.
         const from = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
-        navigate(from && from !== '/login' ? from : '/', { replace: true });
+        navigate(firstRun ? '/setup' : from && from !== '/login' ? from : '/', { replace: true });
       } catch (err) {
         if (setupMode && err instanceof ApiError && err.status === 409) {
           // Bootstrap refused: an admin exists. Switch to sign-in.
@@ -51,7 +52,10 @@ export default function Login() {
         } else {
           setError(err instanceof Error ? err.message : 'Sign-in failed');
         }
-      } finally {
+        // Only a failed submit keeps the form mounted. On success `pending`
+        // stays set: the lazy destination loads while this component is
+        // still rendered, and clearing it would fire the optimistic
+        // <Navigate to="/"> over the navigation just issued.
         setPending(false);
       }
     },
@@ -60,8 +64,11 @@ export default function Login() {
 
   // A stale optimistic session (authenticated already true) needs no login
   // form at all — Navigate declaratively (navigate() during render is
-  // illegal in React Router 6).
-  if (authenticated) {
+  // illegal in React Router 6). While a submit is in flight the redirect
+  // waits: signIn flips `authenticated` before the handler knows whether to
+  // land on /setup or the console, and a declarative Navigate would race the
+  // explicit one.
+  if (authenticated && !pending) {
     return <Navigate to="/" replace />;
   }
 

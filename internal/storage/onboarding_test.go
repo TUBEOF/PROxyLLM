@@ -45,4 +45,11 @@ func TestOnboardingState_RoundTrip(t *testing.T) {
 	if _, ok, err := st.GetOnboardingState(ctx); err != nil || ok {
 		t.Fatalf("malformed state: ok=%v err=%v, want false/nil", ok, err)
 	}
+
+	if err := st.DeleteOnboardingState(ctx); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, ok, err := st.GetOnboardingState(ctx); err != nil || ok {
+		t.Fatalf("after delete: ok=%v err=%v, want false/nil", ok, err)
+	}
 }

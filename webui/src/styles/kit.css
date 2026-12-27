@@ -292,7 +292,6 @@ body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);
 .setup-key{display:flex;gap:8px;align-items:center}
 .setup-key .input{flex:1;min-width:0}
 .setup-next{margin-top:16px;border-top:1px solid var(--border);padding-top:12px}
-.setup-callout{margin-bottom:16px}
 @media (max-width:720px){.setup-layout{grid-template-columns:1fr}.setup-steps ol{flex-direction:row;flex-wrap:wrap}.setup-step{padding:6px 8px}}
 
 .heat{display:grid;grid-auto-rows:18px;gap:4px}
