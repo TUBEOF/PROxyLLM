@@ -95,6 +95,10 @@ func run(addr, dbURL string, seedData bool) error {
 		return err
 	}
 	store.SetEnvelope(envelope)
+	// Production installs the client-key hasher from the same master key
+	// (cmd/proxyllm); without it the store refuses to hash a client key —
+	// the keys page's display-once create would answer 400.
+	store.SetKeyHasher(storage.NewKeyHasher(masterKey))
 
 	if err := seed(context.Background(), store, seedData); err != nil {
 		return err
