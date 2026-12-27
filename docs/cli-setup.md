@@ -51,7 +51,8 @@ Choices (URL, models, effort, the selected CLIs — never the key) persist in
 
 ```
 --dry-run     print a unified diff, write nothing
---uninstall   remove only the blocks the installer wrote (backups are kept)
+--uninstall   remove the blocks the installer wrote (config backups are kept;
+              Codex auth.json backups are removed because they hold the key)
 --yes         accept defaults; answers come from the environment
 ```
 

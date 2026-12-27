@@ -2,9 +2,7 @@
 //
 // navigator.clipboard exists only in a SECURE context (https or localhost).
 // The console is commonly reached over plain HTTP at a LAN address, and on
-// that origin the API is simply undefined: the old call threw a TypeError, the
-// catch swallowed it, and the button kept saying "Copy" — a silent no-op the
-// operator could not tell from a working button. The textarea path covers that
+// that origin the API is simply undefined. The textarea path covers that
 // origin; when even it fails the caller is told, so the UI can say so instead
 // of pretending the text was copied.
 

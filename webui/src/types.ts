@@ -207,9 +207,7 @@ export interface RequestLog {
 // RunningRequest is one in-flight request on the SSE stream (a pseudo-row
 // at its started_at position; converts to a RequestLog on the log event).
 // The id is the tracker's run_… string — never collides with the store's
-// numeric ids. (conv_key lost its consumer 2026-10-08: the gutter's
-// conversation-adjacency chain marks were removed — chaining must show
-// how REQUESTS relate, not which chat they belong to.)
+// numeric ids.
 export interface RunningRequest {
   id: string;
   started_at: number;
@@ -257,7 +255,7 @@ export interface SettingsEntry {
   value: string;
 }
 
-// OAuth device-flow payloads (X20): start surfaces the operator pair plus
+// OAuth device-flow payloads: start surfaces the operator pair plus
 // the issuer-prescribed poll pace; poll reports pending/approved with the
 // account id from the id_token claim. No token material ever rides these.
 export interface OAuthStartResult {

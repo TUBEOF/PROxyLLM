@@ -15,22 +15,22 @@ import { Drawer, ConfirmDialog } from '../components/Overlays';
 import { relativeAge } from '../time';
 import { IconCheck, IconClock, IconClose, IconDelta, IconPlus, IconRefresh } from '../icons';
 
-// "Models" (plan §9) — the central per-model editor: identity, provider
-// link, capabilities, priority. The compat knobs are NOT editable anymore
-// : the per-model policy derives from the row's capabilities server-side
-// (thinking handling, cache markers, server-tool emulation, clamps — every
-// application still recorded in route_trace, never silent). Legacy compat
-// blobs on existing rows keep working as read-only overrides.
+// "Models" — the central per-model editor: identity, provider link,
+// capabilities, priority. The per-model compatibility policy is not editable
+// here: it derives from the row's capabilities server-side (thinking
+// handling, cache markers, server-tool emulation, clamps — every application
+// still recorded in route_trace, never silent). The compat blob carries only
+// the detected context window.
 //
 // Layout: provider-TYPE-grouped collapsible sections with model CARDS in the
 // console's widget shape (no table — the card carries the test control and
 // the capabilities read as a column of chips). Capabilities are FACTS, not
 // state: only the flags the model actually has are rendered, as neutral
-// chips — a row of eight tick/cross marks says mostly "not this one".
+// chips — a row of tick/cross marks says mostly "not this one".
 // The account is deliberately absent: models are available per provider
 // TYPE, the account serving them is routing's business, and it changes
 // nothing about the model. Block layout throughout — no variable-length
-// text in a wrapping line above other content (the v1.0.1/v1.0.2 lesson).
+// text in a wrapping line above other content.
 
 const CAPABILITY_FLAGS = ['streaming', 'tools', 'vision', 'thinking', 'web_search', 'web_fetch', 'code_execution'] as const;
 
@@ -203,7 +203,7 @@ export default function Models() {
         pinned[flag] = on;
       }
       caps.pinned = pinned;
-      // NOTE: compat is NOT sent — the row's stored blob (legacy) stays
+      // NOTE: compat is NOT sent — the row's stored context-window blob stays
       // untouched; the server derives the policy from capabilities.
       const ok = await save.run(() =>
         apiCall('PUT', `/api/admin/models/${encodeURIComponent(id)}`, {
@@ -315,8 +315,8 @@ export default function Models() {
       setTests((prev) => ({ ...prev, [m.id]: { status: res.ok ? 'ok' : 'failed', result: res } }));
     } catch (err) {
       // Thrown errors are the truth (useMutation().error is stale by one
-      // run — the v1.0.2 lesson). A request that never reached the endpoint
-      // is a failure with no upstream detail.
+      // run). A request that never reached the endpoint is a failure with no
+      // upstream detail.
       setTests((prev) => ({
         ...prev,
         [m.id]: {
@@ -475,9 +475,9 @@ export default function Models() {
           </div>
         </div>
         {/* ADR-010 model-sync card: state, cadence, a manual run and the last
-            run's summary. Block layout (the v1.0.1/v1.0.2 lesson:
-            variable-length text never rides a wrapping line above other
-            content — every account gets its own lines). */}
+            run's summary. Block layout: variable-length text stays off
+            wrapping lines above other content — every account gets its own
+            lines. */}
         <div className="widget w-full" style={{ marginBottom: 8 }}>
           <div className="widget-head">
             <h3 className="title">
@@ -590,7 +590,7 @@ export default function Models() {
           <div className="w-full">
             <EmptyState
               title="No models registered"
-              body="Register a model (or run the model sync) so clients can request it — models without a matching routing rule route implicitly to their provider. Every model carries its capability flags and compatibility policy here — including thinking handling for non-Claude targets."
+              body="Register a model (or run the model sync) so clients can request it — models without a matching routing rule route implicitly to their provider. Every model carries its capability flags here; the compatibility policy is derived from them server-side."
               action={
                 llmProviders.length === 0 ? undefined : (
                   <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>
@@ -604,8 +604,7 @@ export default function Models() {
         ) : (
           <div className="w-full">
             {/* Provider-type-grouped collapsible sections: each TYPE is one
-                <details> (native, no JS state — the v1.0.x screenshot lesson
-                favors structural primitives), its models render as widget
+                <details> (native, no JS state), its models render as widget
                 cards in a grid. Block layout only. */}
             {groups.map((g, index) => (
               <details key={g.type || '__unknown__'} className="fieldset" style={{ marginBottom: 8 }} open={groups.length === 1 || index === 0}>

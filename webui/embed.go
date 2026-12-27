@@ -1,7 +1,7 @@
 // Package webui embeds the built single-page app (Vite output in dist/)
 // into the Go binary. The embed directive uses `all:` so files whose names
-// begin with `.` or `_` are included too (Phase 2 research E-1: without
-// the prefix, such assets silently 404 after embedding).
+// begin with `.` or `_` are included too (without the prefix, such assets
+// silently 404 after embedding).
 //
 // dist/ is a build artifact (gitignored) except for the committed
 // placeholder index.html: a fresh clone compiles without a Node toolchain,

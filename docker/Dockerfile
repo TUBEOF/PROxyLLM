@@ -10,7 +10,7 @@ WORKDIR /src/webui
 COPY webui/package.json webui/package-lock.json ./
 RUN npm ci
 
-# Self-hosted fonts live in public/fonts (Phase 2, assetsInlineLimit 0).
+# Self-hosted fonts live in public/fonts (assetsInlineLimit 0).
 COPY webui/vite.config.ts webui/index.html webui/tsconfig.json ./
 COPY webui/public/ public/
 COPY webui/src/ src/

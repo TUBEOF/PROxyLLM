@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# Release image (GoReleaser `dockers`, phase 3 R-2/R-3): expects the
-# prebuilt static binary named `proxyllm` in the build context — GoReleaser
+# Release image (GoReleaser `dockers`): expects the prebuilt static binary
+# named `proxyllm` in the build context — GoReleaser
 # places the per-arch binary there before each buildx invocation. The
 # binary was compiled AFTER `npm run build` in the release workflow, so the
 # embedded WebUI is the real bundle. CI and localhost builds use the

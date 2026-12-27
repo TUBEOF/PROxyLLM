@@ -107,7 +107,7 @@ func documentedOpenAPIRoutes(t *testing.T) map[string]bool {
 
 // documentedAdminRoutes reads docs/api/admin.md's route mentions: the
 // route tables (`| `METHOD /rel` | …`) and the prose sections that name
-// routes inline (“ `GET /overview` — … “). The path is relative to
+// routes inline (“ `GET /usage` — … “). The path is relative to
 // /api/admin; a query string does not count as path shape.
 var adminRouteRow = regexp.MustCompile("`(GET|POST|PUT|DELETE|PATCH) /([^`\n]+)`")
 

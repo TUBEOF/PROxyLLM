@@ -4,8 +4,8 @@ import Shell from './components/Shell';
 import RequireAuth from './components/RequireAuth';
 import Loading from './components/Loading';
 
-// Route-level code splitting per research B-2: each §9 route is its own
-// chunk loaded on navigation; the vendor runtime rides in one chunk.
+// Route-level code splitting: each route is its own chunk loaded on
+// navigation; the vendor runtime rides in one chunk.
 const Login = lazy(() => import('./routes/Login'));
 const Overview = lazy(() => import('./routes/Overview'));
 const Providers = lazy(() => import('./routes/Providers'));

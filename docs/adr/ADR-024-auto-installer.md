@@ -59,7 +59,9 @@ ones. It owns only the entries below; everything else in a file is preserved.
 - `--uninstall` removes only the keys, blocks and tables above (the whole `env`
   object is removed when it empties) and the installer state file; it never
   removes the CLI's own settings and never touches files it did not manage.
-  Backups are kept, and `--dry-run` prints `would remove …` lines per file.
+  Backups are kept for the configuration files; `uninstall_codex` removes
+  `auth.json` backups because they contain the client key. `--dry-run`
+  prints `would remove …` lines per file.
 - The key never lands in argv or a URL: the probe builds its bearer header via
   `curl --config -`, and the state file
   `~/.config/proxyllm/installer.json` records choices only, never the key.

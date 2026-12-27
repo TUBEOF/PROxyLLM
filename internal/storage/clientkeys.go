@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// ClientKey is one persisted client_keys row: the key
-// itself never touches the database — only the Argon2id PHC hash, the short
-// display prefix, and metadata for the WebUI /keys area (G control 1).
+// ClientKey is one persisted client_keys row: the key itself never touches
+// the database — only its keyed-MAC hash, the short display prefix, and
+// metadata for the WebUI /keys area.
 type ClientKey struct {
 	ID         string
 	Name       string
@@ -23,17 +23,17 @@ type ClientKey struct {
 	Revoked    bool
 }
 
-// CreateClientKey inserts a new key row. id and phcHash come from the auth
-// layer (fresh key id + Argon2id hash of the display-once secret);
-// scopes may be nil (stored as the empty pattern list).
-func (s *Store) CreateClientKey(ctx context.Context, id, name, phcHash, keyPrefix string, scopes json.RawMessage) error {
+// CreateClientKey inserts a new key row. id and keyHash come from the auth
+// layer (fresh key id + keyed-MAC hash of the display-once secret); scopes
+// may be nil (stored as the empty pattern list).
+func (s *Store) CreateClientKey(ctx context.Context, id, name, keyHash, keyPrefix string, scopes json.RawMessage) error {
 	if len(scopes) == 0 {
 		scopes = json.RawMessage("[]")
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO client_keys (id, name, key_hash, key_prefix, scopes, created_at)
 		VALUES ($1, $2, $3, $4, $5, to_timestamp($6))`,
-		id, name, phcHash, keyPrefix, string(scopes), time.Now().Unix())
+		id, name, keyHash, keyPrefix, string(scopes), time.Now().Unix())
 	return err
 }
 
@@ -95,7 +95,7 @@ func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 
 // ListClientKeysByPrefix returns all active (non-revoked) keys whose display
 // prefix matches — the lookup path during verification: the prefix narrows
-// candidates before the (expensive) Argon2id comparison.
+// candidates before the keyed-MAC comparison.
 func (s *Store) ListClientKeysByPrefix(ctx context.Context, prefix string) ([]ClientKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, key_hash, key_prefix, scopes,

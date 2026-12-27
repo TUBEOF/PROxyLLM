@@ -10,10 +10,10 @@ import (
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
 
-// Compat is the per-model compatibility policy (storage: models.compat JSON;
-// a stored blob overrides the derived policy per field). It governs how
-// requests for a target model are adapted before dispatch — every application
-// is recorded in the Trace, never silent.
+// Compat is the per-model compatibility policy the server derives from the
+// model's capabilities (the stored compat blob supplies only context_window).
+// It governs how requests for a target model are adapted before dispatch —
+// every application is recorded in the Trace, never silent.
 type Compat struct {
 	// ThinkingHandling governs the thinking parameter and thinking blocks
 	// in history: strip / map-to-reasoning-effort / block ("" = strip,

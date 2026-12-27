@@ -1,7 +1,7 @@
 package httpapi
 
-// Header forwarding: allow-listed Anthropic/OpenAI surface headers reach the
-// upstream; credentials and cookies never do.
+// Header forwarding: each upstream protocol family receives only its own
+// allow-listed client headers; credentials and cookies never do.
 
 import (
 	"net/http"
@@ -9,7 +9,9 @@ import (
 	"testing"
 )
 
-func TestMessages_ForwardsAllowListedHeaders(t *testing.T) {
+func TestMessages_ForwardsOnlyTheUpstreamFamilysHeaders(t *testing.T) {
+	// newClaudeEnv routes the Anthropic request to mock-main, an OpenAI-wire
+	// upstream: OpenAI-family headers reach it, Anthropic headers do not.
 	e := newClaudeEnv(t)
 	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "anthropic/message-response.json"))))
 
@@ -22,6 +24,7 @@ func TestMessages_ForwardsAllowListedHeaders(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+e.key)
 	req.Header.Set("anthropic-beta", "test-beta-1")
 	req.Header.Set("anthropic-version", "2024-06-01")
+	req.Header.Set("openai-beta", "assistants=v2")
 	req.Header.Set("x-stainless-os", "Linux")
 	req.Header.Set("Cookie", "session=secret")
 
@@ -33,14 +36,17 @@ func TestMessages_ForwardsAllowListedHeaders(t *testing.T) {
 	if len(rec) == 0 {
 		t.Fatal("upstream saw no request")
 	}
-	if got := rec[0].Header.Get("anthropic-beta"); got != "test-beta-1" {
-		t.Errorf("anthropic-beta = %q, want forwarded", got)
+	if got := rec[0].Header.Get("anthropic-beta"); got != "" {
+		t.Errorf("anthropic-beta leaked to an OpenAI-family upstream: %q", got)
+	}
+	if got := rec[0].Header.Get("anthropic-version"); got != "" {
+		t.Errorf("anthropic-version leaked to an OpenAI-family upstream: %q", got)
+	}
+	if got := rec[0].Header.Get("openai-beta"); got != "assistants=v2" {
+		t.Errorf("openai-beta = %q, want forwarded", got)
 	}
 	if got := rec[0].Header.Get("x-stainless-os"); got != "Linux" {
 		t.Errorf("x-stainless-os = %q, want forwarded", got)
-	}
-	if got := rec[0].Header.Values("anthropic-version"); len(got) != 1 || got[0] != "2024-06-01" {
-		t.Errorf("anthropic-version = %v, want exactly the client value", got)
 	}
 	if got := rec[0].Header.Get("Cookie"); got != "" {
 		t.Errorf("Cookie leaked upstream: %q", got)

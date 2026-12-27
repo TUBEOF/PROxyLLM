@@ -46,7 +46,7 @@ func New(id, baseURL, apiKey string, caps provider.Capabilities, opts ...httpgua
 			ErrorShape: httpx.ErrorOpenAI,
 			HTTP:       httpguard.NewStreamingClient(opts...),
 			HeaderHook: func(ctx context.Context, stream bool) (http.Header, error) {
-				h := provider.MergeForwarded(ctx, make(http.Header))
+				h := provider.MergeForwarded(ctx, provider.HeaderFamilyAnthropic, make(http.Header))
 				if h.Get("anthropic-version") == "" {
 					h.Set("anthropic-version", anthropicVersion)
 				}

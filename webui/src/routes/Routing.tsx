@@ -18,16 +18,16 @@ import AliasEditor from '../components/AliasEditor';
 import { IconPlus } from '../icons';
 
 // The model alias map's settings key (the KV the router loads; the
-// interactive editor writes the same JSON object the old textarea did).
+// interactive editor writes the same JSON object).
 const ALIASES_KEY = 'model_aliases';
 
-// Routing (plan §9 + ADR-009 + ADR-010): the global strategy (Round Robin
-// default / Fill-First), rules with per-rule strategy overrides, the
-// capability fallback lists, and the model alias map. The admin API's rule model
-// is match_model → chain ([]string of provider types, provider ids, or
-// provider/model pairs) + priority + enabled + strategy; the chain editor
-// is an ordered list the operator can append to and reorder (PrioList
-// drag-drop), since the chain IS the fallback order (Analysis E). Type
+// Routing (ADR-009 + ADR-010): the global strategy (Round Robin default /
+// Fill-First), rules with per-rule strategy overrides, the capability
+// fallback lists, and the model alias map. The admin API's rule model is
+// match_model → chain ([]string of provider types, provider ids, or
+// provider/model pairs) + priority + enabled + strategy; the chain editor is
+// an ordered list the operator can append to and reorder (PrioList
+// drag-drop), since the chain IS the fallback order. Type
 // entries expand to all accounts of that type at request time — new
 // accounts join without rule edits. The ADR-010 fallback lists (vision /
 // web_search / web_fetch) are global PrioLists: vision entries are
@@ -642,8 +642,8 @@ function AliasCard() {
     if (aliases === null) return;
     // run() resolves the value on success, null on failure — the thrown
     // path's error lands in save.error, which the render shows directly
-    // (reading save.error HERE would see the previous run's state — the
-    // v1.0.2 stale-mutation lesson; branch on the ok return instead).
+    // (reading save.error here would see the previous run's state; branch on
+    // the ok return instead).
     const ok = await save.run(() =>
       apiCall('PUT', '/api/admin/settings', { key: ALIASES_KEY, value: JSON.stringify(aliases) }),
     );

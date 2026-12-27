@@ -39,10 +39,12 @@ anything reachable.
   SSE (`text/event-stream`).
 - **Request bodies are capped at 32 MiB.** A larger body is a client error,
   not a truncation.
-- **Unknown fields pass through.** Both surfaces forward unknown body
-  fields and headers instead of filtering them against an allowlist:
-  `anthropic-version` and `anthropic-beta` ride to the upstream verbatim, so
-  a beta feature the client opts into is not silently dropped by the proxy.
+- **Unknown body fields pass through on the same protocol.** Within one
+  protocol family, unknown body fields reach the upstream; crossing families
+  drops fields the IR cannot represent. Client headers follow a protocol-family
+  allow-list: `anthropic-*` reaches Anthropic upstreams, and `openai-beta` plus
+  `x-stainless-*` reaches OpenAI-compatible, Codex and Ollama upstreams.
+  Credentials, cookies and hop-by-hop headers never reach an upstream.
 - **No proxy-side rate limiting.** The proxy does not throttle clients;
   a per-key limiter would have to guess a budget the operator never set.
   An upstream 429 passes through with its `Retry-After` honored for

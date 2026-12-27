@@ -497,11 +497,9 @@ export default function ProviderTypePage() {
           <div style={{ minWidth: 0 }}>
             {/* Header row keeps ONLY fixed-width content (heading + button);
                 the hint is a separate block below. A wrap-sensitive flex line
-                here was the recurring mobile screenshot flake: font-metric
-                drift between ubuntu-latest image rollouts tips the hint's
-                break point and shifts everything below by one line (v1.0.1
-                0b6679f, v1.0.2 regen) — block layout has no break point to
-                tip. */}
+                here lets font-metric drift tip the hint's break point and
+                shift everything below by one line; block layout has no break
+                point to tip. */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
               <h3 style={{ margin: 0 }}>Accounts</h3>
               <button

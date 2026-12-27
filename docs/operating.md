@@ -8,7 +8,7 @@ same binary as the API, on the same port, at `/`.
 
 | Page | What it is for |
 |---|---|
-| **Overview** | Recent traffic: requests, failures and token totals for the last two weeks, plus today's numbers |
+| **Overview** | Recent traffic: requests, failures and token totals for the last 30 days |
 | **Providers** | Provider-type cards and the accounts inside them; OAuth sign-in lives here |
 | **Models** | The model inventory: identity, provider, capabilities, priority — plus the model sync |
 | **Routing** | Routing rules, the global strategy, and the alias map |
@@ -305,7 +305,7 @@ web-tool accounts have a Quota card, grouped by provider type.
 | Symptom | Likely cause | Where to look |
 |---|---|---|
 | A model answers `404 model: …` | No rule matches and no model row exists for that name | Models (does the row exist?) and Routing (does a rule match the post-alias name?) |
-| Claude Code reports an opaque error, or an empty answer | The model ID it asked for is not covered by an alias, or the target's thinking policy needs a pin | Logs (the row shows the requested model and the trace), Routing (alias patterns), Models (compat) |
+| Claude Code reports an opaque error, or an empty answer | The model ID it asked for is not covered by an alias, or the target's capability pins do not match its behaviour | Logs (the row shows the requested model and the trace), Routing (alias patterns), Models (capability flags) |
 | A request fails over and the client sees a truncated answer | The upstream rejected an input modality or the request exceeded its window | Logs: the trace names the class per attempt; Routing and fallbacks explains the walk |
 | Web tools return nothing | No web-tool account, or every configured account failed | Providers (is a Firecrawl / Ollama Web Tools account configured and credentialed?), Logs (the `emulated_tool_attempt` events name each account and its outcome) |
 | Every request fails at once for one account | Health cooldown after repeated hard failures | Quota (the card names the cooldown), Logs (the trace's `skipped` reason) |
@@ -313,11 +313,12 @@ web-tool accounts have a Quota card, grouped by provider type.
 ## Day 2
 
 - **Back up** the PostgreSQL database *and* the data directory with the
-  master key together — one without the other is not a restore.
+  master key together — one without the other is not a restore. The Redis
+  tool-result cache is not backed up.
 - **Rotate a provider credential** by editing the account; the old one is
   replaced in the encrypted store.
 - **Upgrade** by pulling the new image and restarting: migrations run on
   open, and the master key must still be the same file.
-- **Capacity**: the proxy is a stateless front for one PostgreSQL database;
-  the sizing numbers and the log-at-scale measurements are in
-  [deployment](deployment.md).
+- **Capacity**: the proxy is a stateless front for one PostgreSQL database and
+  an optional Redis tool-result cache; the starting values by request volume
+  and the log-at-scale measurements are in [deployment](deployment.md).

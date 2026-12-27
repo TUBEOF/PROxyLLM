@@ -29,8 +29,8 @@ notes is the default; say so if you would rather stay anonymous.
 ## Scope
 
 **In scope:** the proxy binary and its embedded console, the client-facing
-API surfaces, the decision surfaces, the admin API, the bundled Docker
-setup, and the release artifacts themselves.
+API surfaces, the admin API, the bundled Docker setup, and the release
+artifacts themselves.
 
 **Out of scope:** internet-scale multi-tenant exposure of a single
 deployment — the documented posture is one operator, one tenant, a trusted

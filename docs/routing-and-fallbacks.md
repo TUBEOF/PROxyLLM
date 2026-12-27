@@ -526,7 +526,7 @@ excerpts and the fetched page) and restores it before the next dispatch:
 - An entry expires 24 hours after the tool call, and one result above
   256 KiB is answered but not cached. The instance is bounded separately
   ([configuration](configuration.md#tool-result-cache),
-  [deployment](deployment.md#the-compose-stack)).
+  [deployment](deployment.md#starting-values-by-request-volume)).
 - On the next request, every `ServerToolResultPart` in the history whose
   tool call ID has a cached entry gets the cached `web_search` results or
   the fetched document back before anything is dispatched.

@@ -397,8 +397,8 @@ func (c *Client) newRequest(ctx context.Context, stream bool, raw []byte) (*http
 	return c.newRequestTo(ctx, c.ChatPath, stream, raw)
 }
 
-// newRequestTo is newRequest against an explicit path — providers whose
-// non-chat surfaces (decision operations) live on their own endpoint.
+// newRequestTo is newRequest against an explicit path — for endpoints that
+// live outside the provider's ChatPath.
 func (c *Client) newRequestTo(ctx context.Context, path string, stream bool, raw []byte) (*http.Request, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(raw))
 	if err != nil {

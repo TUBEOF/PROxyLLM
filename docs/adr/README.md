@@ -64,6 +64,7 @@ client ──▶ surface handler ──▶ router ──▶ executor ──▶ c
 | `internal/translate/{anthropic,openai,ollama}` | One codec pair per protocol plus one streaming state machine per direction; `sse` is the shared event-stream reader and writer |
 | `internal/routing` | Chain resolution, strategies, health/cooldown, failure classification, the emulation loop, the trace |
 | `internal/storage` | PostgreSQL schema, migrations, typed accessors, the settings KV |
+| `internal/cache` | Optional Redis-backed tool-result cache, client-key and tool-call scoped |
 | `internal/provider`, `internal/tools` | The provider contract and registry, its implementations, and the web-tool backends |
 | `internal/server`, `.../httpapi`, `.../webui` | Wiring, the client surfaces, the admin API and the embedded console |
 | `internal/reqlog`, `internal/observability` | The in-flight/broadcast log hub and the redaction layer every log call goes through |

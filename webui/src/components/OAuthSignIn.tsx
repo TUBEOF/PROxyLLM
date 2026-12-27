@@ -5,7 +5,7 @@ import type { OAuthPollResult, OAuthStartResult } from '../types';
 import { useMutation } from '../hooks';
 import { IconCheck, IconCopy, IconExternal } from '../icons';
 
-// Guided device sign-in (X20 / ADR-009 decision 6): start surfaces the
+// Guided device sign-in (ADR-009 decision 6): start surfaces the
 // operator pair (user_code + verification URL), the SPA polls at the
 // issuer's own pace, and the tokens land encrypted server-side — the
 // browser never sees token material. Extracted from the provider drawer
@@ -77,10 +77,8 @@ export default function OAuthSignIn({
   // the safe side of the throttle window. Errors are terminal server-side
   // (the flow drops out of the registry) — surfaced, never looped on.
   // providerId/intervalSec/onApproved ride REFS: pollOnce stays stable, so
-  // the timer-owning effect does not rearm on every parent render — the
-  // dual ownership previously both cancelled and re-created the pending
-  // tick, and a late in-flight response could rearm a timer that no
-  // cleanup would ever clear.
+  // the timer-owning effect does not rearm on every parent render. A late
+  // in-flight response must not rearm a timer that no cleanup would clear.
   const providerRef = useRef(providerId);
   providerRef.current = providerId;
   const onApprovedRef = useRef(onApproved);

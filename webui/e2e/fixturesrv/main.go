@@ -160,7 +160,7 @@ func fixtureControls(next http.Handler, store *storage.Store) http.Handler {
 // with seedData — a deterministic, representative dataset: providers,
 // models with compat policies, routing rules, client keys, usage rows,
 // request logs with route traces, and settings. Seeded runs render real
-// data on every §9 route; the empty-state spec runs against seed=false.
+// data on every console route; the empty-state spec runs against seed=false.
 func seed(ctx context.Context, store *storage.Store, seedData bool) error {
 	// Admin: same hasher the bootstrap endpoint uses, so login exercises
 	// the real Argon2id verify path.

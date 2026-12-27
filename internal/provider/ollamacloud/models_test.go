@@ -65,7 +65,7 @@ func TestListModels_ErrorSurfaces(t *testing.T) {
 // POSTing /api/show {"model": id} — the registry's per-model facts
 // endpoint. The served bodies are the golden fixtures
 // testdata/golden/ollama/show-response.json (glm-5.3-flash, a chat model)
-// and show-response-clef.json (clef:cloud, the decision model), both
+// and show-response-clef.json (clef:cloud, a non-chat model), both
 // verbatim live responses with their source URL and access date in the
 // .meta.json sidecars. model_info carries heterogeneous
 // values (string "general.architecture", numeric parameter counts) and
@@ -134,7 +134,7 @@ func TestListModels_EnrichesContextAndCapabilities(t *testing.T) {
 	if got[2].Name != "ghost-model" {
 		t.Fatalf("model 3 name = %q", got[2].Name)
 	}
-	// Review Focus 1: a failed /api/show probe imports with zero facts.
+	// A failed /api/show probe imports with zero facts.
 	if got[2].ContextLength != 0 || got[2].Thinking || got[2].Tools || got[2].Vision {
 		t.Errorf("model 3 must carry zero facts after a failed probe: %+v", got[2])
 	}

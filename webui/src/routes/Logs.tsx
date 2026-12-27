@@ -369,13 +369,9 @@ export default function Logs() {
   );
 }
 
-// buildShapes was removed: the conversation-
-// adjacency chain marks chained UNRELATED requests — the `sys:` fallback key
-// groups by (client key, system prompt), so every turn of every CLI session
-// shared one conv id and the gutter linked everything into one line. The
-// gutter now renders only the parent→sub-op tree (retry / fallback /
-// emulated web tool), which is how requests actually relate; the
-// conversation identity stays in the drawer's Conversation field.
+// The gutter renders the parent→sub-op tree (retry / fallback / emulated web
+// tool), which is how requests actually relate; the conversation identity
+// stays in the drawer's Conversation field.
 
 // intraRowHealed: request succeeded despite trace failures (failover,
 // retry, capability_fallback, failed) — the request-level heal.

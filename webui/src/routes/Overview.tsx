@@ -5,7 +5,7 @@ import { EmptyState, ErrorNote, PageHead, useLiveData } from '../hooks';
 import { LiveBadge } from '../components/LiveBadge';
 import { IconBoxes, IconGauge, IconPlug, IconRoute } from '../icons';
 
-// Overview: honest usage dashboard (plan §9). Data source is the single
+// Overview: honest usage dashboard. Data source is the single
 // usage endpoint (GET /api/admin/usage?from&to) — day-granular rows. What
 // the day rows support gets shown; what they cannot (hourly heatmap, live
 // per-minute series) gets an honest empty state, never fabricated metrics.

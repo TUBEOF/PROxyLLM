@@ -16,6 +16,9 @@ make check-tests                     # refuses deleted/weakened/skipped tests
 make webui-lint webui-typecheck      # when webui/src changed
 ```
 
+`make test` needs a reachable PostgreSQL database (`DATABASE_URL`) and Redis
+(`REDIS_URL`); setup and local defaults are in `docs/development.md#tests`.
+
 Packages are always `./cmd/... ./internal/... ./webui` — never `./...`
 (descends into `webui/node_modules`). `golangci-lint` is pinned in the
 Makefile AND `ci.yml`; bump both together.

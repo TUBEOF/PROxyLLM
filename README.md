@@ -21,8 +21,9 @@ unless you configured the provider that receives it.
 
 ## Why PROxyLLM
 
-- **One binary, one database.** Go, PostgreSQL via `pgx`, an embedded React
-  console, CGO-free static builds. No gateway cluster, no Redis, no sidecar.
+- **One binary, PostgreSQL, optional Redis cache.** Go, PostgreSQL via `pgx`,
+  an embedded React console, CGO-free static builds. Redis is an optional
+  tool-result cache, not a gateway cluster or a sidecar.
 - **OAuth stays server-side.** Codex device sign-in and Anthropic
   Teams/Enterprise browser sign-in happen in the console; access and refresh
   tokens are sealed with AES-256-GCM and never reach a client.
@@ -64,6 +65,8 @@ Web-tool accounts (`firecrawl`, `ollama-cloud-web`) serve the emulated
 
 ```bash
 curl -O https://raw.githubusercontent.com/TUBEOF/PROxyLLM/main/docker/compose.yaml
+curl -O https://raw.githubusercontent.com/TUBEOF/PROxyLLM/main/docker/.env.example
+cp .env.example .env    # edit the database credentials
 docker compose up -d
 curl http://localhost:8080/healthz
 ```
@@ -219,7 +222,9 @@ the client sees only the answer text.
 - Clients authenticate with **`pk_` keys**, created in the console and shown
   exactly once (only a one-way keyed hash is stored).
 - Provider credentials never come from a client request. The proxy's
-  header allow-list forwards `anthropic-*`, `openai-beta` and `x-stainless-*`;
+  header allow-list forwards `anthropic-*` only to Anthropic upstreams, and
+  `openai-beta`/`x-stainless-*` only to OpenAI-compatible, Codex and Ollama
+  upstreams;
   `Authorization`, `x-api-key` and cookies never reach an upstream.
 - **OAuth sign-in happens only in the console.** Codex uses the device flow;
   Anthropic OAuth (Teams/Enterprise) uses a browser flow with a pasted

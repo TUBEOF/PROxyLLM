@@ -167,10 +167,7 @@ existing clients can call; the names live on the provider's page.
 key, provider and model: requests, failures, input/output/cache-read
 tokens. Both bounds are required and inclusive. No display names: the only
 consumer aggregates numbers, and resolving names would cost two config
-reads per poll.
-
-`GET /overview` — the dashboard's single poll: `generated_at`, the last 14
-UTC days of `usage` rows, and today's totals.
+reads per poll. The Overview page polls it for its 30-day window.
 
 `GET /accounts/usage` — one card per account (chat and web-tool), with
 `type_label`, `kind` (`llm`/`web_tool`), `type_order` (catalog group order) and
@@ -180,14 +177,13 @@ produced a window — an error-only blob answers with `error` instead, and
 provider-neutral list: `key`, `label`, `kind` (`percent`/`credits`/`usd`),
 `remaining_pct`/`used_pct`, `remaining`/`limit`/`unit`, `unlimited`,
 `reset_at`, `window_seconds`, `source` (`ollama_balance`, `ollama_settings`,
-`firecrawl_credit_usage`, `codex_headers`, `codex_sse`, `legacy`) and an
-optional `note`. The legacy `session_pct`/`weekly_pct`/`credits` mirrors remain
-for one release. `health` names the active cooldown reason
+`firecrawl_credit_usage`, `codex_headers`, `codex_sse`) and an optional
+`note`. `health` names the active cooldown reason
 (`quota_exhausted`, `breaker`, `degraded`), `health_until` and
 `cooldown{reason,until,quota_until,breaker_until}` carry its deadline, and
 `fetched_at` is the age reading. `refreshable` says the production prober can
 scrape that type. The card carries nothing the proxy measured itself
-(ADR-012 amendment; local usage belongs to `/overview`).
+(ADR-012; local usage belongs to the Overview page).
 
 `POST /accounts/usage/refresh/{id...}` — probes that account's usage now
 (60 s budget). Ollama Cloud accounts try the documented
@@ -235,9 +231,9 @@ parent row id as a decimal string:
                     "provider_name":"Ollama Web Tools (E2E)","provider_kind":"Ollama Cloud (Web Tools)"}]}}
 ```
 
-The map is omitted entirely when no row on the page has a sub-operation, so
-a page without them is byte-identical to the pre-`children` shape. It is
-read in one batch for the whole page. `kind` is `failover`,
+The map is omitted entirely when no row on the page has a sub-operation, so a
+page without them carries no `children` field. It is read in one batch for
+the whole page. `kind` is `failover`,
 `capability_fallback` or `emulated_tool`. Children inherit the request's
 own facts (`protocol`, client key) rather than storing them per step. When
 the children read fails, the response says `children_unavailable: true`

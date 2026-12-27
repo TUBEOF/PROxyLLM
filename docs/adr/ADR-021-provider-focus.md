@@ -39,7 +39,7 @@ Every type in the supported set has a concrete consumer:
 |---|---|---|
 | Keep every provider type and surface ever added | No migration; existing users unaffected | Keeps paying maintenance for unused paths; vendor drift keeps forcing fixture work |
 | Hide unused paths in the UI, keep the code | Smaller visible surface; reversible | Codecs, fixtures and matrix cells still rot; tests still pin shapes nobody uses |
-| Keep only the types with a consumer (this ADR) | Smaller surface; honest tests and docs; simpler IR | Old rows and configs of an unsupported type stop working; a migration page is required |
+| Keep only the types with a consumer (this ADR) | Smaller surface; honest tests and docs; simpler IR | Old rows and configs of an unsupported type stop working; the console lists them under Removed provider types |
 
 ## Decision
 
@@ -61,11 +61,11 @@ chain, strategy, health and capability-fallback path; the web-tool emulation
 loop is unchanged.
 
 A provider row whose type is not in the catalog cannot be constructed: the
-provider registry logs a skip with a pointer to the WebUI, and the migration
-page names the replacement for each unsupported type (`custom-openai` or an
-API key against a supported surface). The storage layer keeps the free-form
-provider type string, so no migration is needed and a future type stays a data
-change, not a schema change.
+provider registry logs a skip and the console lists the row under **Removed
+provider types**. The operator replaces it with a supported type or a custom
+OpenAI-compatible provider. The storage layer keeps the free-form provider
+type string, so no schema migration is needed and a future type stays a data
+change.
 
 ## Consequences
 

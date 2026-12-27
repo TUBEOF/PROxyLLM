@@ -339,9 +339,8 @@ func TestProviders_CRUDAndSecretConfigRejected(t *testing.T) {
 	assertStatus(t, w, http.StatusNotFound, "delete missing provider")
 }
 
-// Models carry per-model compatibility settings (compat JSON) — a stored
-// blob is a per-field override. The provider FK guarantee must surface as
-// 400.
+// Models carry a compat blob (the detected context window); the policy
+// derives from capabilities. The provider FK guarantee must surface as 400.
 func TestModels_CRUDRoundTrip(t *testing.T) {
 	env := newAdminEnv(t)
 	s := env.bootstrap(t, "operator")

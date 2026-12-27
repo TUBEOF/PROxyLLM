@@ -29,8 +29,9 @@ Streaming relay rules:
   transport's idle watchdog.
 
 `?beta=true` is accepted on the path and the query string rides through:
-`anthropic-version` and `anthropic-beta` headers are forwarded to the
-upstream verbatim, never filtered against an allowlist.
+Anthropic protocol headers (`anthropic-*`, including `anthropic-version` and
+`anthropic-beta`) are forwarded verbatim to Anthropic upstreams and never
+cross to another protocol family.
 
 ```bash
 curl http://localhost:8080/v1/messages \

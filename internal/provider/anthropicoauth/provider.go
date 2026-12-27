@@ -55,7 +55,7 @@ func New(id, baseURL string, auth Auth, caps provider.Capabilities, opts ...http
 			if err != nil {
 				return nil, err
 			}
-			h := provider.MergeForwarded(ctx, make(http.Header))
+			h := provider.MergeForwarded(ctx, provider.HeaderFamilyAnthropic, make(http.Header))
 			if h.Get("anthropic-version") == "" {
 				h.Set("anthropic-version", anthropicVersion)
 			}

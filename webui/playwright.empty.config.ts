@@ -1,7 +1,7 @@
-// Empty-state variant of the main config: the same V-1 capture rules, but
-// the fixture server runs with -seed=false, so every route renders its
-// honest empty state (plan §9: never fabricated metrics). Desktop only —
-// empty states are content tests, not layout tests.
+// Empty-state variant of the main config: the same capture rules, but the
+// fixture server runs with -seed=false, so every route renders its honest
+// empty state (never fabricated metrics). Desktop only — empty states are
+// content tests, not layout tests.
 
 import { defineConfig, devices } from '@playwright/test';
 

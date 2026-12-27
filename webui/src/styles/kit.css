@@ -565,9 +565,8 @@ body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);
 
 /* Provider-type cards (Providers page, 2026-10-08): compact clickable
    widgets in the token system — glass surface, hover lift with the card
-   glow, description block, auth hint. Block layout throughout (the
-   v1.0.1/v1.0.2 lesson: no variable-length text on a flex-wrap line that
-   other content sits under). */
+   glow, description block, auth hint. Block layout throughout: no
+   variable-length text on a flex-wrap line that other content sits under. */
 .provider-type-card{display:flex;flex-direction:column;padding:var(--space-5) var(--space-6);gap:var(--space-4);text-align:left;cursor:pointer;color:var(--fg);font:inherit;align-items:stretch;text-decoration:none}
 .provider-type-card:hover{border-color:var(--primary-500-alpha);box-shadow:var(--shadow-card-hover)}
 .provider-type-card:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -589,8 +588,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);
 /* The gutter's tree graphics are absolutely positioned; this sized spacer
    keeps the column from collapsing to zero and clipping them. */
 .logs-table .gutter-spacer{display:inline-block;width:18px;height:1px}
-/* (The conversation-adjacency chain marks were removed 2026-10-08 — the
-   gutter renders ONLY the parent→sub-op tree: how requests relate.) */
+/* The gutter renders only the parent→sub-op tree: how requests relate. */
 /* The tree rail's tone is the token layer's --rail. `--accent-dim` is a
    12%-alpha wash meant for soft fills; against the dark row surface it
    rendered nearly invisible, which is why the chaining read as noise
@@ -682,13 +680,10 @@ body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);
    The full value rides the cell's title. */
 .logs-table .col-account{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .logs-table .col-key{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* Model cell: also ONE line. The sub-operation meta used to hold this column
-   wide by being nowrap; with the second line gone nothing did, and a model id
-   wrapped onto two lines — the row height the elbow alignment depends on.
-   280px is the width that rule held, so the column keeps its size and only an
-   extreme id ellipsizes, with the full value in the cell's title. An alias
-   request appends its hop inline (`model → target`, `.alias-hop`, muted) —
-   still one line. */
+/* Model cell: also ONE line. The column is 280px wide and only an extreme id
+   ellipsizes, with the full value in the cell's title. An alias request
+   appends its hop inline (`model → target`, `.alias-hop`, muted) — still one
+   line. */
 .logs-table .col-model{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Tokens cell: the TI/TO/CR triple stays on ONE line — a wrapped triple
    turns one row into a column of numbers and destroys the table's density. */
