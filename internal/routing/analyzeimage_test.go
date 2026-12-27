@@ -16,7 +16,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -62,10 +61,12 @@ func (p *toolScriptProvider) Complete(_ context.Context, req ir.Request) (ir.Res
 	return p.resps[i], nil
 }
 
-func (p *toolScriptProvider) Stream(_ context.Context, req ir.Request) (<-chan ir.StreamEvent, func(), error) {
-	p.calls++
-	p.seen = append(p.seen, req)
-	return nil, func() {}, errors.New("stream not expected in this test")
+func (p *toolScriptProvider) Stream(ctx context.Context, req ir.Request) (<-chan ir.StreamEvent, func(), error) {
+	resp, err := p.Complete(ctx, req)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return responseStream(resp), func() {}, nil
 }
 
 // toolCall returns one analyze_image tool call part for the given input JSON.
@@ -590,7 +591,7 @@ func TestExecute_MixedForeignAndAnalyzeImageSurfacesClientCallOnly(t *testing.T)
 	}
 }
 
-func TestExecuteStream_AllBlindImageRequestRidesCompleteLoopAndSynthesizes(t *testing.T) {
+func TestExecuteStream_AllBlindImageRequestStreamsTheLoop(t *testing.T) {
 	c := ir.ImagePart{Source: "base64", MediaType: "image/png", Data: "iVBORw0KGgo="}
 	input, _ := json.Marshal(map[string]string{"image_ref": testRef("iVBORw0KGgo="), "prompt": "what error text?"})
 	main := &toolScriptProvider{id: "main", resps: []ir.Response{

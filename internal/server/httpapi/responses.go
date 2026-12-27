@@ -182,7 +182,7 @@ func (a *api) streamResponses(w http.ResponseWriter, r *http.Request, keyID stri
 	defer cancel()
 
 	enc := openai.NewResponsesStreamEncoder(w)
-	parts, answer, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model)
+	parts, answer, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model, false)
 	// Remember the turn so the client can chain it with previous_response_id
 	// (the conversation key rides the entry, as on the HTTP path — but the
 	// WS transport's history is per connection, so a turn streamed here

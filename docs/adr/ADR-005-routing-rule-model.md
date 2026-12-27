@@ -26,13 +26,21 @@ resolution, per-model compatibility policies.
 5. **Health gate** — circuit breaker (consecutive failures), exponential
    backoff, probe recovery; cooled-down providers skipped/deprioritized.
 
-**Failover semantics**: request-level retry only before the first streamed
-byte; once streaming, upstream failure terminates with a protocol-conform
-error event — no mid-stream provider swap. Retries on connection errors,
-429, 5xx honoring `Retry-After`. Every transition (skip, retry, failover,
-emulated-tool substitution, compat-policy application) is recorded in
-`route_trace` JSON in request_logs + WebUI request detail. **Fallbacks are
-never silent.**
+**Failover semantics**: retry and failover are per dispatch and happen only
+before that dispatch's first streamed block. A rate limit retries the same
+provider within the retry budget, honoring `Retry-After` (an announced wait
+beyond the backoff ceiling cools the account and the walk moves on); other
+retryable failures fail over to the next chain entry. Once a dispatch has sent
+its first block, that round is never re-dispatched and the request does not
+switch providers within it — an upstream failure terminates the stream with a
+protocol-conform error event, and the blocks already sent stay with the client.
+Every round of an emulation loop is its own dispatch, so a later round may
+again retry the same provider or fail over before its first event; the
+emulated stream opens as soon as the request is accepted, so a failure of the
+first model call is a terminal error event, not an HTTP status. Every
+transition (skip, retry, failover, emulated-tool substitution, compat-policy
+application) is recorded in `route_trace` JSON in request_logs + WebUI request
+detail. **Fallbacks are never silent.**
 
 ## Consequences
 

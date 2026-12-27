@@ -136,6 +136,13 @@ type EventSink interface {
 type StreamEncoderWithID interface {
 	translate.StreamEncoder
 	ResponseID() string
+
+	// WriteFailed writes the terminal response.failed event that ends a
+	// failed turn. The SSE transport also ends at EOF; the WebSocket
+	// transport stays open for the next turn, so its relay must close the
+	// turn explicitly or the client waits for a terminal event that never
+	// comes.
+	WriteFailed(ctx context.Context, err *ir.UpstreamError) error
 }
 
 // NewResponsesStreamEncoderWithID returns the encoder for a non-SSE sink
@@ -184,6 +191,37 @@ func (e *responsesStreamEncoder) Write(ctx context.Context, ev ir.StreamEvent) e
 		// Unknown event kinds relay as wire comments.
 		return e.emitComment("")
 	}
+}
+
+// WriteFailed encodes the terminal response.failed event:
+// status:"failed" with the error object, usage null — the official shape
+// (testdata/…/openai_responses_stream.json, "response.failed").
+func (e *responsesStreamEncoder) WriteFailed(ctx context.Context, ue *ir.UpstreamError) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	resp := e.baseSnapshot("failed")
+	er := &wireAPIError{Type: "upstream_error", Message: "upstream error", Code: "server_error"}
+	if ue != nil {
+		if ue.Type != "" {
+			er.Type = ue.Type
+		}
+		if ue.Message != "" {
+			er.Message = ue.Message
+		}
+		if ue.Code != "" {
+			er.Code = ue.Code
+		}
+	}
+	resp.Error = er
+	raw, err := json.Marshal(struct {
+		Type     string           `json:"type"`
+		Response *respEncSnapshot `json:"response"`
+	}{Type: "response.failed", Response: resp})
+	if err != nil {
+		return fmt.Errorf("openai/responses: encode response.failed event: %w", err)
+	}
+	return e.emitEvent("response.failed", string(raw))
 }
 
 // emitBlockStart maps a BlockStart onto response.output_item.added.

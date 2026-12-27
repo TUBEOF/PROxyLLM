@@ -401,3 +401,17 @@ func TestResponses_UnknownPreviousResponseID(t *testing.T) {
 		t.Errorf("upstream requests = %d, want 0 (the 404 must not dispatch)", len(reqs))
 	}
 }
+
+// TestResponses_EmulatedRoundsArriveEarly: on the Responses SSE wire the
+// first round's web_search_call item reaches the client while the model is
+// still working on the final answer.
+func TestResponses_EmulatedRoundsArriveEarly(t *testing.T) {
+	e, _ := newHoldEnv(t)
+	body := e.readUntil(t, "/v1/responses", holdResponsesRequest, `"type":"web_search_call"`)
+	if !strings.Contains(body, "response.created") {
+		t.Fatalf("the stream did not open: %q", body)
+	}
+	if strings.Contains(body, `"delta":"done"`) {
+		t.Fatalf("the final answer arrived although the model still holds it: %q", body)
+	}
+}

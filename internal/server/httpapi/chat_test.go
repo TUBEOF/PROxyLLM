@@ -493,3 +493,14 @@ func TestChatCompletions_Failover(t *testing.T) {
 		t.Errorf("upstream attempts = %d, want 2 (primary failed, fallback served)", len(reqs))
 	}
 }
+
+// TestChat_EmulatedRoundsArriveEarly: the chat wire cannot carry the server
+// tool blocks, so the observable early delivery is the role chunk — the
+// stream opens while the model is still working on the final answer.
+func TestChat_EmulatedRoundsArriveEarly(t *testing.T) {
+	e, _ := newHoldEnv(t)
+	body := e.readUntil(t, "/v1/chat/completions", holdChatRequest, `"role":"assistant"`)
+	if strings.Contains(body, `"content":"done"`) {
+		t.Fatalf("the final answer arrived although the model still holds it: %q", body)
+	}
+}

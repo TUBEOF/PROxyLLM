@@ -184,7 +184,13 @@ has no cell of its own — `tool_loop_headless` is the verified realization.
 
 Each fault cell gets its own provider account (the breaker and quota cooldowns
 are keyed by account, so sharing one would poison the next cell), and the CLI's
-in-flight retries drain before the next cell resets MockServer. The quota cell
+in-flight retries drain before the next cell resets MockServer. The one-shot
+fault mocks are also scoped to the cell's own model, so a request that
+outlives its cell cannot consume the next cell's fault. A request whose tools
+the proxy serves opens its stream before the model call, so the upstream
+rejection lands as the stream's terminal error event inside a 200 row; the
+cells accept that shape as well as the bare 402/529 status, and a successful
+row (no error text) can never satisfy them. The quota cell
 proves the CLI surfaces the 402 and then probes the same model directly: the
 cooled account answers the probe with the surface's overload status (503 on
 OpenAI, 529 on Anthropic) without reaching the upstream again. `fault_429`

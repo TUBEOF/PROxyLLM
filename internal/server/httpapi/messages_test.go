@@ -757,3 +757,17 @@ func TestMessages_SuffixedModelAppliesBaseCompatPolicy(t *testing.T) {
 		t.Errorf("thinking_handling=block must refuse the marker-bearing thinking request, got status %d — the marker must not bypass the base policy", code)
 	}
 }
+
+// TestMessages_EmulatedRoundsArriveEarly: on the Anthropic wire the first
+// round's server_tool_use and its result reach the client while the model is
+// still working on the final answer.
+func TestMessages_EmulatedRoundsArriveEarly(t *testing.T) {
+	e, _ := newHoldEnv(t)
+	body := e.readUntil(t, "/v1/messages", holdAnthropicRequest, "web_search_tool_result")
+	if !strings.Contains(body, "message_start") || !strings.Contains(body, "server_tool_use") {
+		t.Fatalf("the stream did not open with the round: %q", body)
+	}
+	if strings.Contains(body, `"text":"done"`) {
+		t.Fatalf("the final answer arrived although the model still holds it: %q", body)
+	}
+}
