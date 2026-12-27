@@ -1,5 +1,11 @@
 # PROxyLLM
 
+> [!WARNING]
+> PROxyLLM is in beta: bugs, incomplete behaviour and breaking changes can
+> occur between releases. If you hit one, [open an issue](https://github.com/TUBEOF/PROxyLLM/issues)
+> with what you sent and what happened — or, if you would like to help,
+> [contributions](CONTRIBUTING.md) are welcome.
+
 **One proxy for every AI coding CLI.** Claude Code, Codex, OpenCode and any
 OpenAI-compatible client point at PROxyLLM instead of at a vendor; the proxy
 holds the provider accounts, decides which model serves each request, and

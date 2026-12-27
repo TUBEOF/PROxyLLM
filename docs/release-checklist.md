@@ -48,8 +48,9 @@ Build the candidate from the commit to be tagged (`make build` or
 
 ## 3. Release notes and version references
 
-- The release notes (`docs/release-notes-vX.Y.Z.md`) carry the new version
-  in their title and describe what the release does.
+- The release notes carry the new version in their title and describe what
+  the release does. The repository keeps no changelog and no release-notes
+  file: the notes live only on the GitHub release page of `vX.Y.Z`.
 - `SECURITY.md`'s supported line names the new version.
 - `docs/api/openapi.json` `info.version` and the `docker run` example in
   [deployment](deployment.md) carry the new version.
