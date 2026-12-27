@@ -36,11 +36,6 @@ interface StubWindow {
 
 interface StubLive {
   windows?: StubWindow[];
-  session_pct?: number | null;
-  session_reset?: number;
-  weekly_pct?: number | null;
-  weekly_reset?: number;
-  credits?: { remaining?: number | null; limit?: number | null; reset?: number };
 }
 
 interface StubAccount {
@@ -58,6 +53,14 @@ interface StubAccount {
   cooldown?: { reason: string; until?: number; quota_until?: number; breaker_until?: number };
   fetched_at?: number;
   refreshable?: boolean;
+}
+
+// usedWindow is the windows-list form a provider's percent window takes now:
+// a percentage USED inside the window plus its reset instant. The stubs that
+// predate the uniform windows list carried flat per-window mirrors instead —
+// the admin usage DTO keeps only the windows list, so the stubs build one.
+function usedWindow(key: string, label: string, usedPct: number, resetAt?: number): StubWindow {
+  return { key, label, kind: 'percent', used_pct: usedPct, reset_at: resetAt, source: 'ollama_balance' };
 }
 
 function account(id: string, name: string, live: StubLive | null): StubAccount {
@@ -115,13 +118,12 @@ test('the reset countdown reads in the terms an operator counts in', async ({ pa
   await login(page);
   const now = Math.floor(Date.now() / 1000);
   await stubUsage(page, [
-    account('acc-2h', 'Two hours out', { session_pct: 10, session_reset: now + 2 * 3600 + 30 }),
+    account('acc-2h', 'Two hours out', { windows: [usedWindow('session', 'Session', 10, now + 2 * 3600 + 30)] }),
     account('acc-3h12', 'Three twelve out', {
-      session_pct: 20,
-      session_reset: now + 3 * 3600 + 12 * 60 + 45,
+      windows: [usedWindow('session', 'Session', 20, now + 3 * 3600 + 12 * 60 + 45)],
     }),
-    account('acc-25h', 'A day and an hour', { session_pct: 30, session_reset: now + 25 * 3600 + 30 }),
-    account('acc-30s', 'Under a minute', { session_pct: 40, session_reset: now + 45 }),
+    account('acc-25h', 'A day and an hour', { windows: [usedWindow('session', 'Session', 30, now + 25 * 3600 + 30)] }),
+    account('acc-30s', 'Under a minute', { windows: [usedWindow('session', 'Session', 40, now + 45)] }),
   ]);
   await page.goto('/quota');
 
@@ -135,7 +137,7 @@ test('the exact reset instant rides the countdown tooltip', async ({ page }) => 
   await login(page);
   const now = Math.floor(Date.now() / 1000);
   await stubUsage(page, [
-    account('acc-tip', 'Tooltip account', { session_pct: 10, session_reset: now + 2 * 3600 + 30 }),
+    account('acc-tip', 'Tooltip account', { windows: [usedWindow('session', 'Session', 10, now + 2 * 3600 + 30)] }),
   ]);
   await page.goto('/quota');
 
@@ -153,7 +155,7 @@ test('the exact reset instant rides the countdown tooltip', async ({ page }) => 
 
 test('a window without a reset carries no countdown', async ({ page }) => {
   await login(page);
-  await stubUsage(page, [account('acc-nr', 'No reset', { session_pct: 55, weekly_pct: 12 })]);
+  await stubUsage(page, [account('acc-nr', 'No reset', { windows: [usedWindow('session', 'Session', 55), usedWindow('weekly', 'Weekly', 12)] })]);
   await page.goto('/quota');
 
   const c = card(page, 'acc-nr');
@@ -170,7 +172,7 @@ test('the remaining bar shrinks and the reading is accessible', async ({ page })
   await login(page);
   const now = Math.floor(Date.now() / 1000);
   await stubUsage(page, [
-    account('acc-bar', 'Bar account', { session_pct: 28.8, session_reset: now + 2 * 3600 + 30 }),
+    account('acc-bar', 'Bar account', { windows: [usedWindow('session', 'Session', 28.8, now + 2 * 3600 + 30)] }),
   ]);
   await page.goto('/quota');
 
@@ -222,7 +224,7 @@ test('a reset in the past says so instead of going negative', async ({ page }) =
   await login(page);
   const now = Math.floor(Date.now() / 1000);
   await stubUsage(page, [
-    account('acc-past', 'Stale window', { session_pct: 99, session_reset: now - 60 }),
+    account('acc-past', 'Stale window', { windows: [usedWindow('session', 'Session', 99, now - 60)] }),
   ]);
   await page.goto('/quota');
 
@@ -291,7 +293,7 @@ test('refresh reports a skipped probe as a cached reading', async ({ page }) => 
   await login(page);
   const now = Math.floor(Date.now() / 1000);
   await stubUsage(page, [
-    account('acc-refresh', 'Refresh me', { session_pct: 10, session_reset: now + 2 * 3600 + 30 }),
+    account('acc-refresh', 'Refresh me', { windows: [usedWindow('session', 'Session', 10, now + 2 * 3600 + 30)] }),
   ]);
   await stubRefresh(page, { ok: true, skipped: true, retry_after: 42 });
   await page.goto('/quota');
@@ -318,7 +320,7 @@ test('the card carries no locally measured numbers', async ({ page }) => {
   await login(page);
   const now = Math.floor(Date.now() / 1000);
   await stubUsage(page, [
-    account('acc-local', 'Limit only', { session_pct: 28.8, session_reset: now + 2 * 3600 + 30 }),
+    account('acc-local', 'Limit only', { windows: [usedWindow('session', 'Session', 28.8, now + 2 * 3600 + 30)] }),
   ]);
   await page.goto('/quota');
 

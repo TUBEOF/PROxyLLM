@@ -45,8 +45,8 @@ type RateLimitCredits struct {
 	Raw        string
 }
 
-// RateLimitFamily is one named limit family (the default legacy family is
-// "codex"; extra families use the backend's limit id).
+// RateLimitFamily is one named limit family: the default one is "codex";
+// extra families use the backend's limit id.
 type RateLimitFamily struct {
 	ID        string
 	Name      string
@@ -54,19 +54,12 @@ type RateLimitFamily struct {
 	Secondary *RateLimitWindow
 }
 
-// RateLimits is one account's rate-limit state, read off a live response.
-// The legacy mirrors stay for the existing persistence contract; Families
-// and Credits carry the full snapshot.
+// RateLimits is one account's rate-limit state, read off a live response:
+// the named families and the credits carry the full snapshot.
 type RateLimits struct {
-	PrimaryUsedPct         *float64
-	PrimaryResetAt         int64
-	SecondaryUsedPct       *float64
-	SecondaryResetAt       int64
-	PrimaryWindowMinutes   int64
-	SecondaryWindowMinutes int64
-	Families               []RateLimitFamily
-	Credits                *RateLimitCredits
-	Source                 string // codex_headers | codex_sse
+	Families []RateLimitFamily
+	Credits  *RateLimitCredits
+	Source   string // codex_headers | codex_sse
 }
 
 const maxRateLimitFamilies = 8
@@ -78,16 +71,6 @@ func rateLimitFromHeaders(h http.Header) (RateLimits, bool) {
 	rl := RateLimits{Source: "codex_headers"}
 	primary := windowFromHeaders(h, "x-codex-primary")
 	secondary := windowFromHeaders(h, "x-codex-secondary")
-	if primary != nil {
-		rl.PrimaryUsedPct = primary.UsedPct
-		rl.PrimaryResetAt = primary.ResetAt
-		rl.PrimaryWindowMinutes = primary.WindowMinutes
-	}
-	if secondary != nil {
-		rl.SecondaryUsedPct = secondary.UsedPct
-		rl.SecondaryResetAt = secondary.ResetAt
-		rl.SecondaryWindowMinutes = secondary.WindowMinutes
-	}
 	if primary != nil || secondary != nil {
 		rl.Families = append(rl.Families, RateLimitFamily{
 			ID: "codex", Name: "Codex", Primary: primary, Secondary: secondary,
@@ -291,15 +274,9 @@ func (t *sseRateLimitTap) flush() {
 	fam := RateLimitFamily{ID: name, Name: name}
 	if w := rateLimitEventWindow(event.RateLimits.Primary); w != nil {
 		fam.Primary = w
-		rl.PrimaryUsedPct = w.UsedPct
-		rl.PrimaryResetAt = w.ResetAt
-		rl.PrimaryWindowMinutes = w.WindowMinutes
 	}
 	if w := rateLimitEventWindow(event.RateLimits.Secondary); w != nil {
 		fam.Secondary = w
-		rl.SecondaryUsedPct = w.UsedPct
-		rl.SecondaryResetAt = w.ResetAt
-		rl.SecondaryWindowMinutes = w.WindowMinutes
 	}
 	if fam.Primary != nil || fam.Secondary != nil {
 		rl.Families = append(rl.Families, fam)

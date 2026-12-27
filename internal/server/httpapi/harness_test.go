@@ -136,9 +136,7 @@ func newEnvWithAuthOpts(t *testing.T, authOpts []auth.Option, rules ...routing.R
 	h := New(Params{Store: st, Router: router, Executor: exec})
 
 	// Production parity: main derives the client-key hasher from
-	// the master key; without it this store would issue legacy Argon2id rows and
-	// every request in this suite would pay a KDF that no production request
-	// pays.
+	// the master key; without one, key creation is refused.
 	st.SetKeyHasher(storage.NewKeyHasher([]byte(testMasterKey)))
 	keyID, key, err := auth.CreateClientKey(ctx, st, "httpapi-test")
 	if err != nil {
@@ -163,11 +161,17 @@ func newEnvWithAuthOpts(t *testing.T, authOpts []auth.Option, rules ...routing.R
 // seedModel stores one model row (compat config) for the FK provider.
 func (e *env) seedModel(t *testing.T, id string, compat json.RawMessage) {
 	t.Helper()
+	e.seedModelCaps(t, id, json.RawMessage(`{}`), compat)
+}
+
+func (e *env) seedModelCaps(t *testing.T, id string, capabilities, compat json.RawMessage) {
+	t.Helper()
 	if err := e.store.PutModel(context.Background(), storage.Model{
-		ID:         id,
-		ProviderID: "mock-main",
-		Name:       id,
-		Compat:     compat,
+		ID:           id,
+		ProviderID:   "mock-main",
+		Name:         id,
+		Capabilities: capabilities,
+		Compat:       compat,
 	}); err != nil {
 		t.Fatalf("seed model %s: %v", id, err)
 	}

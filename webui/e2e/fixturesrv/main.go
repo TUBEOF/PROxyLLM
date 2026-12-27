@@ -95,6 +95,10 @@ func run(addr, dbURL string, seedData bool) error {
 		return err
 	}
 	store.SetEnvelope(envelope)
+	// Production installs the client-key hasher from the same master key
+	// (cmd/proxyllm); without it the store refuses to hash a client key —
+	// the keys page's display-once create would answer 400.
+	store.SetKeyHasher(storage.NewKeyHasher(masterKey))
 
 	if err := seed(context.Background(), store, seedData); err != nil {
 		return err
@@ -226,7 +230,10 @@ func seed(ctx context.Context, store *storage.Store, seedData bool) error {
 		}
 	}
 
-	// Models with capability flags and per-model compat policies (§6.4).
+	// Models with capability flags. Policy comes from the capabilities
+	// (the derived policy — compat blobs carry only detected facts such as
+	// the context window), so no compat blob is seeded here; the routing
+	// behavior these fixtures were written against is unchanged.
 	models := []storage.Model{
 		{
 			ID:         "mdl-gpt5",
@@ -234,7 +241,6 @@ func seed(ctx context.Context, store *storage.Store, seedData bool) error {
 			Name:       "gpt-5",
 			Capabilities: json.RawMessage(`{"streaming":true,"tools":true,"vision":true,` +
 				`"web_search":true,"thinking":true}`),
-			Compat:   json.RawMessage(`{"thinking_handling":"strip","max_tokens_clamp":32000}`),
 			Priority: 100,
 		},
 		{
@@ -243,7 +249,6 @@ func seed(ctx context.Context, store *storage.Store, seedData bool) error {
 			Name:       "claude-sonnet-5",
 			Capabilities: json.RawMessage(`{"streaming":true,"tools":true,"vision":true,` +
 				`"thinking":true}`),
-			Compat:   json.RawMessage(`{"thinking_handling":"forward","cache_control":"forward"}`),
 			Priority: 90,
 		},
 		{
@@ -251,7 +256,6 @@ func seed(ctx context.Context, store *storage.Store, seedData bool) error {
 			ProviderID:   "prv-ollama",
 			Name:         "llama3.3-70b",
 			Capabilities: json.RawMessage(`{"streaming":true,"tools":true}`),
-			Compat:       json.RawMessage(`{"thinking_handling":"map-to-reasoning-effort"}`),
 			Priority:     50,
 		},
 		// The test-button target: the Playwright spec clicks
@@ -263,7 +267,6 @@ func seed(ctx context.Context, store *storage.Store, seedData bool) error {
 			ProviderID:   "prv-test",
 			Name:         "ok-model",
 			Capabilities: json.RawMessage(`{"streaming":true,"tools":true,"vision":true}`),
-			Compat:       json.RawMessage(`{"thinking_handling":"strip"}`),
 			Priority:     10,
 		},
 	}

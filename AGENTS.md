@@ -5,8 +5,8 @@ pre-production development**. It is not a Claude-Code-only adapter: one
 process serves OpenAI-compatible (`/v1/chat/completions`, `/v1/responses`,
 `/v1/models`), Anthropic-compatible (`/v1/messages`,
 `/v1/messages/count_tokens`) and native Ollama (`/api/chat`, `/api/tags`),
-with a canonical IR between the protocol families (ADR-021 removed the
-decision surfaces and the Gemini type; see docs/release-migration.md).
+with a canonical IR between the protocol families (ADR-021 defines the
+supported provider and surface set).
 Any supported client protocol can reach any
 supported upstream protocol; Claude Code is one supported client, not the
 product's scope.

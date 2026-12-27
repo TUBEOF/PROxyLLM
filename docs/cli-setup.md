@@ -36,8 +36,8 @@ environment:
 | CLI | File | What is written |
 |---|---|---|
 | Claude Code | `~/.claude/settings.json` | `env`: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` |
-| Codex | `~/.codex/config.toml`, `~/.codex/auth.json` | config: `model`, `model_provider = "proxyllm"`, `model_reasoning_effort`, `[model_providers.proxyllm]` (`base_url`, `wire_api = "responses"`, `requires_openai_auth = true`, `model_catalog_url`), `[features] api_key_model_discovery = true`; auth: `OPENAI_API_KEY` and `auth_mode = "apikey"` |
-| OpenCode | `~/.config/opencode/opencode.json` | `provider.proxyllm` (`npm: "@ai-sdk/openai-compatible"`, `options.baseURL`, `options.apiKey`, `models`, max 20) and the default `model` |
+| Codex | `~/.codex/config.toml`, `~/.codex/auth.json` | config: `model`, `model_provider = "proxyllm"`, `model_reasoning_effort`, `[model_providers.proxyllm]` (`name = "PROxyLLM"`, `base_url`, `wire_api = "responses"`, `requires_openai_auth = true`, `model_catalog_url`), `[features] api_key_model_discovery = true`; auth: `OPENAI_API_KEY` and `auth_mode = "apikey"` |
+| OpenCode | `~/.config/opencode/opencode.json` | `provider.proxyllm` (`npm: "@ai-sdk/openai-compatible"`, `name: "PROxyLLM"`, `options.baseURL`, `options.apiKey`, `models`, max 20) and the default `model` |
 
 The client key is written to Claude Code's settings, to Codex's
 `~/.codex/auth.json` and to the OpenCode provider block — all three files are
@@ -79,10 +79,9 @@ PROXYLLM_CLIS=claude,codex bash install.sh --yes
   `# managed by PROxyLLM: begin/end`. `~/.codex/auth.json` is parsed as JSON
   and only `OPENAI_API_KEY` and `auth_mode` are written; every other key
   survives.
-- **OpenCode**: the `providers.proxyllm` object and the default `model` are
-  replaced using the documented shape (`providers` / `package` /
-  `settings`, verified against the OpenCode provider docs —
-  opencode.ai/docs/providers); other providers and settings survive.
+- **OpenCode**: the `provider.proxyllm` object and the default `model` are
+  replaced (`provider` / `npm` / `options`, the shape OpenCode 1.19.5 reads
+  and `scripts/install.sh` writes); other providers and settings survive.
 - Every write starts with `file.bak.<epoch>`, and files carrying the key are
   `chmod 600`.
 - A second run is byte-identical (idempotent).

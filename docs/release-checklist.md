@@ -1,7 +1,7 @@
-# v2.0.0 manual smoke checklist
+# Release smoke checklist
 
-Run after the PR chain is merged and before announcing the release. The
-maintainer runs these; the implementation prepares them.
+Run before announcing a release. The maintainer runs these; the
+implementation prepares them.
 
 1. `curl http://<host>:8080/healthz` answers `ok`.
 2. First visit bootstraps the admin; the wizard opens.
@@ -24,7 +24,7 @@ maintainer runs these; the implementation prepares them.
    For each, confirm the request row's provider, status and token usage.
 8. `/v1/model_catalog` answers a top-level `models` array; Codex's `/model`
    picker shows a proxy model.
-9. After the image is published: pull `ghcr.io/tubeof/proxyllm:v2.0.0`, then
+9. After the image is published: pull `ghcr.io/tubeof/proxyllm:<tag>`, then
    pin `docker/compose.yaml` and the deployment example to that tag.
-10. Move `SECURITY.md`'s supported line to 2.x only and publish the release
-    notes (strip the draft/checklist sections).
+10. Set `SECURITY.md`'s supported line to the new major and publish the
+    release notes (strip the draft/checklist sections).

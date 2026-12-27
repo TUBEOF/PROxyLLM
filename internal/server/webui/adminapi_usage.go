@@ -1,4 +1,4 @@
-// Admin usage endpoints (ADR-012, amendment 2026-10-17): the Quota page's
+// Admin usage endpoints (ADR-012): the Quota page's
 // backend — cached account usage state and on-demand refresh against the
 // ollama.com settings page. The card shows the account's own limits only;
 // the local usage_daily aggregate does not feed it.
@@ -68,7 +68,7 @@ type usageWindowDTO struct {
 }
 
 // cooldownDTO carries the active cooldown deadlines (unix seconds; 0 =
-// inactive). The badge reason is also mirrored in the legacy health field.
+// inactive). The badge reason is also mirrored in the health field.
 type cooldownDTO struct {
 	Reason       string `json:"reason"`
 	Until        int64  `json:"until,omitempty"`
@@ -79,22 +79,6 @@ type cooldownDTO struct {
 type liveUsageDTO struct {
 	// Windows is the current, provider-neutral reading.
 	Windows []usageWindowDTO `json:"windows,omitempty"`
-
-	// Legacy mirrors; kept for one release so an older bundle still renders.
-	SessionPct   *float64 `json:"session_pct,omitempty"`
-	SessionReset int64    `json:"session_reset,omitempty"`
-	WeeklyPct    *float64 `json:"weekly_pct,omitempty"`
-	WeeklyReset  int64    `json:"weekly_reset,omitempty"`
-
-	// Credits is the Firecrawl team-credit window: remaining/plan and the
-	// billing-period end. Pointers keep an unknown count unknown.
-	Credits *creditsUsageDTO `json:"credits,omitempty"`
-}
-
-type creditsUsageDTO struct {
-	Remaining *float64 `json:"remaining,omitempty"`
-	Limit     *float64 `json:"limit,omitempty"`
-	Reset     int64    `json:"reset,omitempty"`
 }
 
 // UsageProbeType reports whether the production prober implements a scrape
@@ -164,12 +148,7 @@ func (a *AdminAPI) getAccountUsage(w http.ResponseWriter, r *http.Request) {
 			// error-only blob must render the empty state (with its error),
 			// never a pair of empty bars.
 			if blob.HasWindows() {
-				entry.Live = &liveUsageDTO{
-					SessionPct:   blob.SessionPct,
-					SessionReset: blob.SessionReset,
-					WeeklyPct:    blob.WeeklyPct,
-					WeeklyReset:  blob.WeeklyReset,
-				}
+				entry.Live = &liveUsageDTO{}
 				for _, w := range blob.Windows {
 					entry.Live.Windows = append(entry.Live.Windows, usageWindowDTO{
 						Key: w.Key, Label: w.Label, Kind: w.Kind,
@@ -180,13 +159,7 @@ func (a *AdminAPI) getAccountUsage(w http.ResponseWriter, r *http.Request) {
 						Source: w.Source, Note: w.Note,
 					})
 				}
-				if blob.RemainingCredits != nil || blob.PlanCredits != nil || blob.CreditsReset > 0 {
-					entry.Live.Credits = &creditsUsageDTO{
-						Remaining: blob.RemainingCredits,
-						Limit:     blob.PlanCredits,
-						Reset:     blob.CreditsReset,
-					}
-				}
+
 			}
 		}
 		if a.healthSnapshot != nil {
@@ -261,8 +234,7 @@ func (a *AdminAPI) refreshAccountUsage(ctx context.Context, accountID string) Re
 
 // overviewDTO is the Dashboard's single-poll snapshot (live
 // updates): the trailing 14 UTC days of usage plus today's aggregate —
-// one GET replaces the Overview page's multi-request mount and makes the
-// poll trivial.
+// one GET serves the Overview page's mount and keeps the poll trivial.
 type overviewDTO struct {
 	GeneratedAt int64            `json:"generated_at"`
 	Usage       []usageDTO       `json:"usage"`

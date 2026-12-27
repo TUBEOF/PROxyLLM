@@ -32,7 +32,7 @@ func TestWarningText_AcceptsEveryShapeSeenOnTheWire(t *testing.T) {
 	}{
 		{"null", `null`, ""},
 		{"documented string", `"partial source degradation"`, "partial source degradation"},
-		{"legacy empty array", `[]`, ""},
+		{"empty array", `[]`, ""},
 		{"array of strings", `["sources unavailable", "extraction partial"]`, "sources unavailable; extraction partial"},
 		{"empty string", `""`, ""},
 	}

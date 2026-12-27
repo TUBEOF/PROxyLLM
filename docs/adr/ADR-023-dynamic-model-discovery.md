@@ -8,8 +8,7 @@
 The three target CLIs each hard-code a model list. Without a discovery path,
 a proxy model (for example `ollamacloud/glm-5.3` or an alias) exists but is
 invisible in the pickers, and the operator has to edit a model name by hand
-before the first request. The v2.0.0 work order names the exact mechanism for
-each CLI.
+before the first request. Each supported CLI has its own discovery mechanism:
 
 - **Claude Code** (2.1.269 and later): with
   `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`, it calls
@@ -48,9 +47,9 @@ each CLI.
 
 ## Decision
 
-1. **Anthropic `GET /v1/models`** stays the Claude Code discovery source. It
-   gains `display_name` and `description` from the model row, appended without
-   changing `data[].id`. The docs and the installer recommend a routing alias
+1. **Anthropic `GET /v1/models`** is the Claude Code discovery source. It
+   carries `display_name` and `description` from the model row, appended
+   without changing `data[].id`. The docs and the installer recommend a routing alias
    whose id contains `claude` or `anthropic` (for example
    `anthropic/glm-5.3`) when the model must appear in Claude Code's picker.
    This is a naming convention, not proxy-side renaming: the proxy never
@@ -60,8 +59,8 @@ each CLI.
    installer writes `model_catalog_url` into `~/.codex/config.toml` and turns
    on `api_key_model_discovery`. The exact field set is taken from the
    codex-rs models manager at implementation time and recorded in
-   `docs/research/codex-model-catalog.md` with a citation — a fixture built
-   from a guess is a defect, not a snapshot.
+   `docs/research/codex-model-catalog.md`, with the sources and revisions
+   recorded there — a fixture built from a guess is a defect, not a snapshot.
 3. **OpenCode** gets no new endpoint. The installer reads the proxy's
    `/v1/models` and generates the static `models` blocks.
 
@@ -82,13 +81,13 @@ each CLI.
 
 - Claude Code gateway discovery (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`,
   `/v1/models?limit=1000`, the substring filter) — code.claude.com
-  LLM-gateway discovery documentation, transcribed in the v2.0.0 work order;
-  re-verify the flag and shape before implementation.
+  LLM-gateway discovery documentation.
 - Codex catalog (`model_catalog_url`, `[features] api_key_model_discovery`,
   the top-level `models` key, `client_version`) —
   `docs.litellm.ai/docs/proxy/client_setup/codex_cli` and openai/codex
-  configuration references, accessed 2026-11-26; field names re-verified
-  against codex-rs at implementation time.
+  configuration references, accessed 2026-11-26; the field names are
+  transcribed from `codex-rs` in
+  [`docs/research/codex-model-catalog.md`](../research/codex-model-catalog.md).
 - OpenCode custom providers and static `models` blocks — opencode.ai/docs,
   accessed 2026-11-26.
 

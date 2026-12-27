@@ -29,9 +29,8 @@ import (
 // authCreateKey creates one client key directly in the store (test
 // shortcut around the WebUI flow that will own this later).
 // authCreateKey mints a client key for the server tests. It wires the keyed-MAC
-// hasher first, exactly as main does: without it the row would be
-// legacy Argon2id and every authenticated request in this suite would pay a KDF
-// no production request pays.
+// hasher first, exactly as main does: without one the write is refused
+// (the MAC key is what makes a stored hash verifiable).
 func authCreateKey(ctx context.Context, st *storage.Store) (string, string, error) {
 	st.SetKeyHasher(storage.NewKeyHasher([]byte("master-key-material-for-tests")))
 	return auth.CreateClientKey(ctx, st, "server-test")
@@ -225,7 +224,6 @@ func TestServer_WithEmulatorAnswersWebSearch(t *testing.T) {
 		ID:         "gpt-5",
 		ProviderID: "mock-main",
 		Name:       "gpt-5",
-		Compat:     json.RawMessage(`{"server_tool_emulation":"emulate-firecrawl"}`),
 	}); err != nil {
 		t.Fatalf("put model: %v", err)
 	}

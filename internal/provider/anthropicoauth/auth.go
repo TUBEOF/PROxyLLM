@@ -33,11 +33,11 @@ const (
 	// configuration override, not a second default).
 	TokenEndpoint = "https://platform.claude.com/v1/oauth/token" //nolint:gosec // a public documented endpoint, not a credential
 	// OAuthClientID is the Claude Code client id; operators may override it
-	// through AuthConfig.ClientID (OQ-1).
+	// through AuthConfig.ClientID.
 	OAuthClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 	// DefaultRedirectPort is the documented Claude Code loopback port.
 	DefaultRedirectPort = 53692
-	// DefaultScope is the minimal chat scope set (OQ-2).
+	// DefaultScope is the minimal chat scope set.
 	DefaultScope = "user:profile user:inference"
 
 	// BetaHeader is the Anthropic beta flag that accompanies an OAuth bearer.

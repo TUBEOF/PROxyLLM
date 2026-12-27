@@ -153,7 +153,7 @@ func TestSync_PreservesOperatorEdits(t *testing.T) {
 	// Operator-curated row: custom priority + compat.
 	if err := s.PutModel(context.Background(), storage.Model{
 		ID: "custom-openai/model-x", ProviderID: "acc-a", Name: "model-x",
-		Capabilities: []byte(`{"vision":true}`), Compat: []byte(`{"thinking_handling":"block"}`),
+		Capabilities: []byte(`{"vision":true}`), Compat: []byte(`{"context_window":131072}`),
 		Priority: 9, Origin: storage.ModelSyncedOrigin,
 	}); err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestSync_PreservesOperatorEdits(t *testing.T) {
 		t.Errorf("operator priority was clobbered: %+v", m)
 	}
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
-	assertBlob(t, "compat", string(m.Compat), map[string]any{"thinking_handling": "block"})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 131072})
 	if state, err := s.GetModelSyncState(context.Background()); err != nil || state.Providers[0].Updated != 0 {
 		t.Errorf("no-op refresh counted as update: state=%+v err=%v", state, err)
 	}
@@ -360,9 +360,9 @@ func TestSync_PreFeatureSyncedRowReceivesDetection(t *testing.T) {
 // decision slot) receives the detected fact on the next run, and only
 // once: the key's presence ends the backfill.
 // A sync-authored row that predates a provider's capability detection (the
-// Codex case: the old lister wrote tools/vision/thinking false) is repaired
-// on the next run. The backfill upgrades only existing false facts, never
-// invents a missing key, and is idempotent.
+// Codex case: tools/vision/thinking stored as false) is repaired on the next
+// run. The backfill upgrades only existing false facts, never invents a
+// missing key, and is idempotent.
 func TestSync_BackfillsDetectedCapabilitiesIntoStaleRow(t *testing.T) {
 	s := openStore(t, "acc-a")
 	old := `{"code_execution":false,"decision":false,"streaming":true,"thinking":false,` +
@@ -391,8 +391,8 @@ func TestSync_BackfillsDetectedCapabilitiesIntoStaleRow(t *testing.T) {
 	m := mustGet(t, s, "custom-openai/model-x")
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{
 		"streaming": true, "tools": true, "vision": true, "thinking": true,
-		// The stale row carries a decision key from the removed surface
-		// (ADR-021); it is preserved, not rewritten.
+		// The stale row carries a decision key this build does not know; the
+		// backfill preserves it rather than rewriting it.
 		"decision": false, "web_search": false, "web_fetch": false, "code_execution": false,
 	})
 	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 272000})
@@ -443,7 +443,7 @@ func TestSync_OperatorContextWindowPinSurvives(t *testing.T) {
 	if err := s.PutModel(context.Background(), storage.Model{
 		ID: "custom-openai/glm-5.3-flash", ProviderID: "acc-a", Name: "glm-5.3-flash",
 		Capabilities: []byte(`{"vision":true}`),
-		Compat:       []byte(`{"thinking_handling":"block","context_window":131072}`),
+		Compat:       []byte(`{"context_window":131072}`),
 		Origin:       storage.ModelSyncedOrigin,
 	}); err != nil {
 		t.Fatal(err)
@@ -455,9 +455,7 @@ func TestSync_OperatorContextWindowPinSurvives(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	m := mustGet(t, s, "custom-openai/glm-5.3-flash")
-	assertBlob(t, "compat", string(m.Compat), map[string]any{
-		"thinking_handling": "block", "context_window": 131072,
-	})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 131072})
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
 }
 
@@ -468,7 +466,7 @@ func TestSync_ManualRowNeverMerged(t *testing.T) {
 	if err := s.PutModel(context.Background(), storage.Model{
 		ID: "custom-openai/glm-5.3-flash", ProviderID: "acc-a", Name: "glm-5.3-flash",
 		Capabilities: []byte(`{"tools":false}`), // manual operator choice
-		Compat:       []byte(`{"thinking_handling":"block"}`),
+		Compat:       []byte(`{"context_window":131072}`),
 		Origin:       storage.ModelManualOrigin,
 	}); err != nil {
 		t.Fatal(err)
@@ -481,18 +479,18 @@ func TestSync_ManualRowNeverMerged(t *testing.T) {
 	}
 	m := mustGet(t, s, "custom-openai/glm-5.3-flash")
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"tools": false})
-	assertBlob(t, "compat", string(m.Compat), map[string]any{"thinking_handling": "block"})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 131072})
 }
 
 // An existing synced row whose compat blob carries other keys but no
 // context_window receives the detected value only — the other keys and a
 // non-empty capabilities blob stay untouched.
-func TestSync_MergesContextWindowIntoPopulatedCompat(t *testing.T) {
+func TestSync_ContextWindowDetectsOnTheOperatorBlob(t *testing.T) {
 	s := openStore(t, "acc-a")
 	if err := s.PutModel(context.Background(), storage.Model{
 		ID: "custom-openai/glm-5.3-flash", ProviderID: "acc-a", Name: "glm-5.3-flash",
-		Capabilities: []byte(`{"vision":true}`),               // operator blob: untouched
-		Compat:       []byte(`{"thinking_handling":"block"}`), // no pin
+		Capabilities: []byte(`{"vision":true}`), // operator blob: untouched
+		Compat:       []byte(`{}`),              // the sync writes the detected window in
 		Origin:       storage.ModelSyncedOrigin,
 	}); err != nil {
 		t.Fatal(err)
@@ -504,9 +502,7 @@ func TestSync_MergesContextWindowIntoPopulatedCompat(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	m := mustGet(t, s, "custom-openai/glm-5.3-flash")
-	assertBlob(t, "compat", string(m.Compat), map[string]any{
-		"thinking_handling": "block", "context_window": 1048576,
-	})
+	assertBlob(t, "compat", string(m.Compat), map[string]any{"context_window": 1048576})
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
 }
 
@@ -656,5 +652,33 @@ func TestSync_CustomProvidersKeepTheirOwnModelIdentity(t *testing.T) {
 		if ps.Added != 1 || ps.Skipped != 0 {
 			t.Errorf("provider %s state = %+v, want one added model", ps.ProviderID, ps)
 		}
+	}
+}
+
+func TestSync_TaglessCustomProviderRefused(t *testing.T) {
+	// A custom provider row without its model-identity tag has no identity
+	// to import under: the run refuses the provider (skip + reason) and
+	// imports no row — a model row carries its tag by construction.
+	s := openStore(t)
+	if err := s.PutProvider(context.Background(), storage.Provider{
+		ID: "tagless", Type: "custom-openai", Name: "tagless",
+		Config: json.RawMessage(`{"base_url":"https://tagless.example/v1"}`)}); err != nil {
+		t.Fatalf("seed tagless provider: %v", err)
+	}
+	reg := &fakeRegistry{}
+	reg.Register((&stubProvider{id: "tagless", list: []provider.ModelInfo{{Name: "unguarded-name"}}}).asLister())
+
+	state, err := New(s, reg, testLogger()).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(state.Providers) != 1 || state.Providers[0].Skipped != 1 {
+		t.Fatalf("providers = %+v, want the tagless provider skipped", state.Providers)
+	}
+	if !strings.Contains(state.Providers[0].SkippedReason, "model-identity tag") {
+		t.Errorf("skip reason = %q, want the missing model-identity tag named", state.Providers[0].SkippedReason)
+	}
+	if _, err := s.GetModel(context.Background(), "tagless/unguarded-name"); !isNotFound(err) {
+		t.Errorf("the refused import must leave no row, err = %v", err)
 	}
 }

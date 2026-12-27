@@ -90,10 +90,9 @@ func TestAuthCostIsNotAKdfPerRequest(t *testing.T) {
 	}
 	e := newEnv(t)
 	ctx := context.Background()
-	// Wire the client-key hasher the way main does, BEFORE the key is created:
-	// without it the store writes a legacy Argon2id row and every request pays
-	// the KDF — which is exactly the state this test exists to rule out (and
-	// what it measured: a 71 ms gap).
+	// Wire the client-key hasher the way main does, BEFORE the key is created —
+	// exactly the state this test measures (the auth path is part of the
+	// production request cost).
 	e.store.SetKeyHasher(storage.NewKeyHasher([]byte("master-key-material-for-tests")))
 	_, key, err := auth.CreateClientKey(ctx, e.store, "scalability")
 	if err != nil {

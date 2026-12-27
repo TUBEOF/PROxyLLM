@@ -1,7 +1,7 @@
 # Research notes
 
 Vendor wire facts that are not derivable from this repository's code, each
-with the sources and access dates they were read from. A note records what
+with its sources and revisions. A note records what
 the source states and marks anything unverified; the implementation takes
 the verified subset and leaves the rest as a documented open question.
 

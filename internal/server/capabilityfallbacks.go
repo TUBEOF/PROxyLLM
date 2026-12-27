@@ -6,7 +6,7 @@ package server
 // (provider, wire-model) chain entries. This file owns that translation:
 // store.GetModel per ID → ChainEntry{ProviderID, Model: row.Name}, with
 // last-known-good semantics — unknown IDs are skipped with a log line
-// (v1.0.2 lists of provider IDs/Types do not resolve as model rows and are
+// (a list of provider IDs or types does not resolve as model rows and is
 // dropped until the operator re-saves), a store read failure leaves the
 // live fallback untouched. Learning rides the same pair: the executor's
 // OnCapabilityGap carries the chain entry, the storage layer locates the
@@ -77,10 +77,10 @@ func resolveCaptionConfig(ctx context.Context, store *storage.Store) routing.Cap
 // log line (never a de-route of the whole list); the store read failure is
 // returned for the caller's last-known-good policy.
 //
-// Since ADR-014 these entries name the models that DESCRIBE an image; they
-// never receive the conversation, so nothing about their context window
-// belongs here. The model row's declared window stays a property of the row
-// (the model sync keeps writing it) — it does not gate the rescue.
+// These entries name the models that DESCRIBE an image (ADR-014); they never
+// receive the conversation, so nothing about their context window belongs
+// here. The model row's declared window stays a property of the row (the
+// model sync keeps writing it) — it does not gate the rescue.
 func resolveCapabilityFallbacks(ctx context.Context, store *storage.Store, logger *slog.Logger) ([]routing.ChainEntry, error) {
 	ids, err := store.GetVisionFallback(ctx)
 	if err != nil {
@@ -110,8 +110,8 @@ func resolveCapabilityFallbacks(ctx context.Context, store *storage.Store, logge
 // entry is a WEB-TOOL ACCOUNT ID resolved to its emulator among the just-
 // loaded accounts. Unknown IDs are skipped with a warn (same
 // last-known-good contract as resolveCapabilityFallbacks; the Put path
-// already validated kind membership — a stale row can only exist from a
-// pre-validation database or a since-deleted account). An empty/unresolvable
+// already validated kind membership — a row that references nothing can
+// only be a since-deleted account). An empty/unresolvable
 // list falls back to the account insertion order (the pre-list behavior).
 // The store read failure is returned; callers keep the live pool.
 func resolveWebToolFallbacks(ctx context.Context, store *storage.Store, logger *slog.Logger, emus []NamedEmulator) (search, fetch []NamedEmulator, err error) {

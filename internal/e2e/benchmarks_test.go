@@ -37,10 +37,8 @@ import (
 // HTTP client, so measured overhead is the proxy's own, not an SDK's.
 //
 // The measured path is the PRODUCTION one, key check included. Measuring an
-// auth-disabled mirror instead would exclude key verification — with Argon2id
-// that was ~20 ms per request, deliberately slow, authentication cost rather
-// than proxy overhead. Client keys now verify with a
-// keyed MAC, and the gap between the two paths is within measurement noise
+// auth-disabled mirror instead would exclude key verification, and the
+// keyed-MAC gap between the two paths is within measurement noise
 // (internal/e2e/scalability_test.go asserts exactly that), so excluding the
 // auth path would only mean measuring something nobody runs.
 type benchEnv struct {
@@ -313,16 +311,14 @@ func TestPerfBudgets(t *testing.T) {
 	// pipeline runs the default hard mode as its gate.
 	reportOnly := os.Getenv("PROXYLLM_PERF_BUDGETS") == "report"
 
-	// The ceiling is unchanged, and it is the one number here this environment
-	// cannot calibrate: this container measures an auth-ON p99 of ~11-16 ms
-	// (best of five batches) for code the release runner historically measured at
-	// 2.6-5.9 ms, so a threshold set from here would encode this box's noise.
-	// The measurement itself now covers the production path (see benchEnv), and
-	// the claim that made the old auth-disabled mirror defensible — that
-	// verification cost a KDF per request — is gone: scalability_test.go asserts
-	// the auth-on/auth-off gap is within noise. Recalibrating the number needs a
-	// quiet-runner pass on the release job; CI's main-branch run is report mode,
-	// and the release gate is where it bites.
+	// The ceiling is the one number here this environment cannot calibrate:
+	// this container measures an auth-ON p99 of ~11-16 ms (best of five
+	// batches) where the release runner measures 2.6-5.9 ms, so a threshold
+	// set from here would encode this box's noise. The measurement covers the
+	// production path (see benchEnv), and scalability_test.go asserts the
+	// auth-on/auth-off gap is within noise. Recalibrating the number needs a
+	// quiet-runner pass on the release job; CI's main-branch run is report
+	// mode, and the release gate is where it bites.
 	t.Logf("non-streaming latency p99 (best of %d batches) = %.2f ms (budget 10 ms)", batches, p99)
 	if p99 > 10.0 {
 		if reportOnly {

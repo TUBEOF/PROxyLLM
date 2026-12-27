@@ -12,9 +12,9 @@ generated from it. When a vendor changes a shape, the source fixture is
 re-read and re-transcribed by a human; the derived file must never be the
 thing that is "fixed" to make a test pass.
 
-Today an outdated `.expected.json` is edited by hand, which silently removes
-the test's teeth. The work order asks for a local regeneration command with a
-CI guard.
+An outdated `.expected.json` that is edited by hand silently removes the
+test's teeth. Regeneration must be deliberate, local and visible, with a CI
+guard that refuses it.
 
 ## Criteria
 

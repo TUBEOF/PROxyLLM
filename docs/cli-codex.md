@@ -36,7 +36,7 @@ model_reasoning_effort = "medium"          # low / medium / high / xhigh
 [model_providers.proxyllm]
 name = "PROxyLLM"
 base_url = "http://<proxy>:8080/v1"        # Codex appends /responses
-wire_api = "responses"                     # the only supported value now
+wire_api = "responses"                     # the only supported value
 requires_openai_auth = true                # use the credential store above
 model_catalog_url = "http://<proxy>:8080/v1/model_catalog"
 

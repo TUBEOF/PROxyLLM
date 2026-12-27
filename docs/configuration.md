@@ -214,12 +214,12 @@ these keys means the default.
 | `request_logging_enabled` | `1` (default) / `0` | [Operating: logs](operating.md#logs) |
 | `request_payload_retention_days` | integer ≥ 1 (default `7`) | [Operating: logs](operating.md#logs) |
 | `request_log_retention_days` | integer ≥ 1 (default `30`) — old `request_logs` and child rows | [Operating: logs](operating.md#logs) |
-| `account_usage:<provider-id>` | JSON schema v2 (`windows[]` plus legacy mirrors), written by the usage prober and the Codex rate-limit sink (read-only) | [Operating: quota](operating.md#quota) |
+| `account_usage:<provider-id>` | JSON schema v2 (`windows[]` list), written by the usage prober and the Codex rate-limit sink (read-only) | [Operating: quota](operating.md#quota) |
 | `onboarding_state` | JSON wizard progress (`version`, `completed[]`, `dismissed`, timestamps); written through `PUT /api/admin/onboarding` | [Operating: first run](operating.md#first-run) |
 
-The per-model compatibility settings (`thinking_handling`,
-`server_tool_emulation`, `max_tokens_clamp`, `context_window`,
-`cache_control`) are stored on the model row, not in this store — see
+The per-model compatibility policy is stored on the model row, not in this
+store — the detected `context_window` rides the row's compat blob, the rest
+derives from the row's capabilities; see
 [model compatibility](reference/model-compat.md#the-settings).
 
 ## Master key

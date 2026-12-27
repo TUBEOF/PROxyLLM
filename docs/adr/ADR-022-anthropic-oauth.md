@@ -5,8 +5,9 @@
 
 ## Context
 
-The v2 provider set asks for Anthropic OAuth as a first-class account type.
-Anthropic's consumer OAuth (Free/Pro/Max subscriptions) is not usable here:
+Anthropic OAuth is a first-class account type for Teams/Enterprise
+workspaces. Anthropic's consumer OAuth (Free/Pro/Max subscriptions) is not
+usable here:
 since 2026-01-09 the servers reject those credentials outside Claude.ai and
 the Claude Code CLI with "This credential is only authorized for use with
 Claude Code and cannot be used for other API requests", and Anthropic's legal
@@ -21,8 +22,8 @@ disable OAuth ("OAuth authentication is currently not allowed for this
 organization"), so this is a best-effort path that depends on the workspace
 policy — not a promise.
 
-Facts that shape the design (Claude Code OAuth, current at the time of
-writing):
+Facts that shape the design (Claude Code OAuth, sourced per fact in
+[`docs/research/anthropic-oauth.md`](../research/anthropic-oauth.md)):
 
 - authorize: `https://claude.ai/oauth/authorize`, PKCE `S256`;
 - client id: the Claude Code client id
@@ -61,7 +62,7 @@ on the same machine as the proxy.
 
 ## Decision
 
-New provider type `anthropic-oauth`, modelled on the Codex provider
+Provider type `anthropic-oauth`, modelled on the Codex provider
 (`internal/provider/codex`) and reusing the existing Anthropic Messages codec,
 token store, envelope encryption, redaction and health tracking.
 
@@ -107,18 +108,17 @@ automatic re-login.
 
 ## Consequences
 
-- A new package, provider type, generalized admin OAuth routes (`start`,
+- The provider type adds a package, generalized admin OAuth routes (`start`,
   `complete`, `status` in addition to the Codex device poll), a risk-ack
   endpoint, a console modal and an M1 rotation cell.
-- Wire facts become golden fixtures with source and date, and a
+- The wire facts are golden fixtures with source and date, and a
   `docs/research/anthropic-oauth.md` note records the citations.
-- Five questions stay open until a Teams test account is available, and they
-  are verified before the implementation lands: whether a third-party proxy
-  may use the Claude Code client id (or an org-owned OAuth app exists), the
-  minimal accepted scope set, whether arbitrary localhost ports are accepted,
-  whether refresh rotation invalidates the previous token, and whether the
-  beta header is required on every Anthropic endpoint. The fallbacks are
-  documented in the work order; none of them changes the architecture.
+- The wire facts that a Teams test account would confirm are configuration,
+  not hard-coded assumptions: the client id, endpoints, scopes and beta header
+  carry documented defaults and can be overridden per deployment. Only the
+  minimal chat scopes are requested; the refresh token returned by any
+  rotation is always persisted, which is correct under both rotation
+  semantics.
 - Consumer accounts produce a clear failure in the console and in the log,
   not a silent retry loop. The documentation says so before the operator tries.
 
@@ -131,7 +131,6 @@ automatic re-login.
   `midens.com/articles/2026-02-anthropic-oauth-ban-ai-tool-alternatives`),
   accessed 2026-11-26.
 - Claude Code OAuth flow facts (authorize/token URLs, client id, PKCE,
-  scopes, 8-hour access token) are transcribed from the v2.0.0 work order and
-  are re-verified against a Teams test account before the implementation
-  lands (open questions OQ-1..OQ-5).
+  scopes, 8-hour access token) are transcribed with per-fact citations in
+  [`docs/research/anthropic-oauth.md`](../research/anthropic-oauth.md).
 

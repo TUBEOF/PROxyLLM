@@ -118,11 +118,11 @@ document fail the schema gate; the golden response passes), and
 `.github/test-matrix/test_gates.py` is the gate's own negative self-test,
 including the duplicate-claim rule.
 
-Pending cells (the manifest names the reason for each; the fix loop owns them):
+Pending cells (the manifest names the reason for each):
 - M2: `.github/test-matrix/cli_matrix.json` names every skipped cell and its
-  reason — thinking, cancel/resume, `previous_response_id`, vision and
-  `decisions` on the clients that lack that surface. Every other cell is
-  green, including `tool_loop_headless` on all three clients (see below).
+  reason — thinking, cancel/resume, `previous_response_id` and vision on the
+  clients that lack that surface. Every other cell is green, including
+  `tool_loop_headless` on all three clients (see below).
 
 ## M2 — the plain-start CLI matrix (cli-plain)
 
@@ -156,9 +156,9 @@ warning that a new CLI release changed the wire.
 do not trigger) opens one issue per program — reused and updated on the next
 release — and one pull request that bumps the adapter's `tested` and `install`
 fields. The pull request's matrix run installs the bumped pin, so it exercises
-the new version; the workflow never merges. The OpenCode pin tracks the v1
-`opencode-ai` package; v2 ships as `@opencode/cli` and needs a migration, not a
-version bump.
+the new version; the workflow never merges. The OpenCode pin tracks the
+`opencode-ai` package; the v2 line ships as `@opencode/cli`, a different
+install rather than a version bump.
 
 The same workflow also watches the pinned toolchain: it reads the Go version
 from `go.mod` and `docker/Dockerfile`, Node.js from the Dockerfile and the
@@ -170,13 +170,6 @@ behind a newer line's release. It opens one
 on the next release). It opens no pull request for those: a tool bump touches
 several places at once.
 
-The nine extra adapters (aider, cline, crush, goose, gptme,
-open-interpreter, kimi, openhands, qwen) were removed in v2.0.0: they were
-the main source of CI flakes, and those tools remain usable through the
-OpenAI-compatible surface without an adapter of their own. The `tools` shard
-went with them; the headless tool loop below carries that coverage for the
-three supported CLIs.
-
 A **headless layer** runs the same three CLIs non-interactively with their
 documented flags (`claude -p --output-format stream-json`,
 `codex exec --json`, `opencode run --format json`). `answer_headless`,
@@ -185,7 +178,7 @@ documented flags (`claude -p --output-format stream-json`,
 verified headless toggle or interrupt signal for the pinned builds), never
 silently.
 
-`tool_loop_headless` (M2-Rework point 3): turn 1 is a mocked upstream
+`tool_loop_headless`: turn 1 is a mocked upstream
 `tool_calls` response whose arguments run `cat notes.txt` in the cell's work
 directory — `Bash` for Claude Code (headless `--allowedTools Bash`),
 `exec_command` for Codex (its base `--sandbox danger-full-access` already
@@ -246,22 +239,6 @@ A local run needs `psql` (`postgresql-client`) and a reachable `DATABASE_URL`
 (`postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable`);
 the `cli-plain` job provides a PostgreSQL 18 service and installs the client.
 
-**Why continue is not in the matrix.** cn 1.5.47's plain-start TUI never
-mounts its composer on `ubuntu-24.04` runners: Ink paints exactly two stdout
-frames, then the render loop emits nothing for the whole 45 s window while
-the input effects keep running — no blocked syscall, no network wait — while
-locally it mounts in every variant (node versions, locales, terminal sizes).
-Scope: the plain-start TUI only; the headless M1 conformance cells are green
-in CI throughout. Evidence chain: frame probe #114, strace #113, boot trace
-#112/#111, deep dives #108–#115. The plain-start matrix carries no local-only
-exception. Re-entry needs three changes, not one: an M2 adapter under
-`.github/test-matrix/adapters/` (the manifest gate fails without it), a
-`STREAMING`/`FALLBACK_STREAMING` entry in `cli_plain.py` for its green
-scenarios, and a pinned install step in `matrix.yml` — only then does adding
-`continue` to `cli_matrix.json` mean anything. Trigger: @continuedev/cli
-(pinned at 1.5.47) mounts its composer on the runner image — the pane
-artifacts prove any fix.
-
 Out of scope (no client or product path uses them): embeddings, audio, images,
 moderations, files, batches, Realtime/Live WebSocket, legacy completions,
 Ollama `generate`/`embed`/`ps`/model management, Firecrawl map/crawl/extract/
@@ -275,8 +252,8 @@ batch/status, Anthropic admin/usage APIs, Ollama usage/balance endpoints.
 - A missing cell is a failure, never a silent skip (the completeness gate).
 - Determinism: fixed ids/timestamps from the simulator; two runs assert the
   same.
-- `TestPerfBudgets` is a pre-existing local failure on some machines and is
-  unrelated to the matrix.
+- `TestPerfBudgets` fails on some machines locally and is unrelated to the
+  matrix.
 
 ## Test-hardening cells (G1–G7)
 
@@ -287,8 +264,8 @@ batch/status, Anthropic admin/usage APIs, Ollama usage/balance endpoints.
 | G5 | `TestMatrix_FirstFrameLatency`, `TestMatrix_DisconnectNoGoroutineLeak`, `TestMatrix_DisconnectNoGoroutineLeakHTTP2` | The first streamed frame arrives within 250 ms (upstream first token 100 ms), so the proxy relays rather than buffers; a client disconnect returns the goroutine count to its baseline within 5 s — over h1 and over an h2 (TLS/ALPN) client connection, and the h2 cell fails unless the connection actually negotiated `HTTP/2.0`. |
 | G2 | `internal/server/httpapi/specsync_test.go`, `TestMatrix_SpecSync_*` | Chat completions, Responses and native Ollama responses are validated against mechanical extracts of the pinned official documents (`openai/openai-openapi@abe304d`, `ollama@b207a5a`; commits in each `.meta.json`). The Responses cell records one documented contradiction: the prose allows `access_programs: null`, the machine schema types it as an object. |
 | G6 | `docker/dev-compose.yaml` | Proxy from source + MockServer, with an opt-in Claude Code container; no Go toolchain needed, ephemeral data by design. |
-| G3 | `internal/testutil/mockserver/container.go`, `make test-e2e-container` | A contributor with Docker runs the matrix against a testcontainers MockServer (`MOCKSERVER_CONTAINER=1`), with no JRE and no `MOCKSERVER_URL`; without Docker the existing documented skip is unchanged. |
-| G7 | `internal/testutil/fakeidp` | An in-process issuer: authorize redirect → code, PKCE-verified exchange, single-use refresh rotation, revoked-token re-login. The M1 `upstream__anthropic-oauth` cell still uses MockServer as the issuer for the full provider path. |
+| G3 | `internal/testutil/mockserver/container.go`, `make test-e2e-container` | A contributor with Docker runs the matrix against a testcontainers MockServer (`MOCKSERVER_CONTAINER=1`), with no JRE and no `MOCKSERVER_URL`; without Docker the cell skips with its documented reason. |
+| G7 | `internal/testutil/fakeidp` | An in-process issuer: authorize redirect → code, PKCE-verified exchange, single-use refresh rotation, revoked-token re-login. The M1 `upstream__anthropic-oauth` cell uses MockServer as the issuer for the full provider path. |
 
 These extras carry the same manifest rule as every other cell: a green cell
 names a test that exists, and a skip carries a reason.

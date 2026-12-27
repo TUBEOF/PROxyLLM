@@ -3,7 +3,7 @@ package routing_test
 // Spec-derived tests: Claude Code fires auxiliary requests with the Claude
 // model IDs its own version pins — the WebFetch apply call and the auto-mode
 // classifier run on names like claude-sonnet-4-6, claude-haiku-5-5 or the
-// dated legacy spelling claude-3-5-sonnet-20241022. The alias map answers
+// dated spellings claude-3-5-sonnet-20241022. The alias map answers
 // those names through `*` wildcard keys (a `claude-*` or `claude-sonnet-*`
 // entry covers each family without one entry per release — the mechanism
 // documented for rule patterns); an exact entry always wins, among wildcard

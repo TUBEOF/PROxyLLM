@@ -3,7 +3,7 @@ package auth
 // Client-key auth: RED tests covering key generation and the middleware
 // surface (auth extraction per
 // surface, both header families being real in the wild,
-// Argon2id-only hashing,
+// keyed-MAC-only hashing,
 // display-once secrets, revocation immediate, protocol-conform 401
 // bodies per surface, and the client_keys schema).
 // Never from implementation behavior.
@@ -23,7 +23,8 @@ import (
 )
 
 // newTestStore opens a store over a fresh temp-dir database, closed at
-// cleanup (storage suite convention).
+// cleanup (storage suite convention). The store carries a hasher derived
+// from this suite's test master key: key writes are refused without one.
 func newTestStore(t *testing.T) *storage.Store {
 	t.Helper()
 	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
@@ -31,6 +32,7 @@ func newTestStore(t *testing.T) *storage.Store {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	st.SetKeyHasher(storage.NewKeyHasher([]byte("master-key-material-for-tests")))
 	return st
 }
 
@@ -101,7 +103,7 @@ func TestGenerateKey_Shape(t *testing.T) {
 }
 
 // 2. Create + verify round trip (G control 1): the stored row holds only
-// the Argon2id PHC hash + display prefix — never the secret; verification
+// the keyed-MAC hash + display prefix — never the secret; verification
 // accepts the original key and rejects everything else.
 func TestCreateAndVerify_RoundTrip(t *testing.T) {
 	st := newTestStore(t)
@@ -123,8 +125,8 @@ func TestCreateAndVerify_RoundTrip(t *testing.T) {
 	if strings.Contains(row.KeyHash, secret) {
 		t.Error("DB row contains the plaintext secret — display-once violated")
 	}
-	if !strings.HasPrefix(row.KeyHash, "$argon2id$") {
-		t.Errorf("key_hash = %q, want an Argon2id PHC string", row.KeyHash)
+	if !strings.HasPrefix(row.KeyHash, "$hmacsha256$v=1$") {
+		t.Errorf("key_hash = %q, want a keyed-MAC hash", row.KeyHash)
 	}
 	if !strings.HasPrefix(secret, "pk_"+row.KeyPrefix+"_") {
 		t.Errorf("secret %q does not match stored prefix %q", secret, row.KeyPrefix)

@@ -9,8 +9,8 @@ import (
 )
 
 // Model is one persisted model row: the
-// per-model compatibility policy lives in Compat JSON, WebUI-editable via
-// the "Models & Compatibility" area.
+// per-model compatibility policy lives in Compat JSON, a per-field override
+// of the policy the server derives from the capabilities.
 type Model struct {
 	ID           string
 	ProviderID   string
@@ -21,7 +21,7 @@ type Model struct {
 	// Origin is where the row came from (ADR-010): "manual" (operator-
 	// created; the sync never touches or deletes it) or "synced"
 	// (imported/updated by the model-sync run). The empty value reads as
-	// "manual" — pre-v4 rows predate the sync.
+	// "manual" at the write boundary — the operator's save sets it.
 	Origin string
 }
 
@@ -55,6 +55,9 @@ func (s *Store) PutModel(ctx context.Context, m Model) error {
 	}
 	if len(m.Compat) == 0 {
 		m.Compat = json.RawMessage("{}")
+	}
+	if err := rejectCompatPolicyKeys(m.Compat); err != nil {
+		return err
 	}
 	if m.Origin == "" {
 		m.Origin = ModelManualOrigin
@@ -92,7 +95,7 @@ func (s *Store) GetModel(ctx context.Context, id string) (Model, error) {
 	return m, nil
 }
 
-// ListModels returns every model (WebUI "Models & Compatibility" list).
+// ListModels returns every model (the console's Models page list).
 func (s *Store) ListModels(ctx context.Context) ([]Model, error) {
 	return s.queryModels(ctx, `SELECT id, provider_id, name, capabilities, compat, priority, origin
 		FROM models ORDER BY id ASC`)
@@ -164,15 +167,32 @@ func (s *Store) DeleteModel(ctx context.Context, id string) error {
 	return nil
 }
 
+// rejectCompatPolicyKeys refuses a compat blob that tries to pin a policy
+// knob (thinking handling, emulation, clamps, cache markers). The compat
+// model carries facts the sync detects (the context window); policy comes
+// from the row's capabilities, never from a stored override with no writer.
+func rejectCompatPolicyKeys(compat json.RawMessage) error {
+	var blob map[string]json.RawMessage
+	if err := json.Unmarshal(compat, &blob); err != nil {
+		return fmt.Errorf("model compat: not a JSON object: %w: %w", ErrInvalid, err)
+	}
+	for k := range blob {
+		if k != "context_window" {
+			return fmt.Errorf("model compat: policy override %q has no writer — policy derives from the row's capabilities: %w", k, ErrInvalid)
+		}
+	}
+	return nil
+}
+
 // ContextWindowFromCompat extracts a non-zero context_window from a compat
 // blob; missing or malformed blobs read as 0 (undeclared). Single source for
 // the compat blob's context_window key — the model sync's pin check reads it
 // through here.
 //
-// The window is detected and persisted as a fact about the model row. It no
-// longer gates the vision rescue: since ADR-014 the fallback models describe
-// an image rather than holding the conversation, so a small window cannot
-// disqualify a describer.
+// The window is detected and persisted as a fact about the model row. It does
+// not gate the vision rescue: the fallback models describe an image rather
+// than holding the conversation, so a small window cannot disqualify a
+// describer.
 func ContextWindowFromCompat(compat json.RawMessage) int {
 	if len(compat) == 0 {
 		return 0

@@ -6,16 +6,13 @@
 
 ## Context
 
-The WebUI provider page is alpha-state: it edits a raw JSON config blob in a
-textarea, cannot represent multiple accounts per provider type (several
-Ollama Cloud API keys, several Codex OAuth logins), and the routing engine
-has no strategy concept — the chain order is the whole story. Users expect
-a pooled-account experience: provider cards, pooled accounts per
-provider, and strategies (round robin, fill-first) that spread requests
+The console offers a pooled-account experience: provider cards, several
+accounts per provider type (several Ollama Cloud API keys, several Codex
+OAuth logins), and strategies (round robin, fill-first) that spread requests
 over all accounts automatically, with automatic inclusion of newly added
 accounts and fallback when an account is exhausted.
 
-Today one `providers` row carries exactly one credential
+One `providers` row carries exactly one credential
 (`provider_tokens (provider_id, kind)`), routing chains reference provider
 IDs, and the entire stack (tokens, models FK, health tracker, registry,
 usage) is keyed on provider ID. Upstream providers expose no quota APIs,
@@ -51,8 +48,7 @@ so "100% used" can never be observed directly.
    Per-type shared settings (codex issuer, ollama base_url) live in the
    config-KV under `provider_type_settings`; the effective provider config
    is type settings overlaid by the account's own config (account wins).
-   Existing rows with no type settings behave exactly as before — no data
-   migration.
+   Rows with no type settings need no data migration.
 
 2. **Chain entries are provider types OR concrete provider IDs.** At
    resolve time each entry is looked up as an exact provider ID first; a
@@ -67,8 +63,8 @@ so "100% used" can never be observed directly.
    global setting (stored in the config-KV `routing_strategy`). Round
    robin rotates the expanded candidate list by a per-rule counter before
    capability and health filtering, distributing first-position load.
-   Fill-first keeps today's semantics, named: sticky to the first entry
-   until the health gate opens (breaker cooldown) or a 429 exhausts the
+   Fill-first stays sticky to the first entry until the health gate opens
+   (breaker cooldown) or a 429 exhausts the
    same-provider retry budget and fails over (ADR-005: pre-first-byte
    failover, bounded attempt budget). The
    executor is untouched: it receives the expanded, optionally rotated
@@ -86,10 +82,9 @@ so "100% used" can never be observed directly.
    (local auth-free endpoints), so their providers do not report credential
    presence at all and every constructed account joins the expansion.
 
-5. **route_trace gains a `version` field** (`version: 2`; the previous
-   unversioned `{"events":[...]}` shape is v1 retroactively). New event
-   types `expand` and `rotation` are additive. The WebUI renders
-   route_trace as raw JSON, so old rows keep rendering.
+5. **route_trace carries a `version` field.** The `expand` and `rotation`
+   event types are additive: the WebUI renders route_trace as raw JSON, so
+   rows written by any version keep rendering.
 
 6. **OAuth stays the device flow** (RFC 8628): the existing
    `/oauth/start` + `/oauth/poll` admin endpoints, the SPA polling at
@@ -104,16 +99,16 @@ so "100% used" can never be observed directly.
   only sequence-dependent state, it is per-rule, and rotation is fully
   observable in the trace (every rotation is an event). Testability is
   preserved: the counter makes distributions assertable exactly.
-- The global default `round_robin` changes request distribution for
-  existing installations (previously ordered = fill-first). Rules can
-  pin `fill_first` to restore the old behavior; the release notes must
-  say so.
-- A provider whose ID equals a type string (legacy seed `ollama-cloud`)
-  resolves as the exact ID, not as a type expansion — deliberate
-  backward compatibility, documented.
+- The global default `round_robin` distributes requests across the
+  expanded accounts; a rule pins `fill_first` to keep first-entry
+  ordering.
+- A provider whose ID equals a type string (`ollama-cloud`) resolves as
+  the exact ID, not as a type expansion — deliberate backward
+  compatibility, documented.
 - The executor's `MaxProviders` cap (default 3) still bounds attempts;
   long expanded chains are not fully walked. This keeps the ADR-005
-  the emulation budgets (ADR-015); documented in routing-and-fallbacks.md.
+  invariants and the emulation budgets (ADR-015); documented in
+  routing-and-fallbacks.md.
 - Type expansion happens on every resolve against the live registry, so
   account adds/deletes take effect at request time with no rule edits —
   and the trace shows the expansion, so the operator can see why a

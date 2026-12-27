@@ -6,8 +6,8 @@ package routing_test
 // wire model, the pair the storage layer needs to locate the model row. A
 // failure of another class says nothing about capability and must not fire it.
 //
-// The rescue path is not part of this contract: since ADR-014 the vision models
-// describe an image rather than serving the conversation, so a gap they report
+// The rescue path is not part of this contract: the vision models describe an
+// image rather than serving the conversation (ADR-014), so a gap they report
 // is not evidence about the routed model. The callback sees the rule chain.
 
 import (

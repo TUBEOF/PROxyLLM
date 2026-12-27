@@ -47,13 +47,12 @@ any rule is matched:
 own under versioned model IDs pinned by its release — the WebFetch
 summarizer, the auto-mode classifier. Those IDs change as Claude Code
 ships, so one alias per version is a losing race; a family pattern
-(`claude-haiku-*`) is not. The dated legacy spelling
-(`claude-3-5-sonnet-20241022`) does not match a modern family pattern and
-needs its own entry if anything still asks for it.
+(`claude-haiku-*`) is not. A dated spelling
+(`claude-3-5-sonnet-20241022`) does not match a family pattern and needs its
+own entry.
 
-**The bare family token is gone (2026-10-16).** A key without a `*` is
-exact-only: `sonnet` no longer serves `claude-sonnet-4-6`. If you relied on
-the old family-token behaviour, write `claude-sonnet-*` instead.
+**A key without `*` is exact-only.** `sonnet` matches only the model named
+`sonnet`; to cover `claude-sonnet-4-6`, write `claude-sonnet-*`.
 
 **An unmapped name answers `404`.** The body is the reference's
 model-not-found envelope — `not_found_error` with the message
@@ -117,7 +116,7 @@ The mapping from the client's tool names to the families ships with the proxy
 (`WebFetch` → `web_fetch`, `WebSearch` → `web_search`) and is overridable in
 the `client_web_tools` settings KV — the names are the client's wire fact and
 change with its releases. An empty object turns the claim off: the client then
-runs its own tools as before, and the proxy neither fetches nor logs a row.
+runs its own tools itself, and the proxy neither fetches nor logs a row.
 
 Two limits stay honest. The claim applies on every surface; only the Anthropic
 wire carries the family's result blocks back, while a chat/Responses client

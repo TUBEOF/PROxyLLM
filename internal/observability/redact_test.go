@@ -165,9 +165,9 @@ func TestRedact_MultipleSecretsOneLine(t *testing.T) {
 	}
 }
 
-// TestRedact_UnprefixedCredentialHeaders pins coverage for raw API keys in
+// TestRedact_HeaderNamedCredentialWithoutAScheme pins coverage for raw API keys in
 // credential-header positions that carry no recognized sk-/fc-/pk_ prefix.
-func TestRedact_UnprefixedCredentialHeaders(t *testing.T) {
+func TestRedact_HeaderNamedCredentialWithoutAScheme(t *testing.T) {
 	r := NewRedactor()
 	cases := []string{
 		"x-api-key: 9f8e7d6c5b4a3210abcdef1234567890",
@@ -181,7 +181,7 @@ func TestRedact_UnprefixedCredentialHeaders(t *testing.T) {
 		got := r.Redact(in)
 		for _, secret := range []string{"9f8e7d6c5b4a3210abcdef1234567890", "0123456789abcdef0123456789abcdef", "dXNlcjpwYXNzd29yZAo="} {
 			if strings.Contains(got, secret) {
-				t.Errorf("unprefixed header secret survived: in=%q got=%q", in, got)
+				t.Errorf("a scheme-less header-named secret survived: in=%q got=%q", in, got)
 			}
 		}
 	}

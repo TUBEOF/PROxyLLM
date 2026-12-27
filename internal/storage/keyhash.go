@@ -11,9 +11,9 @@ package storage
 // A keyed MAC answers the same question — "is this the key whose hash we
 // stored?" — in microseconds, and the master-key derivation keeps a stolen
 // database alone insufficient to test guesses offline. The format carries its
-// scheme, so legacy Argon2id rows keep verifying and are upgraded on first
-// successful use (see auth): a mixed table is valid, and no key has to be
-// reissued.
+// scheme marker so verification fail-closes on anything else (see
+// VerifyClientKeyHash in store.go for the write boundary's refusal of a
+// hash in the earlier Argon2id scheme).
 //
 // Master-key coupling, stated plainly: a client-key hash is only verifiable
 // while the master key that derived its MAC is available. Rotating the master
@@ -34,7 +34,8 @@ import (
 
 const (
 	// keyHashScheme prefixes every stored hash so verification can dispatch on
-	// it. The auth package's legacy rows carry argon2Prefix instead.
+	// it. Admin password hashes carry the Argon2id PHC prefix instead and are
+	// never verified through this path.
 	keyHashScheme = "$hmacsha256$v=1$"
 
 	// keyHashSaltBytes is the per-hash salt. The MAC key is already secret, so
