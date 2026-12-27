@@ -26,8 +26,8 @@ docker compose -f docker/compose.yaml up -d
 Compose reads `.env` from the compose file's directory (`docker/`), not
 from the shell's working directory, and
 [`docker/.env.example`](../docker/.env.example) documents every variable it
-consumes: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
-`DATABASE_URL`, `REDIS_URL` and `PROXYLLM_TAG`. The `postgres` service
+consumes: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `DATABASE_URL`,
+`REDIS_URL`, `REDIS_MAXMEMORY` and `PROXYLLM_TAG`. The `postgres` service
 creates its superuser and database from the `POSTGRES_*` values on the
 first start; `DATABASE_URL` must name the same user, password and database,
 or the proxy cannot connect. The shipped values are placeholders — set a
@@ -41,13 +41,11 @@ open only while no admin exists
 
 The `redis` service is the proxy's dedicated [tool-result
 cache](configuration.md#tool-result-cache). It runs Redis 8 with
-`--maxmemory 64mb --maxmemory-policy allkeys-lru`: the cache never grows
-past 64 MiB, and when it is full the least recently used entries are
-evicted first, so older tool results go before newer ones. The proxy
-additionally refuses to store any single entry above 256 KiB. Both bounds
-live in the compose file rather than in the proxy, because they are
-properties of the instance the operator provisions; an instance configured
-another way is not bounded by the proxy.
+`--maxmemory ${REDIS_MAXMEMORY:-64mb}` and
+`--maxmemory-policy allkeys-lru`: the cache is bounded by the operator's
+`REDIS_MAXMEMORY` setting (default `64mb`), and when full the least recently
+used entries are evicted first. The proxy separately refuses to store any
+single entry above 256 KiB, whatever limit Redis is configured with.
 
 `PROXYLLM_TAG` selects the image tag: the default is a pinned release for
 reproducible deployments (the release step re-points it, see
@@ -60,7 +58,7 @@ The stack writes three bind-mounted directories beside the compose file:
 
 | Directory | Holds |
 |---|---|
-| `data/` | the envelope master key (`master.key`) and uploaded logos — the proxy's only writable path |
+| `data/` | the envelope master key (`master.key`) and uploaded logos — the proxy's only persistent writable path |
 | `pgdata/` | the PostgreSQL cluster, mounted at `/var/lib/postgresql` (PostgreSQL 18's declared volume) |
 | `redisdata/` | Redis's dataset and RDB snapshot, mounted at `/data`; a cache, not part of a backup |
 
@@ -90,7 +88,8 @@ The compose profile adds, with the reason each one is there:
   file sharing, where the UID has no host meaning at all. Running as root
   sidesteps the ownership question entirely and works on any host. Nothing
   else in the profile is relaxed for it: the root filesystem is still
-  read-only and the only writable path is the data directory. If the host
+  read-only, with `/data` as the only persistent writable path and `/tmp` as
+  a size-capped tmpfs scratch mount. If the host
   directory's ownership is under your control, `user: "65532:65532"` — the
   image's own non-root user — is a supported tightening.
 - **`read_only: true`** — the image's own filesystem is not writable. A
@@ -98,12 +97,6 @@ The compose profile adds, with the reason each one is there:
 - **`tmpfs: /tmp:size=16m,noexec,nosuid`** — runtime scratch is a
   size-capped, non-executable, non-setuid tmpfs, so scratch cannot grow
   without bound and nothing left there survives a restart.
-- **`mem_limit: 384m` with the healthcheck** — the two work as a pair. The
-  limit bounds what the container can take from the host; the healthcheck
-  notices when a container has stopped answering, and
-  `restart: unless-stopped` replaces it instead of leaving it wedged
-  forever. The limit sits roughly three times above the measured budget
-  below, so it constrains a runaway, not ordinary traffic.
 
 **The healthcheck is the binary itself**: `["CMD", "/proxyllm",
 "-healthcheck"]`, 30 s interval, 5 s timeout, 3 retries, 5 s start period.
@@ -124,14 +117,20 @@ and exits 0 or 1. See
 Every release publishes a multi-arch manifest list (amd64 and arm64) to
 GHCR:
 
+Start PostgreSQL 18 first (or use an existing reachable database), then run
+the image with its connection string:
+
 ```bash
-docker run -d -p 8080:8080 --user "0:0" -v ./data:/data ghcr.io/tubeof/proxyllm:v3.0.0
+docker run -d -p 8080:8080 --user "0:0" -v ./data:/data \
+  -e DATABASE_URL='postgres://user:pass@host:5432/proxyllm?sslmode=disable' \
+  ghcr.io/tubeof/proxyllm:v3.0.0
 ```
 
-`:latest` tracks the newest release; a version tag is the reproducible
-choice. The image is distroless, so there is no shell to configure it from —
-configuration comes from environment variables or a mounted `config.json`
-([configuration](configuration.md)). A host bind mount keeps the host's
+`DATABASE_URL` is required; `REDIS_URL` is optional and enables the
+tool-result cache. `:latest` tracks the newest release; a version tag is the
+reproducible choice. The image is distroless, so there is no shell to
+configure it from — configuration comes from environment variables or a
+mounted `config.json` ([configuration](configuration.md)). A host bind mount keeps the host's
 ownership, which the image's own `nonroot` user (UID 65532) cannot write, so
 the example passes `--user "0:0"` — the same deliberate root choice as the
 compose profile ([container hardening](#container-hardening)). If the data
@@ -146,8 +145,13 @@ GitHub Releases also ship per-OS/arch archives
 `checksums.txt` beside them). The console is embedded in the binary, so
 there is nothing else to install:
 
+The binary needs a reachable PostgreSQL 18 database and its connection
+string; `REDIS_URL` is optional:
+
 ```bash
-tar -xzf proxyllm_3.0.0_linux_amd64.tar.gz && ./proxyllm
+tar -xzf proxyllm_3.0.0_linux_amd64.tar.gz
+export DATABASE_URL='postgres://user:pass@host:5432/proxyllm?sslmode=disable'
+./proxyllm
 ```
 
 ## TLS
@@ -240,7 +244,7 @@ router, executor, and an upstream over real HTTP — with a raw HTTP client,
 so the number is the proxy's own overhead and not an SDK's or a network's.
 The release gate hard-asserts the two timing ceilings; the memory figure is
 reported by the concurrency benchmark as the process's `MemStats.Sys`, the
-same metric the release job compares against.
+same metric the release job compares against. These are benchmark contracts.
 
 **One honest caveat on the 10 ms ceiling.** It is the one number a shared,
 loaded container cannot calibrate. Re-measured on such a machine, the same
@@ -281,33 +285,25 @@ page becoming a repeated read rather than an interactive one, or a log well
 past this size — the fix is a composite `(filter column, ts)` index, and
 the measurement above is what should justify it.
 
-### The compose stack
+### Starting values by request volume
 
-Starting values for the three services, not measurements:
+These are rough starting points for choosing a host, not measurements;
+exact measurements follow later. Scale from the load you
+expect, keep an eye on free RAM and PostgreSQL growth, and measure before a
+capacity decision.
 
-| Service | Memory | Disk |
-|---|---|---|
-| Proxy | 384 MB `mem_limit`; the benchmark budget is 128 MB at 100 concurrent streams (above) | `data/`: the master key plus uploaded logos, each at most 200 KB |
-| PostgreSQL 18 | 1 GB | `pgdata/`: about 10 GB |
-| Redis 8 | 256 MB container limit; `maxmemory 64mb` caps the cache itself | `redisdata/`: the RDB snapshot |
+| Load | vCPU | RAM | PostgreSQL disk | Notes |
+|---|---|---|---|---|
+| Single user, up to a few hundred requests/day | 1 | 1 GB | 5 GB | Proxy, PostgreSQL and the optional Redis cache fit on one small host |
+| Small team, up to a few thousand requests/day | 2 | 2–4 GB | 10–20 GB | Raise `REDIS_MAXMEMORY` only if web-tool traffic fills the cache |
+| Busy team, many concurrent streams or frequent web-tool use | 4+ | 8 GB+ | 50 GB+ | Size the database for the retention window; measure concurrency and log growth |
 
-A small installation therefore starts at about 2 GB of RAM and 10 GB of free
-disk. Only the proxy row is measured; the PostgreSQL and Redis rows are
-operating guidelines, not calibrated numbers. The database is the part that
-grows — request logs, payloads and usage live there — so size `pgdata/` for
-the retention window ([Logs](operating.md#logs)).
-
-The vendor documentation shapes the numbers. PostgreSQL's resource
-documentation recommends starting `shared_buffers` at 25% of memory on a
-dedicated server with 1 GB or more, and the image keeps its 128 MB default
-([resource configuration](https://www.postgresql.org/docs/18/runtime-config-resource.html));
-the [image's](https://hub.docker.com/_/postgres) compose example also asks
-for `shm_size: 128mb`, which the stack sets. Redis holds its dataset in
-memory; the stack bounds it with `maxmemory 64mb` and
-`maxmemory-policy allkeys-lru`, and its allocator may keep the peak RSS
-after keys are removed
-([memory optimization](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/memory-optimization/)),
-which is why the container keeps its 256 MB limit for the allocator's peak.
+The proxy's own measured budget is 128 MB at 100 concurrent streams; the
+PostgreSQL and Redis rows are operating choices, not calibrated numbers. The
+database is the part that grows — request logs, payloads and usage live there
+— so size `pgdata/` for the retention window ([Logs](operating.md#logs)).
+Redis holds cached web-tool results only; `REDIS_MAXMEMORY` (default `64mb`)
+bounds that cache and an operator can raise it in `docker/.env`.
 
 ## Backup and restore
 

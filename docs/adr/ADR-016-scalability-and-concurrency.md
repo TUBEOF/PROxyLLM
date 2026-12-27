@@ -56,9 +56,9 @@ measurement asks for them.**
 
 - **Client keys**: `$hmacsha256$v=1$<salt>$<mac>`, MAC key
   `HMAC-SHA256(masterKey, "proxyllm.client-key-hash/v1")` derived once at
-  startup. Verification is a constant-time compare. Argon2id rows already in
-  the table keep verifying and are rewritten on their first successful use, so
-  no issued key stops working. Admin passwords stay on Argon2id: they are
+  startup. Verification is a constant-time compare. Only the keyed-MAC scheme
+  verifies; hashes from the earlier Argon2id client-key procedure are refused
+  and must be reissued. Admin passwords stay on Argon2id: they are
   human-chosen, low-entropy secrets.
 - **Store**: `MaxOpenConns` 4. PostgreSQL serves concurrent readers and writers;
   the pool exists so that a request's queries stop queueing behind each other.
@@ -87,9 +87,9 @@ Harder / accepted:
   display-once, so the secrets cannot be recovered to be re-hashed. Rotation
   already requires re-entering provider credentials, so this widens an existing
   operation rather than adding a new one; the versioned hash prefix leaves room
-  for a multi-key ring if that becomes worth building. A store with no master
-  key uses the Argon2id scheme (tests, and any embedding that never configured
-  one) — verification is by the hash's own prefix, so a mixed table is valid.
+  for a multi-key ring if that becomes worth building. A store with no
+  configured key hasher refuses client-key writes and verifies nothing
+  (fail-closed).
 - **A read/write split is deferred** until database contention is actually
   observed; the concurrency test asserts correctness (every request served and
   logged) rather than a timing this host cannot measure honestly.

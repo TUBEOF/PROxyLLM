@@ -87,10 +87,11 @@ and paid only when the alternative is returning nothing. The circuit adds
 per-account state that a live swap must key correctly (hence row ids, not
 positions).
 
-Accepted trade-offs: no response cache (caching search results shares content
-between clients, which is an explicit operator decision, not a default); a
-transient error still costs the walk one account (an inline retry would
-multiply latency inside a fixed budget).
+Accepted trade-offs: answered results are cached only for the client key and
+tool-call ID that produced them (optional Redis, 24 h TTL, 256 KiB per entry),
+so another client never reads them; without `REDIS_URL` a later turn sees only
+what the client wire carries. A transient error still costs the walk one
+account (an inline retry would multiply latency inside a fixed budget).
 
 ## A second backend, a bounded page, and a page that failed
 

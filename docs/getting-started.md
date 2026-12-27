@@ -15,9 +15,8 @@ alongside the proxy and keeps their state in host bind mounts.
 | From source | Go 1.27 or newer, Node 26 or newer to build the console, and a reachable PostgreSQL 18 database |
 | Prebuilt binary | A release archive for your OS/arch, plus PostgreSQL, see [deployment](deployment.md#binary-archives) |
 
-A small installation starts at about 2 GB of RAM and 10 GB of free disk;
-the breakdown and the growth drivers are in
-[deployment](deployment.md#the-compose-stack).
+Starting values by request volume, and the growth drivers, are in
+[deployment](deployment.md#resource-sizing).
 
 ## Run it
 
@@ -38,25 +37,32 @@ docker compose up -d
 Compose reads `.env` from the compose file's directory, so the two files
 must stay together. It publishes port 8080 and bind-mounts `./data`,
 `./pgdata` and `./redisdata` beside them — the master key, the database
-cluster and Redis's snapshot. `./data` is the proxy container's only
-writable path. The proxy starts after the database and Redis are healthy;
-every service pulls its image on each start. From a source checkout,
-`make docker` builds the image locally and runs the same file against it.
+cluster and Redis's snapshot. `./data` is the proxy's only persistent
+writable path; `/tmp` is a size-capped tmpfs scratch mount. The proxy starts
+after the database and Redis are healthy; every service pulls its image on
+each start. From a source checkout, `make docker` builds the image locally
+and runs the same file against it.
 
 ### From source
+
+The binary needs a reachable PostgreSQL 18 database; `REDIS_URL` is optional
+and enables the tool-result cache.
 
 ```bash
 git clone https://github.com/TUBEOF/PROxyLLM.git
 cd PROxyLLM
 make webui-install webui-build   # builds the console into webui/dist
 make build                       # embeds it into ./proxyllm
+export DATABASE_URL='postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable'
+# optional: export REDIS_URL='redis://127.0.0.1:6379/0'
 ./proxyllm
 ```
 
-`make run` builds and starts the binary in one step. The console is
-compiled in: a `go build` without `make webui-build` embeds a placeholder
-page that says so, and the API still works — only the console is missing.
-Build and test mechanics are in [development](development.md).
+`make run` builds and starts the binary in one step, with the same exported
+`DATABASE_URL`. The console is compiled in: a `go build` without
+`make webui-build` embeds a placeholder page that says so, and the API still
+works — only the console is missing. Build and test mechanics are in
+[development](development.md).
 
 ## First run
 
@@ -86,10 +92,11 @@ directory it was started from (in the container, inside the bind mount):
 - `data/logos/` — uploaded provider logos, once the operator adds them.
 
 The database schema is created and migrated at startup; there is no SQL
-file to import. The database is configured with `DATABASE_URL` from
-`docker/.env` (`postgres://user:pass@host:5432/proxyllm?sslmode=disable`);
-the compose stack wires it to the PostgreSQL service it starts. The master
-key and the database belong in the backup together — one without the other
+file to import. The database is configured with `DATABASE_URL`
+(`postgres://user:pass@host:5432/proxyllm?sslmode=disable`); the compose
+stack reads it from `docker/.env` and wires it to the PostgreSQL service it
+starts. The master key and the database belong in the backup together — one
+without the other
 is not a restore — while the Redis cache is not backed up
 ([backup and restore](deployment.md#backup-and-restore)).
 
@@ -114,8 +121,6 @@ the rest; the details and the manual setup per surface are in
 [CLI setup](cli-setup.md).
 
 Manual instead:
-
-**Claude Code** speaks the Anthropic protocol; this is the whole setup:
 
 **Claude Code** speaks the Anthropic protocol; this is the whole setup:
 

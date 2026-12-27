@@ -161,9 +161,10 @@ Each entry is keyed by the client-key row id and the tool call's ID, so a
 result is only ever read back inside the conversation that produced it, and
 it expires 24 hours after the tool call. An entry is capped at 256 KiB; a
 larger result is answered but not cached. The overall size is the Redis
-instance's `maxmemory` (64 MiB in the compose stack) with
-`maxmemory-policy allkeys-lru`, so the oldest entries are evicted first
-([Deployment](deployment.md#the-compose-stack)).
+instance's `maxmemory` (configurable through `REDIS_MAXMEMORY`, default
+`64mb` in the compose stack) with `maxmemory-policy allkeys-lru`, so the
+least recently used entries are evicted first
+([Deployment](deployment.md#starting-values-by-request-volume)).
 
 The cache duplicates page content, so treat the Redis instance as data at
 rest: it is not backed up, and it should not be shared with unrelated

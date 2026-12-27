@@ -765,7 +765,8 @@ usage() {
 Usage: install.sh [--dry-run] [--uninstall] [--yes]
 
   --dry-run    print the file changes instead of writing them
-  --uninstall  remove the blocks this script wrote (backups are kept)
+  --uninstall  remove the blocks this script wrote (config backups are kept;
+               Codex auth.json backups are removed because they hold the key)
   --yes        accept defaults; use PROXYLLM_URL / PROXYLLM_API_KEY /
                PROXYLLM_CLIS for the answers
 

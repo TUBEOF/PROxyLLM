@@ -101,9 +101,9 @@ substitution without an upstream call, so it is traced but not logged.
 ## What a trace never contains
 
 Request or response bodies, headers, credentials or prompts. It records
-transitions, classifications and identifiers. Payload capture is a separate,
-opt-in feature with its own redaction
-([admin API](../api/admin.md#logs)).
+transitions, classifications and identifiers. Payload capture is a separate
+feature, on by default and switchable off with `request_logging_enabled`,
+with its own redaction ([admin API](../api/admin.md#logs)).
 
 ## Rendering
 

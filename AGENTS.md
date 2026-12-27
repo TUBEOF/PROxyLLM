@@ -25,7 +25,7 @@ lint. The `Makefile` is the source of truth; `docs/development.md` explains
 each target.
 
     make build          # go build -trimpath -o proxyllm ./cmd/proxyllm
-    make test           # go test $(GO_PKGS)
+    make test           # go test $(GO_PKGS); needs PostgreSQL + Redis (docs/development.md)
     make test-race      # the gate for anything streaming-adjacent
     make vet
     make fmt
@@ -73,8 +73,10 @@ default CI. The real-CLI matrix runs as the `cli-plain` job in
 - `internal/storage` — PostgreSQL (`github.com/jackc/pgx/v5`), with migrations
   as an append-only list.
 - `internal/provider`, `internal/tools` — upstream providers (OpenAI Chat,
-  Responses, Anthropic Messages, native Ollama, Codex OAuth, decisions) and
-  the web-tool backends.
+  Responses, Anthropic Messages, native Ollama, Codex OAuth) and the web-tool
+  backends.
+- `internal/cache` — the optional Redis-backed tool-result cache (client key +
+  tool-call scoped, 24 h TTL, 256 KiB per entry).
 - `internal/server`, `internal/server/httpapi`, `internal/server/webui` —
   wiring, the API surfaces, the admin API and the embedded SPA.
 - `testdata/golden/` — wire fixtures. Each `.meta.json` carries the URL it was

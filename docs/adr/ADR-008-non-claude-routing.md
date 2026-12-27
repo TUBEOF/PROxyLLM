@@ -53,7 +53,7 @@ that event.
 with error type `not_found_error` and a message naming the model as
 `model: <id>` (credential shapes masked out of the name, which is client input
 and rides the log too). Claude Code classifies model-not-found by that shape
-and can act on it (`--fallback-model`); the no-route tests on both surfaces
+and can act on it (`--fallback-model`); the no-route tests on the client surfaces
 pin the reference shape. The router carries the model on a `*NoRouteError`;
 `errors.Is(err, ErrNoRoute)` is unchanged. Never a silent default model — the
 rejection still happens, it just says which model.

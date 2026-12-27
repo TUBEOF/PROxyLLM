@@ -50,16 +50,20 @@ A cell is never silently exempt: the note is the contract.
 ## Running locally
 
 ```bash
-# MockServer 9.2.0 (JAR or container), then:
+# MockServer 9.2.0 (JAR or container), plus reachable PostgreSQL and Redis
+# (see docs/development.md#tests for the local defaults), then:
 java -jar mockserver.jar -serverPort 1080
+DATABASE_URL=postgres://proxyllm:proxyllm@127.0.0.1:5432/proxyllm?sslmode=disable \
+REDIS_URL=redis://127.0.0.1:6379/0 \
 MOCKSERVER_URL=http://127.0.0.1:1080 go test ./internal/e2e -run TestMatrix_ -v
 
 # Or let the harness start a JAR you point at:
 MOCKSERVER_JAR=/path/to/mockserver.jar go test ./internal/e2e -run TestMatrix_ -v
 ```
 
-Without either variable the matrix tests skip with a clear reason; the
-`matrix` workflow always runs them (MockServer is a service container).
+Without the MockServer variable the matrix tests skip with a clear reason; the
+`matrix` workflow always runs them (MockServer is a service container). The
+database and cache must answer either way.
 
 ## Status
 

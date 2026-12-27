@@ -22,11 +22,9 @@ knows nothing about windows per account.
    (JSON `AccountUsageBlob`, `schema_version` 2): `fetched_at`, `error` and
    a provider-neutral `windows[]` list (`key`, `label`, `kind`,
    `remaining_pct`, `used_pct`, `remaining`, `limit`, `unit`, `unlimited`,
-   `reset_at`, `window_seconds`, `source`, `note`). The session/weekly/credit
-   mirrors remain readable and are dual-written, and the capitalized
-   `FetchedAt`/`Error` keys still decode, so a rollback binary renders the
-   same card. No new migration — the config table is the typed-free top
-   layer; the typed shape is the Go struct.
+   `reset_at`, `window_seconds`, `source`, `note`). The uniform list is the
+   only stored usage shape. No new migration — the config table is the
+   typed-free top layer; the typed shape is the Go struct.
 2. **The scrape credential is a separate token-store kind** (`usage_cookie`,
    AES-256-GCM envelope like every token). It is NOT the API key: rotating
    one never touches the other. The SPA receives only a `has_usage_cookie`
@@ -57,8 +55,9 @@ knows nothing about windows per account.
    renders the remaining share as a shrinking bar (green → orange → red),
    groups by provider type, shows the last-refresh age and a reset countdown
    whose tooltip names the exact instant in the reader's browser timezone.
-   An account that was never scraped renders the empty state that says how
-   to set the usage cookie.
+   An account that was never scraped shows the empty state: a refreshable type
+   asks for **Refresh now**, and a type without a usage surface says that it
+   reports no windows.
 7. **Cooldowns are observable.** `HealthTracker.State` exposes the breaker
    and quota deadlines, and the usage DTO carries `health_until` plus a
    `cooldown` object. The state is process-local by design — a restart

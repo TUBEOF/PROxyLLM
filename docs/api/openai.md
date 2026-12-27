@@ -11,7 +11,8 @@ The OpenAI Chat Completions shape, streaming (`"stream": true`, SSE with
 Accepted on the request: `model`, `messages`, `tools` / `tool_choice`,
 `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `stop`,
 `stream`, and image parts (`image_url`, including `data:` URIs). Unknown
-fields pass through to the upstream untouched.
+body fields pass through to an upstream speaking the same protocol; crossing
+to another protocol family drops fields the IR cannot represent.
 
 ```bash
 curl http://localhost:8080/v1/chat/completions \

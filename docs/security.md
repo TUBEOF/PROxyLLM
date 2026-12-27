@@ -23,7 +23,7 @@ untrusted network without that layer is outside the design.
 
 ## Authentication
 
-- **API keys** (`pk_<prefix>_<secret>`) gate both model surfaces. The secret
+- **API keys** (`pk_<prefix>_<secret>`) gate all client surfaces. The secret
   is 256 bits of CSPRNG output, displayed exactly once at creation and
   regenerable or deletable in the console. Wire form and header handling are
   in the [API reference](api/README.md#authentication).
@@ -73,6 +73,13 @@ untrusted network without that layer is outside the design.
   `storage.url` key; `sslmode` carries the transport encryption. The
   database's own access control is part of the at-rest posture: provider
   credentials are AES-256-GCM envelopes inside it, not plaintext columns.
+- The optional **Redis tool-result cache** holds the full web-tool results the
+  proxy answers (search excerpts and fetched pages), keyed by client key and
+  tool-call id for 24 hours, up to 256 KiB per entry. Treat that instance as
+  data at rest: it duplicates page content, is not backed up, and must not be
+  shared with unrelated tenants. Its connection string resolves from
+  `REDIS_URL` only and can embed a password
+  ([configuration](configuration.md#tool-result-cache)).
 - The same master key is the **session and CSRF HMAC secret**. Sessions and
   at-rest secrets therefore break and rotate together: one key to lose, one
   key to protect.
@@ -105,11 +112,11 @@ before any security benefit appeared. **Administrator passwords keep
 Argon2id**, for the opposite reason: they are human-chosen and
 low-entropy.
 
-The stored value carries its scheme, so rows written under the earlier
-Argon2id scheme keep verifying and are rewritten on their first successful
-use. No key has to be reissued, and a table holding both schemes is valid. A
-stolen database alone is not enough to test guesses offline: the MAC key
-lives in the process, not in the file.
+The stored value carries its scheme, and only the keyed-MAC scheme verifies.
+A hash written by the earlier Argon2id client-key procedure is refused in
+every path; an installation that still holds such rows must create new API
+keys. A stolen database alone is not enough to test guesses offline: the MAC
+key lives in the process, not in the file.
 
 A **delete** removes the row (name, prefix, hash): the secret stops
 verifying immediately, and the key list shows only current keys. Historical
@@ -223,8 +230,8 @@ media type and decoded size, never by their bytes.
 
 The image, the compose profile and the healthcheck are described in
 [deployment](deployment.md#container-hardening) — read-only rootfs, a
-tmpfs `/tmp`, a memory limit paired with the in-binary probe, and the
-reason the compose file runs as root.
+tmpfs `/tmp`, the in-binary health probe, and the reason the compose file
+runs as root.
 
 ## Reporting a vulnerability
 

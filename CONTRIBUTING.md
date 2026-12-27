@@ -23,8 +23,9 @@ wrong wire shape is worse than a missing feature.
 ## Before you write code
 
 Set up with [the development guide](docs/development.md), which covers the
-toolchain, the build, the test suites and the WebUI workflow. The gates your
-change must pass:
+toolchain, the build, the test suites and the WebUI workflow. `make test`
+needs a reachable PostgreSQL database (`DATABASE_URL`) and Redis (`REDIS_URL`)
+for the storage and cache suites. The gates your change must pass:
 
 ```bash
 make fmt vet lint        # formatting, vet, the pinned linter

@@ -13,10 +13,10 @@ internet-scale multi-tenant exposure (documented hardening guidance only).
 ## Decision
 
 1. **AuthN default-ON**: WebUI login (Argon2id) + client API keys (256-bit,
-   display-once, keyed-MAC hash; existing Argon2id rows upgrade on verify) on
-   every client surface. Opt-out only via explicit ENV
-   (`PROXYLLM_AUTH_DISABLED=1`, with a loud startup warning) — never
-   default-off.
+   display-once, keyed-MAC hash; hashes from the earlier Argon2id client-key
+   procedure are refused and must be reissued) on every client surface.
+   Opt-out only via explicit ENV (`PROXYLLM_AUTH_DISABLED=1`, with a loud
+   startup warning) — never default-off.
 2. **Secret storage**: AES-256-GCM envelope per secret; master key from
    `PROXYLLM_MASTER_KEY` (ENV) or generated keyfile (0600); secrets never
    appear in config exports (placeholders). **Master-key rotation /
@@ -27,17 +27,20 @@ internet-scale multi-tenant exposure (documented hardening guidance only).
    keys, JWTs, oversized base64. Adversarial tests (secrets in URLs, headers,
    JSON error bodies). No log call site may bypass the redactor.
 4. **Header policy**: strict WebUI security headers; the client surfaces
-   forward only the allow-listed protocol headers (`anthropic-version`,
-   `anthropic-beta`, `openai-beta`, `x-stainless-*`) to same-family
-   upstreams; credentials and cookies are never forwarded.
+   forward only protocol-family headers — `anthropic-*` to Anthropic
+   upstreams, `openai-beta` and `x-stainless-*` to OpenAI-family upstreams
+   (OpenAI-compatible, Codex, Ollama) — never across families; credentials
+   and cookies are never forwarded.
 5. **Input validation**: JSON body size limits, per-protocol schema
    validation before routing, custom-provider base-URL validation
    (scheme/host allowlist, private-address SSRF guard). **Per-client rate
    limiting and concurrency caps are not implemented** (documented in
    `docs/api/README.md` and `docs/security.md`).
-6. **Container hardening**: distroless-style image, non-root UID, read-only
-   rootfs (data bind mount is the only writable path), dropped capabilities,
-   built-in healthcheck.
+6. **Container hardening**: distroless-style image, non-root default UID,
+   read-only rootfs (`/data` the only persistent writable path; `/tmp` a
+   size-capped tmpfs), built-in healthcheck. The compose profile runs as root
+   so bind-mounted `/data` works on any host; no capability drops are
+   configured.
 7. **OAuth specifics**: callback binds 127.0.0.1 only; PKCE S256 mandatory;
    state validated; tokens only in the encrypted store; refresh server-side
    only.

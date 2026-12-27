@@ -36,7 +36,7 @@ alone breaks the lint run; bump the plugin first.
 
 ```bash
 make build        # go build -trimpath -o proxyllm ./cmd/proxyllm
-make run          # build and run with the repo's data/ directory
+make run          # build and run (export DATABASE_URL; REDIS_URL optional)
 make docker       # build the image from source and run the compose file
 ```
 
