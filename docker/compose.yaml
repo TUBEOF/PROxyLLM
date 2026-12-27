@@ -67,7 +67,7 @@ services:
   proxyllm:
     # PROXYLLM_TAG pins the release; :latest follows the newest one. IMAGE
     # overrides the whole reference for a local development build.
-    image: ${IMAGE:-ghcr.io/tubeof/proxyllm:${PROXYLLM_TAG:-v2.1.0}}
+    image: ${IMAGE:-ghcr.io/tubeof/proxyllm:${PROXYLLM_TAG:-v0.1.0}}
     pull_policy: always
     # Run as root: the bind-mounted ./data is owned by the invoking user
     # (or created by Docker as root), and a fixed non-root UID inside the

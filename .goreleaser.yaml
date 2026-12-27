@@ -30,13 +30,18 @@ builds:
 archives:
   - formats: [tar.gz]
     name_template: >-
-      {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     format_overrides:
       - goos: windows
         formats: [zip]
 
 checksum:
   name_template: checksums.txt
+
+release:
+  # The version carries no suffix; the beta state lives only in GitHub's
+  # prerelease marking.
+  prerelease: true
 
 dockers:
   - image_templates:
