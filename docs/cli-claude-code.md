@@ -207,6 +207,21 @@ cache markers surviving only on an Anthropic→Anthropic route, heuristic
 token counting, a target's reasoning dropped unless asked for — are listed
 with the [translation matrix](reference/translation-matrix.md).
 
+## Long thinking and silent upstreams
+
+Claude Code aborts a streaming response when no bytes arrive for longer than
+its idle watchdog (300 seconds on a custom base URL, with a 5-minute body
+idle timeout counting the wait for headers), and `ping` events count as
+bytes (checked 2026-12-27:
+[Claude Code network configuration](https://code.claude.com/docs/en/network-config)).
+PROxyLLM therefore commits the stream headers at the first frame and emits
+an Anthropic `ping` on `/v1/messages` every 10 seconds
+(`ExecutorConfig.KeepaliveInterval`) while the upstream is silent — including
+while it withholds its own response headers during a long first-token wait.
+Upstream pings are relayed in order, and no keepalive follows the terminal
+event. See
+[stream liveness](routing-and-fallbacks.md#stream-liveness-and-early-headers).
+
 ## Troubleshooting
 
 | Symptom | Look at |

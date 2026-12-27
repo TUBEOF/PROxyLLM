@@ -205,7 +205,7 @@ func (a *api) serveWSResponse(ctx context.Context, wc *wsConn, r *http.Request, 
 
 	id := newResponseID()
 	enc := openai.NewResponsesStreamEncoderWithID(wc, id)
-	parts, text, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model, true)
+	parts, text, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model, true, a.executor.KeepaliveInterval())
 
 	// Remember the full turn for the next previous_response_id.
 	hist.put(id, append(append([]ir.Message{}, req.Messages...),
@@ -248,111 +248,106 @@ func writeWSError(wc *wsConn, code, msg string) error {
 	return wc.Event("error", string(payload))
 }
 
+// responsesCollector assembles the assistant parts and text of one Responses
+// turn from its canonical events, for the next previous_response_id entry.
+type responsesCollector struct {
+	opened map[int]*responsesOpenPart
+	closed map[int]ir.Part
+	text   strings.Builder
+}
+
+type responsesOpenPart struct {
+	kind string
+	id   string
+	name string
+	buf  strings.Builder
+}
+
+func newResponsesCollector() *responsesCollector {
+	return &responsesCollector{
+		opened: make(map[int]*responsesOpenPart),
+		closed: make(map[int]ir.Part),
+	}
+}
+
+func (c *responsesCollector) observe(ev ir.StreamEvent) {
+	switch ev.Type {
+	case ir.BlockStart:
+		p := &responsesOpenPart{}
+		switch v := ev.Part.(type) {
+		case ir.TextPart:
+			p.kind = "text"
+		case ir.ThinkingPart:
+			p.kind = "thinking"
+		case ir.ToolCallPart:
+			p.kind, p.id, p.name = "tool", v.ID, v.Name
+		case ir.ServerToolUsePart:
+			p.kind, p.id, p.name = "server_tool", v.ID, v.Name
+		default:
+			p.kind = "other"
+		}
+		c.opened[ev.Index] = p
+	case ir.Delta:
+		if p := c.opened[ev.Index]; p != nil {
+			switch ev.Delta.Kind {
+			case ir.DeltaText:
+				p.buf.WriteString(ev.Delta.Text)
+				c.text.WriteString(ev.Delta.Text)
+			case ir.DeltaThinking, ir.DeltaSignature:
+				p.buf.WriteString(ev.Delta.Text)
+			case ir.DeltaToolInput:
+				p.buf.WriteString(ev.Delta.PartialJSON)
+			}
+		}
+	case ir.BlockStop:
+		if p := c.opened[ev.Index]; p != nil {
+			switch p.kind {
+			case "text":
+				c.closed[ev.Index] = ir.TextPart{Text: p.buf.String()}
+			case "thinking":
+				c.closed[ev.Index] = ir.ThinkingPart{Thinking: p.buf.String()}
+			case "tool":
+				c.closed[ev.Index] = ir.ToolCallPart{
+					ID: p.id, Name: p.name, Input: validToolInput(p.buf.String()),
+				}
+			case "server_tool":
+				c.closed[ev.Index] = ir.ServerToolUsePart{
+					ID: p.id, Name: p.name, Input: validToolInput(p.buf.String()),
+				}
+			}
+			delete(c.opened, ev.Index)
+		}
+	}
+}
+
+func (c *responsesCollector) parts() []ir.Part { return collectParts(c.closed) }
+func (c *responsesCollector) answer() string   { return c.text.String() }
+
 // relayWSStream forwards every canonical event to the encoder while
 // collecting the assistant parts and text for the next turn. closeTurn asks
 // for the terminal response.failed event after an error: the WebSocket
 // transport stays open and needs it, the SSE transport ends at EOF (and its
 // error event is already the last frame).
-func relayWSStream(ctx context.Context, ch <-chan ir.StreamEvent, enc openai.StreamEncoderWithID, clientModel string, closeTurn bool) ([]ir.Part, string, *ir.Usage, *ir.UpstreamError) {
-	type openPart struct {
-		kind string
-		id   string
-		name string
-		buf  strings.Builder
+func relayWSStream(ctx context.Context, ch <-chan ir.StreamEvent, enc openai.StreamEncoderWithID, clientModel string, closeTurn bool, keepalive time.Duration) ([]ir.Part, string, *ir.Usage, *ir.UpstreamError) {
+	col := newResponsesCollector()
+	var after func(*ir.UpstreamError)
+	if closeTurn {
+		// A failed turn ends with response.failed on this wire. The socket
+		// stays open for the next response.create, so without the terminal
+		// event the client waits for one that never comes.
+		after = func(se *ir.UpstreamError) { _ = enc.WriteFailed(ctx, se) }
 	}
-	opened := make(map[int]*openPart)
-	closed := make(map[int]ir.Part)
-	var text strings.Builder
-	var usage *ir.Usage
-	var streamErr *ir.UpstreamError
-
-	for {
-		select {
-		case <-ctx.Done():
-			return collectParts(closed), text.String(), usage, streamErr
-		case ev, ok := <-ch:
-			if !ok {
-				return collectParts(closed), text.String(), usage, streamErr
-			}
-			if ev.Type == ir.Start {
-				if ev.Response == nil {
-					ev.Response = &ir.Response{}
-				}
-				ev.Response.Model = clientModel
-			}
-			switch ev.Type {
-			case ir.BlockStart:
-				p := &openPart{}
-				switch v := ev.Part.(type) {
-				case ir.TextPart:
-					p.kind = "text"
-				case ir.ThinkingPart:
-					p.kind = "thinking"
-				case ir.ToolCallPart:
-					p.kind, p.id, p.name = "tool", v.ID, v.Name
-				case ir.ServerToolUsePart:
-					p.kind, p.id, p.name = "server_tool", v.ID, v.Name
-				default:
-					p.kind = "other"
-				}
-				opened[ev.Index] = p
-			case ir.Delta:
-				if p := opened[ev.Index]; p != nil {
-					switch ev.Delta.Kind {
-					case ir.DeltaText:
-						p.buf.WriteString(ev.Delta.Text)
-						text.WriteString(ev.Delta.Text)
-					case ir.DeltaThinking, ir.DeltaSignature:
-						p.buf.WriteString(ev.Delta.Text)
-					case ir.DeltaToolInput:
-						p.buf.WriteString(ev.Delta.PartialJSON)
-					}
-				}
-			case ir.BlockStop:
-				if p := opened[ev.Index]; p != nil {
-					switch p.kind {
-					case "text":
-						closed[ev.Index] = ir.TextPart{Text: p.buf.String()}
-					case "thinking":
-						closed[ev.Index] = ir.ThinkingPart{Thinking: p.buf.String()}
-					case "tool":
-						closed[ev.Index] = ir.ToolCallPart{
-							ID: p.id, Name: p.name, Input: validToolInput(p.buf.String()),
-						}
-					case "server_tool":
-						closed[ev.Index] = ir.ServerToolUsePart{
-							ID: p.id, Name: p.name, Input: validToolInput(p.buf.String()),
-						}
-					}
-					delete(opened, ev.Index)
-				}
-			case ir.MessageDelta:
-				if ev.MessageDelta != nil {
-					u := ev.MessageDelta.Usage
-					usage = &u
-				}
-			case ir.Error:
-				if ev.Error != nil {
-					if ev.Error.Type == "" {
-						ev.Error.Type = errTypeUpstream
-					}
-					streamErr = ev.Error
-				}
-				_ = enc.Write(ctx, ev)
-				// A failed turn ends with response.failed on this wire. The
-				// socket stays open for the next response.create, so without
-				// the terminal event the client waits for one that never
-				// comes (the SSE transport would simply see EOF).
-				if closeTurn {
-					_ = enc.WriteFailed(ctx, streamErr)
-				}
-				return collectParts(closed), text.String(), usage, streamErr
-			}
-			if err := enc.Write(ctx, ev); err != nil {
-				return collectParts(closed), text.String(), usage, streamErr
-			}
-		}
-	}
+	out := runStream(streamPumpConfig{
+		ctx:         ctx,
+		enc:         enc,
+		keepalive:   keepalive,
+		dispatch:    readyDispatch(ch, nil, nil),
+		commit:      func() {},
+		clientModel: clientModel,
+		onEvent:     col.observe,
+		afterError:  after,
+	})
+	return col.parts(), col.answer(), out.usage, out.streamErr
 }
 
 func validToolInput(raw string) json.RawMessage {

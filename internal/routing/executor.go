@@ -344,6 +344,10 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 	return &Executor{cfg: cfg, defaultRetrySleeper: defaultSleeper, captions: newCaptionCache(captionCacheEntries)}
 }
 
+// KeepaliveInterval reports the idle-liveness cadence configured for streams
+// and emulated waits, so a client relay uses the same interval.
+func (e *Executor) KeepaliveInterval() time.Duration { return e.cfg.KeepaliveInterval }
+
 // Execute performs a non-streaming request against the chain with the
 // full retry/failover discipline, plus the emulated-tool
 // round-trip loop: when the request carries emulated web tools (the

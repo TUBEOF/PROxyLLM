@@ -135,6 +135,12 @@ error message is relayed verbatim; if the proxy ever reformulates it, the
 text carries the `capability_rejected:` prefix so no client can mistake a
 paraphrase for the provider's words.
 
+The proxy commits stream headers at the first wire frame (the first upstream
+event or the first idle keepalive), so a dispatch failure that arrives before
+that commit still answers with its HTTP error status. Once the commit
+happened, a failure ends the stream with the surface's error event and HTTP
+200 instead.
+
 A stream that delivers nothing at all for five minutes is cut off by the
 transport's idle watchdog (`internal/provider/internal/httpx`); the client
 sees a stream error, and the log row names the stalled attempt.

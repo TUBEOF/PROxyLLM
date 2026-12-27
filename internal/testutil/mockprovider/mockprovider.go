@@ -40,11 +40,12 @@ type frame struct {
 // (JSONResponse/Fail) or a stream of frames (Chunk/Comment/NamedEvent/
 // Delay/Abort/SSEFrames). Scripts are queued FIFO — one per request.
 type Script struct {
-	mode    int // modeRespond or modeStream; 0 until the first builder call
-	status  int
-	headers map[string]string
-	body    string
-	frames  []frame
+	mode        int // modeRespond or modeStream; 0 until the first builder call
+	status      int
+	headers     map[string]string
+	body        string
+	frames      []frame
+	headerDelay time.Duration
 }
 
 const (
@@ -108,6 +109,14 @@ func (s *Script) Comment(text string) *Script {
 func (s *Script) NamedEvent(name, data string) *Script {
 	s.mode = modeStream
 	s.frames = append(s.frames, frame{kind: "named", name: name, data: data})
+	return s
+}
+
+// WithholdHeaders delays the response headers (and body) by d, interrupted by
+// request-context cancellation — modelling an upstream that sends zero bytes
+// until its first token.
+func (s *Script) WithholdHeaders(d time.Duration) *Script {
+	s.headerDelay = d
 	return s
 }
 
@@ -220,6 +229,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":{"message":"mockprovider: script queue empty","type":"mock_error"}}`,
 			http.StatusInternalServerError)
 		return
+	}
+
+	if sc.headerDelay > 0 {
+		timer := time.NewTimer(sc.headerDelay)
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			timer.Stop()
+			return
+		}
 	}
 
 	switch sc.mode {

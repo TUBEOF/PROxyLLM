@@ -565,14 +565,31 @@ not an HTTP error status.
 
 Between a round's events the proxy can be busy with no upstream connection
 open: an emulated tool call runs against the web-tool account, and a walk
-between rounds can pay an announced wait. The open stream does not sit silent
-through those stretches — a keepalive goes out every 10 seconds
-(`ExecutorConfig.KeepaliveInterval`), in the client's own form: an Anthropic
-`ping` event, an SSE comment line on the chat and Responses HTTP wires, and a
-WebSocket Ping frame on the Responses WebSocket transport. An upstream `ping`
-or comment inside a round is relayed the same way instead of being swallowed.
-The native Ollama NDJSON stream has no comment channel, so a keepalive has no
-representation there and is not emitted.
+between rounds can pay an announced wait. The stream liveness rule below
+covers those stretches with the same cadence and wire form.
+
+## Stream liveness and early headers
+
+A streaming request does not sit in silence while the upstream is slow to
+send its headers, its first token, or the next event of a long thinking
+pause. The client connection is held open from the start: while no upstream
+frame arrives, the proxy emits a keepalive every
+`ExecutorConfig.KeepaliveInterval` (10 seconds by default), in the
+surface's own wire form — an Anthropic `ping` event on `/v1/messages`, an
+SSE comment line on the OpenAI Chat and Responses HTTP wires, and a
+WebSocket Ping frame on the Responses WebSocket transport. The native Ollama
+NDJSON wire has no documented keepalive event or comment channel, so nothing
+is emitted there and every line stays valid NDJSON.
+
+The response headers commit together with the first wire frame — the first
+upstream event or the first idle keepalive — so a client sees the stream open
+even while the upstream withholds its own response headers. The boundary
+also fixes the error shape: a dispatch failure that arrives before any frame
+is committed keeps its HTTP error status, while a failure after the commit
+goes out as the surface's terminal stream error event (HTTP 200, because the
+status is already on the wire). Upstream `ping` events and SSE comments are
+relayed in order and reset the idle timer; the timer stops at the terminal
+event, so no keepalive follows it.
 
 ## Failover semantics
 

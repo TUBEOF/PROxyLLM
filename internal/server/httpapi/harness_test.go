@@ -91,6 +91,28 @@ func newEnvAuthDisabled(t *testing.T) *env {
 // (mock-main registered as the sole provider) and auth-middleware options.
 func newEnvWithAuthOpts(t *testing.T, authOpts []auth.Option, rules ...routing.Rule) *env {
 	t.Helper()
+	return newEnvFull(t, authOpts, 0, nil, rules...)
+}
+
+// newEnvWithKeepalive assembles the default environment with a short stream
+// keepalive cadence so idle-stream tests complete in milliseconds.
+func newEnvWithKeepalive(t *testing.T, keepalive time.Duration, rules ...routing.Rule) *env {
+	t.Helper()
+	if len(rules) == 0 {
+		rules = []routing.Rule{{
+			MatchModel: "gpt-5",
+			Chain:      []string{"mock-main"},
+			Priority:   100,
+			Enabled:    true,
+		}}
+	}
+	return newEnvFull(t, nil, keepalive, nil, rules...)
+}
+
+// newEnvFull assembles the environment with explicit rules, auth options,
+// keepalive cadence and additional upstream providers.
+func newEnvFull(t *testing.T, authOpts []auth.Option, keepalive time.Duration, extra []provider.Provider, rules ...routing.Rule) *env {
+	t.Helper()
 	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -110,6 +132,9 @@ func newEnvWithAuthOpts(t *testing.T, authOpts []auth.Option, rules ...routing.R
 		Streaming: true, Tools: true, Vision: true,
 		WebSearch: true, WebFetch: true, CodeExecution: true, Thinking: true,
 	}))
+	for _, p := range extra {
+		reg.Register(p)
+	}
 
 	// One shared HealthTracker: the router gates on it and the executor
 	// reports into it — decoupled instances would mask health-gated
@@ -127,8 +152,9 @@ func newEnvWithAuthOpts(t *testing.T, authOpts []auth.Option, rules ...routing.R
 			return row.ProviderID, true
 		}))
 	exec := routing.NewExecutor(routing.ExecutorConfig{
-		Registry: reg,
-		Health:   health,
+		Registry:          reg,
+		Health:            health,
+		KeepaliveInterval: keepalive,
 		// Deterministic: no real sleeping in tests.
 		RetrySleeper: func(time.Duration) {},
 	})

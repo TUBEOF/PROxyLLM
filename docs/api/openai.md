@@ -6,7 +6,12 @@ Auth: `Authorization: Bearer pk_…`. Paths: `POST /v1/chat/completions`,
 ## `POST /v1/chat/completions`
 
 The OpenAI Chat Completions shape, streaming (`"stream": true`, SSE with
-`data:` chunks terminated by `data: [DONE]`) and non-streaming.
+`data:` chunks terminated by `data: [DONE]`) and non-streaming. While the
+upstream is silent (including before its response headers arrive), the proxy
+holds the stream open with an SSE comment line (`:`) every 10 seconds
+(`ExecutorConfig.KeepaliveInterval`) rather than a fabricated event type;
+the same liveness rule and lazy header commit apply to `/v1/responses` (see
+[stream liveness](../routing-and-fallbacks.md#stream-liveness-and-early-headers)).
 
 Accepted on the request: `model`, `messages`, `tools` / `tool_choice`,
 `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `stop`,
