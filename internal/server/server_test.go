@@ -301,3 +301,27 @@ func TestServer_WithEmulatorAnswersWebSearch(t *testing.T) {
 		t.Errorf("content types = %+v, want server_tool_use + web_search_tool_result (emulation must be protocol-conform and visible)", msg.Content)
 	}
 }
+
+// TestServer_UnreachableRedisStillStarts: Redis is a cache, not a
+// dependency. A REDIS_URL that points nowhere — or one that is not a Redis
+// URL at all — must not fail startup. Requests then serve without cached
+// tool results, and a later turn's history carries only what the client
+// sends back.
+func TestServer_UnreachableRedisStillStarts(t *testing.T) {
+	for name, url := range map[string]string{
+		"unreachable": "redis://127.0.0.1:1/0",
+		"malformed":   "not-a-redis-url",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := newConfig(t)
+			cfg.Cache.URL = url
+			srv, err := New(&cfg, openServerStore(t), nil)
+			if err != nil {
+				t.Fatalf("New with a %s REDIS_URL must start: %v", name, err)
+			}
+			if srv == nil {
+				t.Fatal("New returned no server")
+			}
+		})
+	}
+}

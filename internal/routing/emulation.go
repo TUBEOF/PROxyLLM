@@ -381,6 +381,11 @@ func (e *Executor) answerEmulated(ctx context.Context, call ir.ToolCallPart, st 
 		return fail(errCodeInvalidToolInput, "unknown emulated tool "+call.Name)
 	}
 
+	// Every answered call is stored in full — search excerpts and the page
+	// content the client wire does not carry — so a later turn can restore
+	// it from the history alone.
+	e.cacheToolResult(ctx, res)
+
 	// The re-dispatched tool result carries a compact, schema-shaped JSON
 	// of the emulator answer so the model can reason over it: the
 	// Anthropic result schema (tool_use_id / tool name / url|query /
@@ -397,6 +402,27 @@ func (e *Executor) answerEmulated(ctx context.Context, call ir.ToolCallPart, st 
 	tr := ir.ToolResultPart{ToolUseID: call.ID,
 		Content: []ir.Part{ir.TextPart{Text: payload}}}
 	return use, res, tr
+}
+
+// cacheToolResult stores one answered call's full result (the search
+// excerpts, the fetched page) under the client key and the call's ID, the
+// pair a later turn's history restores it by (restoreToolResults). A cache
+// failure never fails the request — the client's answer is already complete;
+// the cache logs its own outage.
+func (e *Executor) cacheToolResult(ctx context.Context, res ir.ServerToolResultPart) {
+	if e.cfg.Cache == nil || res.ToolUseID == "" || res.IsError {
+		return
+	}
+	clientKeyID := clientKeyIDFromContext(ctx)
+	if clientKeyID == "" {
+		// No client identity, no shared scope.
+		return
+	}
+	payload, err := json.Marshal(res)
+	if err != nil {
+		return
+	}
+	_ = e.cfg.Cache.Put(ctx, clientKeyID, res.ToolUseID, payload)
 }
 
 // answerEmulatedRound synthesizes one response's emulated calls in the

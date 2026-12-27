@@ -69,6 +69,12 @@ the local development instance
 and fail — never skip — when no database answers. `make run` needs the
 same variable.
 
+The cache tests (`internal/cache`, plus the history restoration test in
+`internal/routing`) run against Redis the same way: `REDIS_URL`, or the
+local default `redis://127.0.0.1:6379/0`, and they fail — never skip — when
+no Redis answers. The tests remove only the keys under their own client-key
+prefixes.
+
 `make test-e2e-container` needs Docker: it brings up the disposable
 PostgreSQL 18 and Redis 8 from the `test` profile in `docker/compose.yaml`
 (host ports 55432 and 56379, tmpfs data), points `DATABASE_URL` and
