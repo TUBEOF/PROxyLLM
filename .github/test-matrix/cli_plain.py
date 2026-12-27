@@ -108,11 +108,12 @@ def configure(home: Path, port: int, mockserver: str) -> str:
     admin.put(client, "/api/admin/models/" + MODEL, {
         "provider_id": "acc-sim", "name": MODEL, "capabilities": {}, "compat": {},
     })
-    # The web scenario's model injects the emulated web tools into the model
-    # request; MockServer also plays the Firecrawl v2 backend.
+    # The web scenario's model gets the emulated web tools added because the
+    # Firecrawl account below serves the families and the request declares
+    # none; MockServer also plays the Firecrawl v2 backend.
     admin.put(client, "/api/admin/models/" + WEB_MODEL, {
         "provider_id": "acc-sim", "name": WEB_MODEL,
-        "capabilities": {}, "compat": {"inject_web_tools": True},
+        "capabilities": {}, "compat": {},
     })
     admin.put(client, "/api/admin/providers/acc-firecrawl", {
         "type": "firecrawl",
@@ -305,9 +306,16 @@ STRUCTURE_PINNED = {"opencode"}
 
 
 # CLIs whose ONLY upstream requests carrying tool definitions are their real
-# model turns (see STRUCTURE_PINNED): turn_requests skips the tool-less
-# utility calls whose last message is the prompt itself.
+# model turns (see STRUCTURE_PINNED): turn_requests skips the utility calls
+# whose last message is the prompt itself, tool-less on the wire and possibly
+# carrying only the families the proxy added.
 TOOLS_PINNED = {"opencode"}
+
+# The web families the proxy adds to a request that declares no web tool. A
+# TOOLS_PINNED client's utility call is tool-less on the wire, so after the
+# addition it carries exactly these names; a real model turn carries the
+# client's own tools beside them.
+INJECTED_WEB_FAMILIES = {"web_search", "web_fetch"}
 
 
 def pinned_matcher(cli: str, prompt: str, rank: int,
@@ -369,6 +377,10 @@ def turn_requests(reqs: list[dict], prompt: str, cli: str = "",
     title calls quote the conversation, so containment would count them).
     Runtime-metadata user messages some CLIs append after the prompt never
     carry it, so the cli's hint drops them from the LAST message check.
+    For a TOOLS_PINNED client the utility (title) call is still skipped once
+    the proxy has added the web families to it: a request whose only tools
+    are the added families carries no client tool, so it cannot be a model
+    turn; the real turn carries the client's own tools beside them.
     With tool_result, the turn after a tool call is the one
     whose last message is the tool result (OpenAI role=tool, Anthropic
     tool_result part) and whose body carries the prompt somewhere."""
@@ -377,8 +389,12 @@ def turn_requests(reqs: list[dict], prompt: str, cli: str = "",
         if r.get("path") != path:
             continue
         payload = (r.get("body") or {}).get("json") or {}
-        if cli in TOOLS_PINNED and not (payload.get("tools") or []):
-            continue  # a utility call without tools (opencode's title call)
+        if cli in TOOLS_PINNED:
+            names = set(_declared_tool_names(r))
+            if not names or names <= INJECTED_WEB_FAMILIES:
+                # opencode's title call, before or after the proxy added the
+                # families to the tool-free request.
+                continue
         msgs = payload.get("messages") or []
         hint = RUNTIME_HINTS.get(cli)
         if hint:
@@ -652,7 +668,8 @@ def onboard(name: str, cli: str) -> None:
 
 
 def start_cell(cli: str, manifest: Path, home: Path, base_url: str, key: str,
-               label: str, model: str = MODEL) -> tuple[str, Path]:
+               label: str, model: str = MODEL,
+               env_extra: dict[str, str] | None = None) -> tuple[str, Path]:
     """Spawn one plain-start cell and wait for its chrome and composer."""
     global ALIAS_MODEL
     if cli in ("claude-code", "opencode"):
@@ -663,7 +680,7 @@ def start_cell(cli: str, manifest: Path, home: Path, base_url: str, key: str,
     run_dir = home / "clients" / cli / label
     if run_dir.exists():
         shutil.rmtree(run_dir)
-    env, cwd = prepare(manifest, run_dir, base_url, key, model)
+    env, cwd = prepare(manifest, run_dir, base_url, key, model, env_extra)
     name = f"plain-{cli}-{label}"
     tmux_spawn(name, cwd, env, [plain_command(manifest)], run_dir)
     try:
@@ -705,7 +722,8 @@ def render(value: str, ctx: dict[str, str]) -> str:
 
 
 def prepare(manifest_path: Path, run_dir: Path, base_url: str, key: str,
-            model: str) -> tuple[dict, Path]:
+            model: str,
+            env_extra: dict[str, str] | None = None) -> tuple[dict, Path]:
     manifest = json.loads(manifest_path.read_text())
     dirs = {
         "RUN_DIR": str(run_dir),
@@ -758,6 +776,10 @@ def prepare(manifest_path: Path, run_dir: Path, base_url: str, key: str,
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",
     })
+    # A scenario's own switches ride above the adapter's environment, so one
+    # cell can enable a client feature without changing every other cell.
+    if env_extra:
+        env.update(env_extra)
     for rel, content in (manifest.get("files") or {}).items():
         target = Path(render(rel, dirs))
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1246,6 +1268,59 @@ def scenario_web_turn2(cli: str, manifest: Path, home: Path, base_url: str, key:
         raise AssertionError(f"web_turn2: proxy rows not clean: {bad}")
 
 
+def scenario_web_own_tools(cli: str, manifest: Path, home: Path, base_url: str, key: str,
+                           mockserver: str, port: int, since: int) -> None:
+    """OpenCode declares its own `websearch` function tool: the proxy must not
+    add the web_search family beside it (the name already declares the
+    family) and must leave the client's definition untouched. The fetch
+    family follows the same rule — OpenCode's own `webfetch` declares it, so
+    no web_fetch is added either; the injected-family case is web_turn2.
+
+    opencode 1.19.5 registers the tool only when an experimental search
+    provider is enabled, so the cell turns on the Exa flag; the pinned
+    upstream answers text, the tool is declared but never called."""
+    if cli != "opencode":
+        raise AssertionError("web_own_tools is opencode only (the client's own websearch tool)")
+    marker = "OWNTOOLS-" + secrets.token_hex(4)
+    prompt = "Search the web for the weather in Cologne tomorrow."
+    ms_reset(mockserver)
+    mock_pinned_dual(mockserver, cli, [(prompt, marker)], WEB_MODEL)
+    mock_fallback(mockserver, "ok", FALLBACK_STREAMING[cli], model=WEB_MODEL)
+    name, run_dir = start_cell(cli, manifest, home, base_url, key, "web_own_tools",
+                               model=WEB_MODEL, env_extra={"OPENCODE_ENABLE_EXA": "1"})
+    try:
+        submit(name, cli, prompt)
+        wait_pane(name, marker, 180, "own-tools answer")
+    finally:
+        finish_cell(name, run_dir)
+
+    reqs = ms_requests(mockserver)
+    real = turn_requests(reqs, prompt, cli)
+    # The tool-less utility call quotes the prompt too (and therefore matches
+    # the turn selector), but it declares no client tools; the model turn is
+    # the request that carries OpenCode's own tool set.
+    own = [r for r in real if "websearch" in _declared_tool_names(r)]
+    if not own:
+        raise AssertionError(
+            "web_own_tools: no model turn declared the client's websearch tool: "
+            f"{[_declared_tool_names(r) for r in real]}")
+    names = _declared_tool_names(own[0])
+    if "web_search" in names:
+        raise AssertionError(
+            f"web_own_tools: the proxy added the search family beside the client's websearch: {names}")
+    declared_fetch = "webfetch" in names
+    if ("web_fetch" in names) == declared_fetch:
+        raise AssertionError(
+            "web_own_tools: web_fetch must be added only when the client declares no fetch tool "
+            f"(webfetch declared={declared_fetch}, tools={names})")
+    rows = wait_proxy_rows(home, since, 1)
+    if not rows:
+        raise AssertionError("web_own_tools: the proxy logged no request row")
+    bad = [r for r in rows if r[1] not in (200, 499) or (r[1] != 499 and r[2])]
+    if bad:
+        raise AssertionError(f"web_own_tools: proxy rows not clean: {bad}")
+
+
 def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: str, key: str,
                                mockserver: str, port: int, since: int) -> None:
     """The model calls the CLAIMED web tool under its ORIGINAL client name
@@ -1253,6 +1328,13 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
     the proxy must claim that call too — serve the fetch through the web-tool
     account, re-dispatch with the page, and never hand a "WebFetch" tool_use
     back to a client that would then fetch on its own."""
+    if cli == "opencode":
+        # OpenCode declares its own `webfetch` tool and runs the page fetch
+        # itself, so the name rule keeps the proxy from adding web_fetch
+        # beside it and a `web_fetch` tool_use is foreign to the client. The
+        # claim path this cell exercises is Claude Code's (and codex's
+        # injected family); the manifest cell is skipped.
+        return
     marker = "ORIG-" + secrets.token_hex(4)
     page_text = f"FENCE{marker} readme content"
     t1 = "Hello there."
@@ -1267,8 +1349,8 @@ def scenario_web_original_name(cli: str, manifest: Path, home: Path, base_url: s
     # tools, and only the request after that can call WebFetch under its
     # ORIGINAL name. The ToolSearch pin outprioritizes the fetch pin, so the
     # first turn-2 request drives the load and the follow-up request the
-    # original-name call. The other CLIs send no web tool at all — the model
-    # row's injected family (web_fetch) is what the call is named there.
+    # original-name call. Codex sends no web tool at all — the injected
+    # family (web_fetch) is what the call is named there.
     turns = [(t1, "Hello."), (t2, "")]
     if cli == "claude-code":
         toolsearch = {
@@ -1633,14 +1715,22 @@ def scenario_tool_loop_headless(cli: str, manifest: Path, home: Path, base_url: 
         }],
     }
     # Turn 1 is structurally pinned: a real model turn carries tool
-    # definitions (opencode's title call does not), and the headless clients
-    # wrap the prompt differently enough that content pinning does not hold.
+    # definitions, and the headless clients wrap the prompt differently enough
+    # that content pinning does not hold. The pin names the CLI's own tool the
+    # mock calls: the tool-less utility call now also carries the families the
+    # proxy added, so "has tools" no longer separates it from the real turn.
+    # Without the name, the utility call would consume the streamed one-shot
+    # pin and the real streamed turn would match the other mode's JSON body
+    # (the mode trap mock_mode_pinned documents).
     # The tool-result matchers below outrank these: a request carrying a
     # `tool` message can never be turn 1, so the ordering removes the race
     # where a follow-up that still carries tools + a user message matched the
     # turn-1 expectation again.
     for stream, priority in ((True, 230), (False, 229)):
-        matcher: dict = {"tools": [{"type": "function"}], "messages": [{"role": "user"}]}
+        matcher: dict = {
+            "tools": [{"type": "function", "function": {"name": seed["name"]}}],
+            "messages": [{"role": "user"}],
+        }
         if stream:
             matcher["stream"] = True
         _mock_expectation(mockserver, dict(tool_turn, streaming=stream), priority,
@@ -1813,6 +1903,7 @@ SCENARIOS.update({
     "web_turn2": scenario_web_turn2,
     "toolsearch_flow": scenario_toolsearch_flow,
     "web_original_name": scenario_web_original_name,
+    "web_own_tools": scenario_web_own_tools,
 
     "installer": scenario_installer,
     "multi_turn": scenario_multi_turn,
