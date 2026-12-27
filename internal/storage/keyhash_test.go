@@ -140,7 +140,7 @@ func TestStoreClientKeyHashing_MACRowWithoutKeyFailsClosed(t *testing.T) {
 		t.Fatalf("HashClientKey: %v", err)
 	}
 
-	bare, err := Open(testCfg(t.TempDir() + "/bare.db"))
+	bare, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

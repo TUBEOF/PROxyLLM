@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/config"
+	"github.com/tubeof/proxyllm/internal/pgtest"
 	"github.com/tubeof/proxyllm/internal/storage"
 )
 
@@ -25,7 +26,7 @@ import (
 // cleanup (storage suite convention).
 func newTestStore(t *testing.T) *storage.Store {
 	t.Helper()
-	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
+	st, err := storage.Open(config.StorageConfig{URL: pgtest.URL(t), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

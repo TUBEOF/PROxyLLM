@@ -1,33 +1,35 @@
-// Package storage implements SQLite persistence via modernc.org/sqlite
-// (CGO-free): connection management, migrations, and the AES-256-GCM secret
-// envelope. The redaction layer (internal/observability/redact) is built
-// first and gates all logging in this package.
+// Package storage implements PostgreSQL persistence via
+// github.com/jackc/pgx/v5: connection management, migrations, and the
+// AES-256-GCM secret envelope. The redaction layer
+// (internal/observability/redact) is built first and gates all logging in
+// this package.
 package storage
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 
 	"github.com/tubeof/proxyllm/internal/config"
-	_ "modernc.org/sqlite" // registers the "sqlite" driver (CGO-free)
+
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
 )
 
 // maxOpenConns is the connection-pool size (ADR-016): enough that reads stop
-// queueing behind each other, small enough that nothing queues behind the one
-// writer SQLite admits at a time. The concurrency test asserts the behaviour
-// this promises, not just the number.
+// queueing behind each other, small enough to stay within the database's
+// connection budget on a small deployment. The concurrency test asserts the
+// behaviour this promises, not just the number.
 const maxOpenConns = 4
 
-// Store wraps the SQLite database handle and provides typed accessors.
+// Store wraps the PostgreSQL handle and provides typed accessors.
 type Store struct {
 	db *sql.DB
-	// dataDir is the directory holding the database: the server's writable
-	// state, where operator uploads (provider logos) live as well.
+	// dataDir is the server's writable state directory, where operator
+	// uploads (provider logos) live. It also holds the master key file by
+	// default, but it is independent of the database.
 	dataDir  string
 	envelope atomic.Pointer[Envelope]
 
@@ -37,52 +39,39 @@ type Store struct {
 	keyHasher atomic.Pointer[KeyHasher]
 }
 
-// Open creates the SQLite store: pragmas applied per connection via DSN
-// (WAL journal, busy timeout, foreign keys), transactions begin IMMEDIATE
-// — busy_timeout absorbs the write-lock wait at BEGIN, and a read-modify-
-// write transaction (e.g. capability learning merging into the row the
-// operator's editor writes) can never lose its read snapshot to an
-// intervening writer, the failure mode busy_timeout cannot absorb on a
-// deferred transaction. The master key is resolved (ENV over keyfile,
-// generated 0600 on first start) and the envelope is initialized for
-// secret columns.
+// Open connects to the PostgreSQL database named by cfg.URL and applies the
+// pending migrations. The data directory is created before anything else so
+// the master key file and provider logos have a home even when the database
+// is remote. The master key is resolved separately (see LoadMasterKey).
 func Open(cfg config.StorageConfig) (*Store, error) {
-	// Ensure the data directory exists before SQLite creates the file.
-	dataDir := filepath.Dir(cfg.Path)
-	if dataDir != "" && dataDir != "." {
-		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	if strings.TrimSpace(cfg.URL) == "" {
+		return nil, errors.New("storage: no database URL (set DATABASE_URL)")
+	}
+	if cfg.DataDir != "" {
+		if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 			return nil, fmt.Errorf("storage: create data dir: %w", err)
 		}
 	}
 
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate",
-		url.PathEscape(cfg.Path))
-
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("pgx", cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("storage: open %s: %w", cfg.Path, err)
+		return nil, fmt.Errorf("storage: open database: %w", err)
 	}
 
 	// A small pool, not a single connection (ADR-016). One connection
 	// serializes EVERY query in the process — reads included — which is fine at
 	// low traffic and a throughput ceiling at high traffic: the request path runs
 	// six to ten of them per request, none of which needs to wait for another
-	// request's read.
-	//
-	// What made one connection attractive is SQLITE_BUSY, and that is handled
-	// where it belongs: WAL lets readers and the single writer proceed at the
-	// same time, and busy_timeout(5000) absorbs the brief write lock instead of
-	// failing. Four connections is deliberately modest — past the writer there is
-	// nothing to gain, since SQLite admits one writer at a time and the
-	// transactions here are short.
+	// request's read. PostgreSQL serves concurrent writers, so the pool only has
+	// to cover the queries in flight.
 	db.SetMaxOpenConns(maxOpenConns)
 
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("storage: ping %s: %w", cfg.Path, err)
+		return nil, fmt.Errorf("storage: ping database: %w", err)
 	}
 
-	s := &Store{db: db, dataDir: dataDir}
+	s := &Store{db: db, dataDir: cfg.DataDir}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -90,8 +79,8 @@ func Open(cfg config.StorageConfig) (*Store, error) {
 	return s, nil
 }
 
-// DataDir is the directory the database file lives in — the server's
-// writable state directory, shared with operator uploads.
+// DataDir is the server's writable state directory, shared with operator
+// uploads.
 func (s *Store) DataDir() string {
 	if s.dataDir == "" {
 		return "."

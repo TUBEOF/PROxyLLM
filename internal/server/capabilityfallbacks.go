@@ -154,10 +154,9 @@ func resolveWebToolFallbacks(ctx context.Context, store *storage.Store, logger *
 const learnTimeout = 5 * time.Second
 
 // learnRetries and learnRetryPause bound one observation's write attempts.
-// The write is a read-modify-write transaction, and under WAL write
-// contention (payload capture, the request-log row of the very response that
-// produced the gap) an attempt can lose its read snapshot between SELECT and
-// UPDATE — an error busy_timeout cannot absorb, because the transaction must
+// The write is a read-modify-write transaction; a concurrent writer (payload
+// capture, the request-log row of the very response that produced the gap, the
+// operator's model save) can abort it with a deadlock, and the transaction must
 // restart to see the newer snapshot. The failure is transient, so a short
 // growing pause between retries absorbs it; losing every attempt still logs,
 // and the fact re-observes itself on the next gap either way.

@@ -34,8 +34,13 @@ if curl -fsS "$BASE/healthz" >/dev/null 2>&1; then
   fail "port $PORT already serves a proxy (set PROXYLLM_TEST_PORT)"
 fi
 
-PROXYLLM_SERVER_ADDR="127.0.0.1:$PORT" \
-  PROXYLLM_STORAGE_PATH="$WORK/proxy.db" \
+# Storage is PostgreSQL. Point DATABASE_URL at an EMPTY database: the test
+# bootstraps the first admin, so a reused database fails that step. CI
+# starts a fresh postgres service for this job; locally use a scratch
+# database.
+: "${DATABASE_URL:?set DATABASE_URL to an empty PostgreSQL database}"
+DATABASE_URL="$DATABASE_URL" \
+  PROXYLLM_SERVER_ADDR="127.0.0.1:$PORT" \
   PROXYLLM_MASTER_KEY="$(printf 'a%.0s' {1..64})" \
   "$WORK/proxyllm" >"$WORK/proxy.log" 2>&1 &
 PROXY_PID=$!

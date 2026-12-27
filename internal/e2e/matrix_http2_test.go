@@ -61,7 +61,7 @@ func TestMatrix_DisconnectNoGoroutineLeakHTTP2(t *testing.T) {
 		openaioption.WithHTTPClient(hc),
 	)
 
-	// Warm the stack and settle, so the baseline includes SQLite, the h2
+	// Warm the stack and settle, so the baseline includes the database, the h2
 	// connection and the transport pools rather than first-request setup.
 	warm := chatCompletion("warm", false)
 	e.ms.Upsert(t, once(expectation("OPENAI", up.ID, "/v1/chat/completions", warm)))

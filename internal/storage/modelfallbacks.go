@@ -25,13 +25,13 @@ func (s *Store) PutModelFallbacks(ctx context.Context, source string, targets []
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM model_fallbacks WHERE source_model_id = ?`, source); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM model_fallbacks WHERE source_model_id = $1`, source); err != nil {
 		return err
 	}
 	for i, target := range targets {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO model_fallbacks (source_model_id, position, target_model_id)
-			VALUES (?, ?, ?)`, source, i, target); err != nil {
+			VALUES ($1, $2, $3)`, source, i, target); err != nil {
 			return err
 		}
 	}
@@ -43,7 +43,7 @@ func (s *Store) PutModelFallbacks(ctx context.Context, source string, targets []
 func (s *Store) GetModelFallbacks(ctx context.Context, source string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT target_model_id FROM model_fallbacks
-		WHERE source_model_id = ? ORDER BY position ASC`, source)
+		WHERE source_model_id = $1 ORDER BY position ASC`, source)
 	if err != nil {
 		return nil, err
 	}

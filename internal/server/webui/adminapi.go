@@ -1521,7 +1521,14 @@ func (a *AdminAPI) putModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "capabilities must be an object, not null")
 		return
 	}
-	// FK guarantee surfaced as a deterministic 400 — never a SQLite error
+	// A model without a name dispatches the empty string as the upstream wire
+	// name — a guaranteed 400. Refuse the row here rather than store a target
+	// the linked fallback walk would link.
+	if strings.TrimSpace(req.Name) == "" {
+		writeError(w, http.StatusBadRequest, "name must not be empty")
+		return
+	}
+	// FK guarantee surfaced as a deterministic 400 — never a driver error
 	// string match (models.provider_id FK).
 	prov, err := a.store.GetProvider(r.Context(), req.ProviderID)
 	if err != nil {
@@ -1771,8 +1778,8 @@ func (a *AdminAPI) getLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The UI never asks for more than a few hundred; an unbounded limit
-	// materialises a huge slice and can exceed SQLite's variable limit in
-	// the follow-up child query.
+	// materialises a huge slice and can exceed the database's bind-parameter
+	// limit in the follow-up child query.
 	if limit < 0 {
 		limit = 0
 	}
@@ -1804,7 +1811,7 @@ func (a *AdminAPI) getLogs(w http.ResponseWriter, r *http.Request) {
 		Since:      int64(since),
 		Until:      int64(until),
 	}
-	// Live-feed cursor: after=<rowid> returns rows newer than
+	// Live-feed cursor: after=<id> returns rows newer than
 	// that id (newest-first, limit-capped) — the incremental poll the Logs
 	// page uses; total is meaningless then and omitted. Additive field:
 	// offset paging and the cursor can coexist.

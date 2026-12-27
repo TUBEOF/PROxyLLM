@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -33,8 +34,9 @@ type RequestLog struct {
 }
 
 // requestLogCols is the column list shared by every request_logs lister —
-// the SELECT projection and the Scan target must stay in lockstep.
-const requestLogCols = `id, ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features`
+// the SELECT projection and the Scan target must stay in lockstep. ts is a
+// timestamptz column read back as the unix seconds the API speaks.
+const requestLogCols = `id, EXTRACT(EPOCH FROM ts)::bigint, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features`
 
 // scanRequestLog scans one request_logs row in requestLogCols order.
 func scanRequestLog(rows *sql.Rows) (RequestLog, error) {
@@ -74,7 +76,7 @@ func scanRequestLogs(rows *sql.Rows) ([]RequestLog, error) {
 	return out, rows.Err()
 }
 
-// InsertRequestLog appends one log row and returns the autoincrement id.
+// InsertRequestLog appends one log row and returns the identity id.
 // Empty usage/route_trace/features default to '{}' — a log row must always
 // render valid JSON in the WebUI, never NULL.
 func (s *Store) InsertRequestLog(ctx context.Context, l RequestLog) (int64, error) {
@@ -87,16 +89,18 @@ func (s *Store) InsertRequestLog(ctx context.Context, l RequestLog) (int64, erro
 	if len(l.Features) == 0 {
 		l.Features = json.RawMessage("{}")
 	}
-	res, err := s.db.ExecContext(ctx, `
+	var id int64
+	err := s.db.QueryRowContext(ctx, `
 		INSERT INTO request_logs (ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (to_timestamp($1::bigint), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		RETURNING id`,
 		l.Timestamp, l.ClientKeyID, l.ProviderID, l.Model, l.Status, l.LatencyMS,
 		string(l.Usage), string(l.RouteTrace), l.ErrorRedacted,
-		l.ConversationID, l.ConvKey, l.Protocol, string(l.Features))
+		l.ConversationID, l.ConvKey, l.Protocol, string(l.Features)).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	return id, nil
 }
 
 // ListRequestLogs returns the newest limit rows (WebUI log viewer): ts
@@ -110,7 +114,7 @@ func (s *Store) ListRequestLogs(ctx context.Context, limit int) ([]RequestLog, e
 		SELECT `+requestLogCols+`
 		FROM request_logs
 		ORDER BY ts DESC, id DESC
-		LIMIT ?`, limit)
+		LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -137,13 +141,13 @@ func (s *Store) ListRequestLogsAfter(ctx context.Context, f RequestLogFilter, li
 	}
 	where, args := f.whereClause()
 	if where == "" {
-		where = " WHERE id > ?"
-		args = []any{after}
+		where = " WHERE id > $1"
 	} else {
-		where += " AND id > ?"
-		args = append(args, after)
+		where += fmt.Sprintf(" AND id > $%d", len(args)+1)
 	}
-	q := `SELECT ` + requestLogCols + ` FROM request_logs` + where + ` ORDER BY id DESC LIMIT ?` //nolint:gosec // where is built from fixed literals only
+	args = append(args, after)
+	q := `SELECT ` + requestLogCols + ` FROM request_logs` + where + //nolint:gosec // where is built from fixed literals only
+		fmt.Sprintf(` ORDER BY id DESC LIMIT $%d`, len(args)+1)
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -163,8 +167,8 @@ func (s *Store) RecentConversation(ctx context.Context, clientKeyID, convKey str
 	err := s.db.QueryRowContext(ctx, `
 		SELECT conversation_id
 		FROM request_logs
-		WHERE client_key_id = ? AND conv_key = ? AND conversation_id != ''
-			AND ts >= ? AND ts <= ?
+		WHERE client_key_id = $1 AND conv_key = $2 AND conversation_id != ''
+			AND ts >= to_timestamp($3::bigint) AND ts <= to_timestamp($4::bigint)
 		ORDER BY id DESC
 		LIMIT 1`,
 		clientKeyID, convKey, ts-within, ts).Scan(&convID)
@@ -195,7 +199,8 @@ func (s *Store) ListRequestLogsPage(ctx context.Context, f RequestLogFilter, lim
 
 	// whereClause emits only fixed literals (values stay placeholders), so
 	// no user-controlled text can enter the SQL string.
-	q := `SELECT ` + requestLogCols + ` FROM request_logs` + where + ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?` //nolint:gosec // where is built from fixed literals only
+	q := `SELECT ` + requestLogCols + ` FROM request_logs` + where + //nolint:gosec // where is built from fixed literals only
+		fmt.Sprintf(` ORDER BY ts DESC, id DESC LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -213,25 +218,24 @@ func (s *Store) ListRequestLogsPage(ctx context.Context, f RequestLogFilter, lim
 func (f RequestLogFilter) whereClause() (string, []any) {
 	var conds []string
 	var args []any
+	add := func(cond string, arg any) {
+		args = append(args, arg)
+		conds = append(conds, fmt.Sprintf(cond, len(args)))
+	}
 	if f.Model != "" {
-		conds = append(conds, "model = ?")
-		args = append(args, f.Model)
+		add("model = $%d", f.Model)
 	}
 	if f.ProviderID != "" {
-		conds = append(conds, "provider_id = ?")
-		args = append(args, f.ProviderID)
+		add("provider_id = $%d", f.ProviderID)
 	}
 	if f.Status != 0 {
-		conds = append(conds, "status = ?")
-		args = append(args, f.Status)
+		add("status = $%d", f.Status)
 	}
 	if f.Since != 0 {
-		conds = append(conds, "ts >= ?")
-		args = append(args, f.Since)
+		add("ts >= to_timestamp($%d::bigint)", f.Since)
 	}
 	if f.Until != 0 {
-		conds = append(conds, "ts <= ?")
-		args = append(args, f.Until)
+		add("ts <= to_timestamp($%d::bigint)", f.Until)
 	}
 	if len(conds) == 0 {
 		return "", nil

@@ -7,14 +7,11 @@ package storage
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"testing"
-
-	"github.com/tubeof/proxyllm/internal/config"
 )
 
 func TestMergeLearnedCapability_NullBlobDoesNotPanic(t *testing.T) {
-	st, err := Open(config.StorageConfig{Path: filepath.Join(t.TempDir(), "x.db")})
+	st, err := Open(testCfg(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

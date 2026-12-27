@@ -21,8 +21,8 @@ func applyEnv(cfg *Config) (*Config, error) {
 		}
 		cfg.Server.TrustedProxies = entries
 	}
-	if v, ok := os.LookupEnv("PROXYLLM_STORAGE_PATH"); ok {
-		cfg.Storage.Path = v
+	if v, ok := os.LookupEnv("DATABASE_URL"); ok {
+		cfg.Storage.URL = v
 	}
 	if v, ok := os.LookupEnv("PROXYLLM_MASTER_KEY_PATH"); ok {
 		cfg.Storage.MasterKeyPath = v

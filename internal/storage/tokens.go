@@ -66,7 +66,7 @@ func (s *Store) PutProviderTokens(ctx context.Context, tokens ...ProviderToken) 
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO provider_tokens (provider_id, kind, token_encrypted, expires_at, last_refresh)
-			VALUES (?, ?, ?, ?, ?)
+			VALUES ($1, $2, $3, to_timestamp($4::bigint), to_timestamp($5::bigint))
 			ON CONFLICT(provider_id, kind) DO UPDATE SET
 				token_encrypted = excluded.token_encrypted,
 				expires_at      = excluded.expires_at,
@@ -89,8 +89,10 @@ func (s *Store) GetProviderToken(ctx context.Context, providerID, kind string) (
 	var sealed []byte
 	var expires, lastRefresh sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT token_encrypted, expires_at, last_refresh
-		FROM provider_tokens WHERE provider_id = ? AND kind = ?`,
+		SELECT token_encrypted,
+		       EXTRACT(EPOCH FROM expires_at)::bigint,
+		       EXTRACT(EPOCH FROM last_refresh)::bigint
+		FROM provider_tokens WHERE provider_id = $1 AND kind = $2`,
 		providerID, kind).Scan(&sealed, &expires, &lastRefresh)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -122,7 +124,7 @@ func (s *Store) GetProviderToken(ctx context.Context, providerID, kind string) (
 // DeleteProviderToken removes one token row. Missing rows are ErrNotFound.
 func (s *Store) DeleteProviderToken(ctx context.Context, providerID, kind string) error {
 	res, err := s.db.ExecContext(ctx, `
-		DELETE FROM provider_tokens WHERE provider_id = ? AND kind = ?`,
+		DELETE FROM provider_tokens WHERE provider_id = $1 AND kind = $2`,
 		providerID, kind)
 	if err != nil {
 		return err

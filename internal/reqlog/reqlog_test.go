@@ -11,7 +11,7 @@ import (
 // three capabilities from one component: an in-flight registry (running
 // rows), a finished-row broadcast, and SSE subscriber fan-out with bounded
 // backpressure (drop-slow-client for log rows; running snapshots are
-// idempotent state and may replace). reqlog never queries SQLite: the SSE
+// idempotent state and may replace). reqlog never queries the database: the SSE
 // handler backfills from the store cursor itself.
 
 func mustSubscribe(t *testing.T, s *Stream) (<-chan Event, func()) {

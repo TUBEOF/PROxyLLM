@@ -32,7 +32,7 @@ func (s *Store) CreateClientKey(ctx context.Context, id, name, phcHash, keyPrefi
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO client_keys (id, name, key_hash, key_prefix, scopes, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+		VALUES ($1, $2, $3, $4, $5, to_timestamp($6))`,
 		id, name, phcHash, keyPrefix, string(scopes), time.Now().Unix())
 	return err
 }
@@ -43,8 +43,10 @@ func (s *Store) GetClientKey(ctx context.Context, id string) (ClientKey, error) 
 	var scopes string
 	var lastUsed sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, key_hash, key_prefix, scopes, created_at, last_used_at, revoked
-		FROM client_keys WHERE id = ?`, id).
+		SELECT id, name, key_hash, key_prefix, scopes,
+		       EXTRACT(EPOCH FROM created_at)::bigint,
+		       EXTRACT(EPOCH FROM last_used_at)::bigint, revoked
+		FROM client_keys WHERE id = $1`, id).
 		Scan(&k.ID, &k.Name, &k.KeyHash, &k.KeyPrefix, &scopes, &k.CreatedAt, &lastUsed, &k.Revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClientKey{}, fmt.Errorf("storage: client key %s: %w", id, ErrNotFound)
@@ -65,8 +67,10 @@ func (s *Store) GetClientKey(ctx context.Context, id string) (ClientKey, error) 
 // the key an operator just created is the one they need to see.
 func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, key_hash, key_prefix, scopes, created_at, last_used_at, revoked
-		FROM client_keys WHERE revoked = 0 ORDER BY created_at DESC`)
+		SELECT id, name, key_hash, key_prefix, scopes,
+		       EXTRACT(EPOCH FROM created_at)::bigint,
+		       EXTRACT(EPOCH FROM last_used_at)::bigint, revoked
+		FROM client_keys WHERE NOT revoked ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -94,8 +98,10 @@ func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 // candidates before the (expensive) Argon2id comparison.
 func (s *Store) ListClientKeysByPrefix(ctx context.Context, prefix string) ([]ClientKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, key_hash, key_prefix, scopes, created_at, last_used_at, revoked
-		FROM client_keys WHERE key_prefix = ? AND revoked = 0`, prefix)
+		SELECT id, name, key_hash, key_prefix, scopes,
+		       EXTRACT(EPOCH FROM created_at)::bigint,
+		       EXTRACT(EPOCH FROM last_used_at)::bigint, revoked
+		FROM client_keys WHERE key_prefix = $1 AND NOT revoked`, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +129,7 @@ func (s *Store) ListClientKeysByPrefix(ctx context.Context, prefix string) ([]Cl
 // keys from being touched post-revocation.
 func (s *Store) TouchClientKey(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE client_keys SET last_used_at = ? WHERE id = ? AND revoked = 0`,
+		UPDATE client_keys SET last_used_at = to_timestamp($1) WHERE id = $2 AND NOT revoked`,
 		time.Now().Unix(), id)
 	return err
 }
@@ -134,7 +140,7 @@ func (s *Store) TouchClientKey(ctx context.Context, id string) error {
 // row that is never used again simply stays on the scheme it was written with;
 // both schemes verify (see VerifyClientKeyHash).
 func (s *Store) UpdateClientKeyHash(ctx context.Context, id, keyHash string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE client_keys SET key_hash = ? WHERE id = ?`, keyHash, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE client_keys SET key_hash = $1 WHERE id = $2`, keyHash, id)
 	return err
 }
 
@@ -145,7 +151,7 @@ func (s *Store) UpdateClientKeyHash(ctx context.Context, id, keyHash string) err
 // request_logs rows keep the id string (there is no foreign key); the log's
 // name projection falls back to that id. Missing rows are ErrNotFound.
 func (s *Store) DeleteClientKey(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM client_keys WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM client_keys WHERE id = $1`, id)
 	if err != nil {
 		return err
 	}
@@ -166,8 +172,8 @@ func (s *Store) DeleteClientKey(ctx context.Context, id string) error {
 func (s *Store) RegenerateClientKey(ctx context.Context, id, keyHash, keyPrefix string) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE client_keys
-		SET key_hash = ?, key_prefix = ?, created_at = ?, last_used_at = NULL
-		WHERE id = ?`,
+		SET key_hash = $1, key_prefix = $2, created_at = to_timestamp($3), last_used_at = NULL
+		WHERE id = $4`,
 		keyHash, keyPrefix, time.Now().Unix(), id)
 	if err != nil {
 		return err

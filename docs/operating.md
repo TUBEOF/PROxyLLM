@@ -302,12 +302,12 @@ web-tool accounts have a Quota card, grouped by provider type.
 
 ## Day 2
 
-- **Back up** the data directory *and* the master key together — one without
-  the other is not a restore.
+- **Back up** the PostgreSQL database *and* the data directory with the
+  master key together — one without the other is not a restore.
 - **Rotate a provider credential** by editing the account; the old one is
   replaced in the encrypted store.
 - **Upgrade** by pulling the new image and restarting: migrations run on
   open, and the master key must still be the same file.
-- **Capacity**: the proxy is a stateless front for one SQLite file; the
-  sizing numbers and the log-at-scale measurements are in
+- **Capacity**: the proxy is a stateless front for one PostgreSQL database;
+  the sizing numbers and the log-at-scale measurements are in
   [deployment](deployment.md).

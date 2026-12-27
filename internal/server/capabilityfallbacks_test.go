@@ -21,6 +21,19 @@ import (
 	"github.com/tubeof/proxyllm/internal/testutil/mockprovider"
 )
 
+// capabilityIs reports whether caps carries name with the boolean value
+// want. The blob is a JSON object; comparing its bytes would only pin the
+// database's key ordering and whitespace.
+func capabilityIs(t *testing.T, caps json.RawMessage, name string, want bool) bool {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(caps, &m); err != nil {
+		t.Fatalf("capabilities blob: %v", err)
+	}
+	got, ok := m[name].(bool)
+	return ok && got == want
+}
+
 // gapRejectedScript scripts a 400 image-not-supported rejection (the
 // upstream capability_gap shape pinned in internal/routing/capabilitygap_test.go).
 func gapRejectedScript() *mockprovider.Script {
@@ -146,7 +159,7 @@ func TestServer_LearnedVisionGapStopsRetryingTheBlindModel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get model: %v", err)
 		}
-		if strings.Contains(string(row.Capabilities), `"vision":false`) {
+		if capabilityIs(t, row.Capabilities, "vision", false) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -235,7 +248,7 @@ func TestServer_OperatorOverrideSurvivesLearning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get model: %v", err)
 	}
-	if !strings.Contains(string(row.Capabilities), `"vision":true`) {
+	if !capabilityIs(t, row.Capabilities, "vision", true) {
 		t.Errorf("capabilities = %s, want the checked vision:true to survive learning", row.Capabilities)
 	}
 
@@ -248,7 +261,7 @@ func TestServer_OperatorOverrideSurvivesLearning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get model: %v", err)
 	}
-	if !strings.Contains(string(row.Capabilities), `"vision":true`) {
+	if !capabilityIs(t, row.Capabilities, "vision", true) {
 		t.Errorf("capabilities = %s, want learning to resume once the pin is removed", row.Capabilities)
 	}
 }
@@ -366,7 +379,7 @@ func TestServer_CapabilityFallbackCaptionsImageAndRetriesTheChain(t *testing.T) 
 		if err != nil {
 			t.Fatalf("get model: %v", err)
 		}
-		if strings.Contains(string(row.Capabilities), `"vision":false`) {
+		if capabilityIs(t, row.Capabilities, "vision", false) {
 			break
 		}
 		if time.Now().After(deadline) {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Spec: ADR-010 — model rows record their provenance (models.origin:
@@ -83,22 +85,12 @@ func TestDeleteModelsNotIn_RemovesOnlySyncedMissing(t *testing.T) {
 	}
 }
 
-// containsString reports whether s contains sub (tiny helper for driver
-// error text matching in seeds).
-func containsString(s, sub string) bool {
-	return len(s) >= len(sub) && indexOf(s, sub) >= 0
+// isUniqueViolation reports the PostgreSQL unique_violation SQLSTATE, so a
+// seed that races another writer is tolerated without matching error text.
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
-}
-
-func isUniqueViolation(err error) bool { return err != nil && containsString(err.Error(), "UNIQUE") }
 
 func TestDeleteModelsNotIn_RefusesManualOrigin(t *testing.T) {
 	s := openTokenStore(t)

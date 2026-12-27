@@ -70,7 +70,7 @@ default CI. The real-CLI matrix runs as the `cli-plain` job in
 - `internal/routing` — resolves each request through an ordered rule chain and
   records every transition in `route_trace`, which the console renders and
   whose schema is therefore versioned.
-- `internal/storage` — SQLite (`modernc.org/sqlite`, CGO-free), with migrations
+- `internal/storage` — PostgreSQL (`github.com/jackc/pgx/v5`), with migrations
   as an append-only list.
 - `internal/provider`, `internal/tools` — upstream providers (OpenAI Chat,
   Responses, Anthropic Messages, native Ollama, Codex OAuth, decisions) and

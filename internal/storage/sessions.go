@@ -26,7 +26,7 @@ type Session struct {
 func (s *Store) InsertSession(ctx context.Context, sess Session) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO webui_sessions (id_hash, admin_id, created_at, last_seen_at, absolute_expires_at)
-		VALUES (?, ?, ?, ?, ?)`,
+		VALUES ($1, $2, to_timestamp($3::bigint), to_timestamp($4::bigint), to_timestamp($5::bigint))`,
 		sess.IDHash, sess.AdminID, sess.CreatedAt, sess.LastSeenAt, sess.AbsoluteExpiresAt)
 	return err
 }
@@ -36,8 +36,11 @@ func (s *Store) InsertSession(ctx context.Context, sess Session) error {
 func (s *Store) GetSession(ctx context.Context, idHash string) (*Session, error) {
 	var sess Session
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id_hash, admin_id, created_at, last_seen_at, absolute_expires_at
-		FROM webui_sessions WHERE id_hash = ?`, idHash).
+		SELECT id_hash, admin_id,
+		       EXTRACT(EPOCH FROM created_at)::bigint,
+		       EXTRACT(EPOCH FROM last_seen_at)::bigint,
+		       EXTRACT(EPOCH FROM absolute_expires_at)::bigint
+		FROM webui_sessions WHERE id_hash = $1`, idHash).
 		Scan(&sess.IDHash, &sess.AdminID, &sess.CreatedAt, &sess.LastSeenAt, &sess.AbsoluteExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -52,14 +55,14 @@ func (s *Store) GetSession(ctx context.Context, idHash string) (*Session, error)
 // request while the absolute cap stays fixed.
 func (s *Store) TouchSession(ctx context.Context, idHash string, now int64) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE webui_sessions SET last_seen_at = ? WHERE id_hash = ?`, now, idHash)
+		`UPDATE webui_sessions SET last_seen_at = to_timestamp($1::bigint) WHERE id_hash = $2`, now, idHash)
 	return err
 }
 
 // DeleteSession removes one session row (logout). Idempotent: the
 // outcome "logged out" is reached whether or not the row still existed.
 func (s *Store) DeleteSession(ctx context.Context, idHash string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM webui_sessions WHERE id_hash = ?`, idHash)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM webui_sessions WHERE id_hash = $1`, idHash)
 	return err
 }
 
@@ -67,7 +70,7 @@ func (s *Store) DeleteSession(ctx context.Context, idHash string) error {
 // server-side revocation on privilege/password change — and returns the
 // number removed.
 func (s *Store) DeleteSessionsForAdmin(ctx context.Context, adminID string) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM webui_sessions WHERE admin_id = ?`, adminID)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM webui_sessions WHERE admin_id = $1`, adminID)
 	if err != nil {
 		return 0, err
 	}
@@ -80,7 +83,7 @@ func (s *Store) DeleteSessionsForAdmin(ctx context.Context, adminID string) (int
 // stays logged in.
 func (s *Store) DeleteOtherSessionsForAdmin(ctx context.Context, adminID, keepIDHash string) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM webui_sessions WHERE admin_id = ? AND id_hash != ?`, adminID, keepIDHash)
+		`DELETE FROM webui_sessions WHERE admin_id = $1 AND id_hash != $2`, adminID, keepIDHash)
 	if err != nil {
 		return 0, err
 	}
@@ -92,7 +95,7 @@ func (s *Store) DeleteOtherSessionsForAdmin(ctx context.Context, adminID, keepID
 // sessions (and stolen cookies) from outliving their window.
 func (s *Store) PurgeExpiredSessions(ctx context.Context, now int64) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM webui_sessions WHERE absolute_expires_at < ?`, now)
+		`DELETE FROM webui_sessions WHERE absolute_expires_at < to_timestamp($1::bigint)`, now)
 	if err != nil {
 		return 0, err
 	}

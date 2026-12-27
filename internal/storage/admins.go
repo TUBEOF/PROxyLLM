@@ -32,17 +32,18 @@ func (s *Store) CountAdmins(ctx context.Context) (int, error) {
 // UNIQUE constraint — never a silent second row.
 func (s *Store) CreateAdmin(ctx context.Context, id, username, passwordHash string) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO webui_admins (id, username, password_hash) VALUES (?, ?, ?)`,
+		`INSERT INTO webui_admins (id, username, password_hash) VALUES ($1, $2, $3)`,
 		id, username, passwordHash)
 	return err
 }
 
 // EnsureFirstAdmin creates the first admin row only, closing the
-// TOCTOU window of a count-then-insert bootstrap: the count and the insert
-// run in ONE transaction, and SQLite serializes writers transaction-wide —
-// so of two concurrent bootstrap attempts exactly one wins. The loser
-// gets ErrConflict, never a silent second row. The id/username uniqueness
-// constraints remain the last line of defense on top.
+// TOCTOU window of a count-then-insert bootstrap. PostgreSQL's default
+// READ COMMITTED isolation lets two concurrent transactions both count zero,
+// so the transaction first takes a table lock that conflicts with itself and
+// with inserts: of two concurrent bootstrap attempts exactly one wins, and
+// the loser reads the winner's row and gets ErrConflict. The id/username
+// uniqueness constraints remain the last line of defense on top.
 func (s *Store) EnsureFirstAdmin(ctx context.Context, id, username, passwordHash string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -50,6 +51,9 @@ func (s *Store) EnsureFirstAdmin(ctx context.Context, id, username, passwordHash
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE webui_admins IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		return err
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM webui_admins`).Scan(&n); err != nil {
 		return err
@@ -58,7 +62,7 @@ func (s *Store) EnsureFirstAdmin(ctx context.Context, id, username, passwordHash
 		return ErrConflict
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO webui_admins (id, username, password_hash) VALUES (?, ?, ?)`,
+		`INSERT INTO webui_admins (id, username, password_hash) VALUES ($1, $2, $3)`,
 		id, username, passwordHash); err != nil {
 		return err
 	}
@@ -71,7 +75,7 @@ func (s *Store) EnsureFirstAdmin(ctx context.Context, id, username, passwordHash
 func (s *Store) GetAdminByID(ctx context.Context, id string) (*Admin, error) {
 	var a Admin
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash FROM webui_admins WHERE id = ?`, id).
+		`SELECT id, username, password_hash FROM webui_admins WHERE id = $1`, id).
 		Scan(&a.ID, &a.Username, &a.PasswordHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -88,7 +92,7 @@ func (s *Store) GetAdminByID(ctx context.Context, id string) (*Admin, error) {
 func (s *Store) GetAdminByUsername(ctx context.Context, username string) (*Admin, error) {
 	var a Admin
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash FROM webui_admins WHERE username = ?`, username).
+		`SELECT id, username, password_hash FROM webui_admins WHERE username = $1`, username).
 		Scan(&a.ID, &a.Username, &a.PasswordHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -103,7 +107,7 @@ func (s *Store) GetAdminByUsername(ctx context.Context, username string) (*Admin
 // password-change path). Unknown ids are ErrNotFound.
 func (s *Store) UpdateAdminPassword(ctx context.Context, id, passwordHash string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE webui_admins SET password_hash = ? WHERE id = ?`, passwordHash, id)
+		`UPDATE webui_admins SET password_hash = $1 WHERE id = $2`, passwordHash, id)
 	if err != nil {
 		return err
 	}
@@ -122,7 +126,7 @@ func (s *Store) UpdateAdminPassword(ctx context.Context, id, passwordHash string
 // vanished must answer the uniform 401) and the future account-delete
 // path; a live instance never calls it on the request path.
 func (s *Store) DeleteAdminByUsername(ctx context.Context, username string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM webui_admins WHERE username = ?`, username)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM webui_admins WHERE username = $1`, username)
 	if err != nil {
 		return err
 	}

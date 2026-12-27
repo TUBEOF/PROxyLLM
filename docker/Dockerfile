@@ -43,15 +43,14 @@ FROM gcr.io/distroless/static-debian12:nonroot
 
 COPY --from=build /out/proxyllm /proxyllm
 # Pre-create /data owned by the nonroot user (UID 65532) so the binary can
-# create its SQLite file; distroless has no shell, so ownership is baked
-# in via COPY --chown rather than RUN mkdir/chown.
+# write its data directory (master key, uploaded logos); distroless has no
+# shell, so ownership is baked in via COPY --chown rather than RUN mkdir/chown.
 COPY --from=build --chown=65532:65532 /out/data /data
 
 WORKDIR /
 USER nonroot:nonroot
 
-ENV PROXYLLM_STORAGE_PATH=/data/proxyllm.db \
-    PROXYLLM_MASTER_KEY_PATH=/data/master.key
+ENV PROXYLLM_MASTER_KEY_PATH=/data/master.key
 
 EXPOSE 8080
 ENTRYPOINT ["/proxyllm"]

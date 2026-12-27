@@ -234,7 +234,7 @@ type ResolveOptions struct {
 
 	// Ctx is the request context, handed to the implicit-route lookup
 	// (ADR-011) so a client disconnect cancels the models-table read
-	// instead of leaving it running against the single SQLite connection.
+	// instead of leaving it running after the client is gone.
 	// Nil resolves to context.Background().
 	Ctx context.Context
 }

@@ -191,8 +191,8 @@ test('a sub-row opens its own view with what the step sent and received', async 
   // The step's own body, labelled as what it sent and received (never as the
   // parent's conversation).
   await expect(drawer.locator('legend', { hasText: 'Sent & received' })).toBeVisible();
-  await expect(drawer.locator('pre', { hasText: 'sqlite wal busy_timeout' }).first()).toBeVisible();
-  await expect(drawer.locator('pre', { hasText: 'sqlite.org/wal.html' }).first()).toBeVisible();
+  await expect(drawer.locator('pre', { hasText: 'postgres jsonb index' }).first()).toBeVisible();
+  await expect(drawer.locator('pre', { hasText: 'postgresql.org/docs' }).first()).toBeVisible();
   // The parent request is one button away.
   await expect(drawer.locator('button', { hasText: 'Open request #' })).toBeVisible();
 });

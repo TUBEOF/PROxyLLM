@@ -20,7 +20,7 @@ func insertTestSession(t *testing.T, s *Store, idHash, adminID string, now int64
 	// exist for real admins (ON DELETE CASCADE mirrors that). ON CONFLICT
 	// keeps the helper reusable for several sessions of the same admin.
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO webui_admins (id, username, password_hash) VALUES (?, ?, 'x')
+		`INSERT INTO webui_admins (id, username, password_hash) VALUES ($1, $2, 'x')
 		 ON CONFLICT(id) DO NOTHING`, adminID, "user-"+adminID); err != nil {
 		t.Fatalf("seed admin: %v", err)
 	}

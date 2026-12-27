@@ -74,7 +74,7 @@ func TestOverview_Snapshot(t *testing.T) {
 	}
 }
 
-// TestLogs_AfterCursorFeed: the live-update cursor — after=<rowid>
+// TestLogs_AfterCursorFeed: the live-update cursor — after=<id>
 // returns only NEWER rows (newest-first), total omitted; a bad cursor is
 // a 400.
 func TestLogs_AfterCursorFeed(t *testing.T) {

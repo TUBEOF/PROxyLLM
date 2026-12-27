@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -115,5 +117,50 @@ func TestUsageDaily_QueryOutsideRangeEmpty(t *testing.T) {
 	}
 	if len(rows) != 0 {
 		t.Errorf("rows = %d, want 0", len(rows))
+	}
+}
+
+// TestUsageDaily_ConcurrentIncrementsAccumulate: the request path increments
+// the same (day, key, provider, model) row from many goroutines. PostgreSQL's
+// ON CONFLICT DO UPDATE makes every increment land — no lost update, no
+// duplicate row — which is what the dashboard totals depend on.
+func TestUsageDaily_ConcurrentIncrementsAccumulate(t *testing.T) {
+	s := openTokenStore(t)
+	ctx := context.Background()
+
+	const workers, each = 8, 10
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*each)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				if err := s.IncrUsageDaily(ctx, UsageDaily{
+					Day: "2026-09-12", ClientKeyID: "key-1", ProviderID: "codex-1", Model: "gpt-x",
+					InputTokens: 1, Requests: 1,
+				}); err != nil {
+					errs <- fmt.Errorf("increment: %w", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent increment failed: %v", err)
+	}
+
+	rows, err := s.QueryUsageDaily(ctx, "2026-09-12", "2026-09-12")
+	if err != nil {
+		t.Fatalf("QueryUsageDaily: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want exactly 1 aggregated row", len(rows))
+	}
+	if rows[0].Requests != workers*each || rows[0].InputTokens != workers*each {
+		t.Errorf("requests/tokens = %d/%d, want %d/%d",
+			rows[0].Requests, rows[0].InputTokens, workers*each, workers*each)
 	}
 }

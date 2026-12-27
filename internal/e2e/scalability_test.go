@@ -108,7 +108,7 @@ func TestAuthCostIsNotAKdfPerRequest(t *testing.T) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	const samples = 120
 
-	// Warm both paths (translation init, SQLite page cache, connection setup).
+	// Warm both paths (translation init, PostgreSQL plan cache, connection setup).
 	scriptOK(t, e, 2*samples+40)
 	for i := 0; i < 20; i++ {
 		p99Against(t, client, openSrv.URL, "", 1)
@@ -120,7 +120,7 @@ func TestAuthCostIsNotAKdfPerRequest(t *testing.T) {
 	gap := authP99 - openP99
 	t.Logf("p99 auth-off = %.2f ms, auth-on = %.2f ms, gap = %.2f ms", openP99, authP99, gap)
 
-	// The auth-on path still does two indexed SQLite reads and one write per
+	// The auth-on path still does two indexed PostgreSQL reads and one write per
 	// request, so the gap is not zero — but it must be a small fraction of a
 	// request, not the 10-40 ms a 19 MiB KDF costs.
 	const maxGapMS = 3.0

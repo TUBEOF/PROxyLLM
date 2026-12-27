@@ -55,7 +55,7 @@ func TestMatrix_DisconnectNoGoroutineLeak(t *testing.T) {
 	up := upstream{ID: "disconnect-up", Type: "custom-openai"}
 	e := newMatrixEnv(t, up)
 
-	// Warm the stack and settle, so the baseline includes SQLite and the
+	// Warm the stack and settle, so the baseline includes the database and the
 	// transport pools rather than first-request setup.
 	warm := chatCompletion("warm", false)
 	e.ms.Upsert(t, once(expectation("OPENAI", up.ID, "/v1/chat/completions", warm)))

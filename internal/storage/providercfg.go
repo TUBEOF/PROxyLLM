@@ -91,7 +91,7 @@ func (s *Store) PutProvider(ctx context.Context, p Provider) error {
 	// column default (enabled), and an update leaves whatever the switch
 	// holds — the editor's save path must never flip it.
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO providers (id, type, name, config) VALUES (?, ?, ?, ?)
+		INSERT INTO providers (id, type, name, config) VALUES ($1, $2, $3, $4)
 		ON CONFLICT(id) DO UPDATE SET
 			type   = excluded.type,
 			name   = excluded.name,
@@ -103,11 +103,7 @@ func (s *Store) PutProvider(ctx context.Context, p Provider) error {
 // SetProviderEnabled flips one account's pool switch. Missing rows are
 // ErrNotFound — the admin API maps that to its uniform 404.
 func (s *Store) SetProviderEnabled(ctx context.Context, id string, enabled bool) error {
-	v := 0
-	if enabled {
-		v = 1
-	}
-	res, err := s.db.ExecContext(ctx, `UPDATE providers SET enabled = ? WHERE id = ?`, v, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE providers SET enabled = $1 WHERE id = $2`, enabled, id)
 	if err != nil {
 		return err
 	}
@@ -125,7 +121,7 @@ func (s *Store) SetProviderEnabled(ctx context.Context, id string, enabled bool)
 func (s *Store) GetProvider(ctx context.Context, id string) (*Provider, error) {
 	var p Provider
 	var cfg string
-	err := s.db.QueryRowContext(ctx, `SELECT id, type, name, config, enabled FROM providers WHERE id = ?`, id).
+	err := s.db.QueryRowContext(ctx, `SELECT id, type, name, config, enabled FROM providers WHERE id = $1`, id).
 		Scan(&p.ID, &p.Type, &p.Name, &cfg, &p.Enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -166,7 +162,7 @@ func (s *Store) ListProviders(ctx context.Context) ([]Provider, error) {
 // never an error.
 func (s *Store) ListProvidersByProviderType(ctx context.Context, providerType string) ([]Provider, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, type, name, config, enabled FROM providers WHERE type = ? ORDER BY id ASC`, providerType)
+		`SELECT id, type, name, config, enabled FROM providers WHERE type = $1 ORDER BY id ASC`, providerType)
 	if err != nil {
 		return nil, err
 	}
@@ -207,11 +203,11 @@ func (s *Store) DeleteProvider(ctx context.Context, id, reassignTo string) error
 		// same model identity, and the deleted row's version survives below.
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM models
-			WHERE provider_id = ? AND id IN (SELECT id FROM models WHERE provider_id = ?)`,
+			WHERE provider_id = $1 AND id IN (SELECT id FROM models WHERE provider_id = $2)`,
 			reassignTo, id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE models SET provider_id = ? WHERE provider_id = ?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE models SET provider_id = $1 WHERE provider_id = $2`,
 			reassignTo, id); err != nil {
 			return err
 		}
@@ -219,13 +215,13 @@ func (s *Store) DeleteProvider(ctx context.Context, id, reassignTo string) error
 
 	// A provider may legitimately exist without a token row; the provider
 	// delete below decides the ErrNotFound outcome.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_tokens WHERE provider_id = ?`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_tokens WHERE provider_id = $1`, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM models WHERE provider_id = ?`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM models WHERE provider_id = $1`, id); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM providers WHERE id = ?`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM providers WHERE id = $1`, id)
 	if err != nil {
 		return err
 	}
@@ -243,7 +239,7 @@ func (s *Store) DeleteProvider(ctx context.Context, id, reassignTo string) error
 // model-identity tag in the same transaction: a tag lives inside the
 // config blob, so a UNIQUE column cannot express it. The guard scans the
 // sibling rows of the same provider type inside one immediate transaction
-// — SQLite admits one writer at a time — and refuses a tag any of them
+// and refuses a tag any of them
 // already carries (rows in exempt belong to the same provider group and
 // are skipped). Two parallel same-tag calls can therefore never both store
 // a row: the loser gets ErrConflict, never a silent duplicate.
@@ -266,7 +262,15 @@ func (s *Store) PutProviderTagExclusive(ctx context.Context, p Provider, exempt 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id, config FROM providers WHERE type = ?`, p.Type)
+	// The sibling scan alone cannot serialize two parallel guards on
+	// PostgreSQL: both read the siblings before either commits. The advisory
+	// lock keys the guard on the provider type, so the losers re-read and
+	// take ErrConflict instead of double-storing the tag.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, p.Type); err != nil {
+		return err
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, config FROM providers WHERE type = $1`, p.Type)
 	if err != nil {
 		return err
 	}
@@ -297,7 +301,7 @@ func (s *Store) PutProviderTagExclusive(ctx context.Context, p Provider, exempt 
 	_ = rows.Close()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO providers (id, type, name, config) VALUES (?, ?, ?, ?)
+		INSERT INTO providers (id, type, name, config) VALUES ($1, $2, $3, $4)
 		ON CONFLICT(id) DO UPDATE SET
 			type   = excluded.type,
 			name   = excluded.name,

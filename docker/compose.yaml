@@ -1,22 +1,70 @@
-# PROxyLLM deployment — single service, single data directory.
+# PROxyLLM deployment — the proxy, its PostgreSQL database and Redis.
 #
-# Runs the published multi-arch image (amd64 + arm64). Copy it out of the
-# checkout (or curl it from the repo) and adjust to taste:
+# All three run published images, pull them on every start, and keep their
+# writable state in bind mounts beside this file. Credentials come from
+# docker/.env, which can also override the proxy image tag:
 #
-#   docker compose up -d
+#   cp docker/.env.example docker/.env    # then edit it
+#   docker compose -f docker/compose.yaml up -d
+#
+# Compose reads .env from this file's directory, not from the shell's
+# working directory.
 #
 # Development from a source checkout: point the image at a local build —
 #   IMAGE=proxyllm:dev make docker
 # (the Makefile target builds and starts the same file via the IMAGE
 # override below; no second compose file exists).
+#
+# The `test` profile is a disposable PostgreSQL and Redis for local test
+# runs (`make test-e2e-container`). It shares no variables or state with the
+# stack above and stays usable on its own:
+#   docker compose -p proxyllm-test --profile test up -d postgres-test redis-test
 
 name: proxyllm
 
 services:
+  postgres:
+    image: postgres:18
+    pull_policy: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-proxyllm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-proxyllm}
+    volumes:
+      # PostgreSQL 18 declares its volume at /var/lib/postgresql and keeps
+      # the cluster under <major>/docker there; mount the parent so the rows
+      # persist across container re-creates. Dump the database with
+      # scripts/backup.sh; this directory is the cluster's raw storage.
+      - ./pgdata:/var/lib/postgresql
+    # The size the official image's compose example requests; the 64 MB
+    # Docker default can be too small for parallel queries.
+    shm_size: 128mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:8
+    pull_policy: always
+    volumes:
+      # Redis keeps its dataset and RDB snapshot in /data, the image's
+      # declared volume. It is a cache; its snapshot is not part of a backup.
+      - ./redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   proxyllm:
-    # Pin a release tag for reproducible deployments; :latest tracks the
-    # newest release. IMAGE overrides the default for local development.
-    image: ${IMAGE:-ghcr.io/tubeof/proxyllm:v2.1.0}
+    # PROXYLLM_TAG pins the release; :latest follows the newest one. IMAGE
+    # overrides the whole reference for a local development build.
+    image: ${IMAGE:-ghcr.io/tubeof/proxyllm:${PROXYLLM_TAG:-v2.1.0}}
+    pull_policy: always
     # Run as root: the bind-mounted ./data is owned by the invoking user
     # (or created by Docker as root), and a fixed non-root UID inside the
     # container cannot be made to match every host — root sidesteps the
@@ -26,12 +74,19 @@ services:
     user: "0:0"
     ports:
       - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
-      # The only writable path: SQLite DB + envelope master key live here.
-      # Back this directory up — together the two files are the full state.
+      # The proxy's writable state: envelope master key + uploaded logos.
+      # The master key stays a file here (data/master.key), never in .env.
       - ./data:/data
     environment:
       PROXYLLM_SERVER_ADDR: ":8080"
+      DATABASE_URL: "${DATABASE_URL:-postgres://proxyllm:change-me@postgres:5432/proxyllm?sslmode=disable}"
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
       # Optional overrides — see docs/configuration.md:
       # PROXYLLM_LOG_LEVEL: "info"
       # PROXYLLM_LOG_FORMAT: "json"
@@ -51,3 +106,36 @@ services:
       retries: 3
       start_period: 5s
     restart: unless-stopped
+
+  # `--profile test`: the database and cache the local test runs need. The
+  # host ports stay off the development defaults (5432/6379), so an instance
+  # already running there keeps working; tmpfs means every start is empty.
+  postgres-test:
+    profiles: ["test"]
+    image: postgres:18
+    environment:
+      POSTGRES_USER: proxyllm
+      POSTGRES_PASSWORD: proxyllm
+      POSTGRES_DB: proxyllm
+    ports:
+      - "55432:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proxyllm -d proxyllm"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-test:
+    profiles: ["test"]
+    image: redis:8
+    ports:
+      - "56379:6379"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
