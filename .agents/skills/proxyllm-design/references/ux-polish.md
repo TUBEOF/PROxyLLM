@@ -45,8 +45,8 @@ pass. It adds interaction and feedback rules to the visual system in
 ## P2 — finish
 
 - `.btn:disabled` has a visible disabled state.
-- Help text stops using 12px `--neutral-500` for sentences; use
-  `--neutral-400`.
+- Help text uses `--fs-xs` (13px) and `--neutral-400` for sentences; 12px is
+  below the type floor.
 - Actionable glyphs are inline SVG icons, not `✕`/`→`/`−`.
 - Quota has its own nav icon (not the Providers plug).
 - Mobile density works at 390×844; no horizontal page scroll.
