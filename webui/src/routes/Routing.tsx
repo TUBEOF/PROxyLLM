@@ -32,8 +32,11 @@ const ALIASES_KEY = 'model_aliases';
 // accounts join without rule edits. The ADR-010 fallback lists (vision /
 // web_search / web_fetch) are global PrioLists: vision entries are
 // provider IDs/types appended to vision-less chains, web entries are
-// web_tool accounts tried in order by the emulator pool. The global
-// allow/warn/block switch stays on Models (the model-surface policy).
+// web_tool accounts tried in order by the emulator pool. Per-model fallback
+// links are set direction by direction: the Matches list suggests same-name
+// models on other active providers, and the Links form pairs any two models
+// on different providers by hand. The global allow/warn/block switch stays on
+// Models (the model-surface policy).
 
 const STRATEGIES: { value: Strategy; label: string; desc: string }[] = [
   { value: 'round_robin', label: 'Round Robin', desc: 'Requests rotate across all accounts of a type — even load distribution.' },
@@ -185,9 +188,409 @@ function CapabilityFallbacksCard() {
 }
 
 // ProvidersResponseLike mirrors the /api/admin/providers list shape (the
-// Providers page owns the canonical type; here only id/type/name matter).
+// Providers page owns the canonical type; here only id/type/name/config/
+// enabled matter).
 interface ProvidersResponseLike {
-  providers: { id: string; type: string; name: string }[];
+  providers: { id: string; type: string; name: string; config?: unknown; enabled: boolean }[];
+}
+
+// providerGroupKey mirrors the admin API's grouping: one fixed type is one
+// provider, custom-openai rows sharing a tag are one provider, and a custom
+// row without a tag is its own.
+function providerGroupKey(p: { id: string; type: string; config?: unknown }): string {
+  if (p.type === 'custom-openai') {
+    const cfg = p.config;
+    const tag = cfg !== null && typeof cfg === 'object' ? (cfg as { tag?: unknown }).tag : undefined;
+    if (typeof tag === 'string' && tag !== '') return `custom:${tag}`;
+    return `account:${p.id}`;
+  }
+  return `type:${p.type}`;
+}
+
+interface ModelFallbackGroup {
+  model: string;
+  targets: string[];
+}
+
+// ModelFallbackCard: per-model fallbacks. The Matches list is computed from
+// the model rows — the same wire name on another active provider — and each
+// switch links ONE direction through the stored per-source list. Below it the
+// Links form pairs any two models on different providers, whatever their wire
+// names; its table lists every stored link and asks before removing one. A
+// saved link whose target is currently unavailable stays stored and renders
+// unavailable instead of being dropped.
+function ModelFallbackCard() {
+  const { data: matchesData, loading: matchesLoading, error: matchesError, reload: reloadMatches } =
+    useAdminData<{ matches: ModelFallbackGroup[] }>(
+      (signal) => apiCall<{ matches: ModelFallbackGroup[] }>('GET', '/api/admin/model-fallbacks/matches', undefined, signal),
+    );
+  const { data: savedData, loading: savedLoading, error: savedError, reload: reloadSaved } =
+    useAdminData<{ fallbacks: ModelFallbackGroup[] }>(
+      (signal) => apiCall<{ fallbacks: ModelFallbackGroup[] }>('GET', '/api/admin/model-fallbacks', undefined, signal),
+    );
+  const { data: modelsData } = useAdminData<ModelsResponse>(
+    (signal) => apiCall<ModelsResponse>('GET', '/api/admin/models', undefined, signal),
+  );
+  const { data: providersData } = useAdminData<ProvidersResponseLike>(
+    (signal) => apiCall<ProvidersResponseLike>('GET', '/api/admin/providers', undefined, signal),
+  );
+  const save = useMutation();
+
+  const [linkSource, setLinkSource] = useState('');
+  const [linkTarget, setLinkTarget] = useState('');
+  const [linkForward, setLinkForward] = useState(true);
+  const [linkReverse, setLinkReverse] = useState(false);
+  const [confirmUnlink, setConfirmUnlink] = useState<{ source: string; target: string } | null>(null);
+
+  const models = useMemo(() => modelsData?.models ?? [], [modelsData]);
+  const providerByID = useMemo(
+    () => new Map((providersData?.providers ?? []).map((p) => [p.id, p])),
+    [providersData],
+  );
+  const modelLabels = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const m of models) {
+      const prov = providerByID.get(m.provider_id);
+      out.set(m.id, `${m.name !== '' ? m.name : m.id}${prov ? ` — ${prov.name}` : ''}`);
+    }
+    return out;
+  }, [models, providerByID]);
+  const modelByID = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
+  const groupOf = useCallback(
+    (providerID: string): string => {
+      const p = providerByID.get(providerID);
+      return p === undefined ? '' : providerGroupKey(p);
+    },
+    [providerByID],
+  );
+
+  // The picker offers every model row; the target list keeps only models on
+  // another provider group — the same boundary the PUT validates.
+  const linkModelOptions = useMemo(
+    () => models.map((m) => ({ id: m.id, label: `${m.id} — ${modelLabels.get(m.id) ?? m.provider_id}` })),
+    [models, modelLabels],
+  );
+  const sourceGroup = useMemo(() => {
+    const row = modelByID.get(linkSource);
+    return row === undefined ? '' : groupOf(row.provider_id);
+  }, [modelByID, linkSource, groupOf]);
+  const targetOptions = useMemo(
+    () =>
+      linkModelOptions.filter((o) => {
+        const row = modelByID.get(o.id);
+        return (
+          row !== undefined &&
+          o.id !== linkSource &&
+          providerByID.has(row.provider_id) &&
+          groupOf(row.provider_id) !== sourceGroup
+        );
+      }),
+    [linkModelOptions, modelByID, linkSource, providerByID, groupOf, sourceGroup],
+  );
+  // A target is available while its model row exists on an enabled provider;
+  // a link keeps its place in the stored order either way.
+  const targetAvailable = useCallback(
+    (id: string): boolean => {
+      const row = modelByID.get(id);
+      if (row === undefined) return false;
+      const p = providerByID.get(row.provider_id);
+      return p !== undefined && p.enabled;
+    },
+    [modelByID, providerByID],
+  );
+
+  const matches = useMemo(
+    () => new Map((matchesData?.matches ?? []).map((g) => [g.model, g.targets])),
+    [matchesData],
+  );
+  const saved = useMemo(
+    () => new Map((savedData?.fallbacks ?? []).map((g) => [g.model, g.targets])),
+    [savedData],
+  );
+  const matchesSources = useMemo(() => [...matches.keys()].sort(), [matches]);
+  const savedGroups = useMemo(() => savedData?.fallbacks ?? [], [savedData]);
+
+  // Read the stored list first: its order is the operator's, and a write only
+  // appends or removes its own target.
+  const writeLink = useCallback(async (source: string, target: string, on: boolean) => {
+    const current = await apiCall<ModelFallbackGroup>(
+      'GET',
+      `/api/admin/model-fallbacks?model=${encodeURIComponent(source)}`,
+    );
+    const targets = on
+      ? (current.targets.includes(target) ? current.targets : [...current.targets, target])
+      : current.targets.filter((id) => id !== target);
+    await apiCall('PUT', '/api/admin/model-fallbacks', { model: source, targets });
+    return true;
+  }, []);
+
+  const toggle = useCallback(
+    async (source: string, target: string, on: boolean) => {
+      if (source === '' || target === '') return;
+      const ok = await save.run(() => writeLink(source, target, on));
+      if (ok !== null) {
+        reloadMatches();
+        reloadSaved();
+      }
+    },
+    [save, writeLink, reloadMatches, reloadSaved],
+  );
+
+  const addLinks = useCallback(async () => {
+    if (linkSource === '' || linkTarget === '' || (!linkForward && !linkReverse)) return;
+    // One mutation covers both directions: each write is independent, and a
+    // failure on the second leaves the first stored (the table reflects it).
+    const ok = await save.run(async () => {
+      if (linkForward) await writeLink(linkSource, linkTarget, true);
+      if (linkReverse) await writeLink(linkTarget, linkSource, true);
+      return true;
+    });
+    if (ok !== null) {
+      reloadMatches();
+      reloadSaved();
+    }
+  }, [linkSource, linkTarget, linkForward, linkReverse, save, writeLink, reloadMatches, reloadSaved]);
+
+  const removeLink = useCallback(
+    (source: string, target: string) => {
+      setConfirmUnlink(null);
+      void toggle(source, target, false);
+    },
+    [toggle],
+  );
+
+  const error = matchesError ?? savedError ?? save.error;
+  const loading = matchesLoading || savedLoading;
+
+  return (
+    <>
+      <div className="w-full" style={{ marginBottom: 8 }}>
+        <fieldset className="fieldset">
+          <legend>Model fallback</legend>
+          <p className="hint" style={{ marginTop: 0 }}>
+            Models that carry the same wire name on another active provider. Each
+            switch links one direction: once the source model&apos;s chain is
+            exhausted, the proxy tries the linked model next. Links are stored per
+            direction, and every switch is traced as a
+            <span className="mono"> model_fallback</span> event.
+          </p>
+          {error !== null && (
+            <p role="alert" className="form-note">
+              {error}
+            </p>
+          )}
+          <h4 style={{ margin: '0 0 6px' }}>Matches</h4>
+          {loading ? (
+            <p className="hint">Loading fallback matches…</p>
+          ) : matchesSources.length === 0 ? (
+            <p className="hint">
+              No two models share a wire name on enabled providers, so there is
+              nothing to suggest. The Links form below pairs models by hand.
+            </p>
+          ) : (
+            <div style={{ display: 'grid', gap: 12 }}>
+              {matchesSources.map((source) => {
+                const linked = saved.get(source) ?? [];
+                const targets = matches.get(source) ?? [];
+                return (
+                  <div className="widget" key={source}>
+                    <div className="widget-head">
+                      {/* A model id is variable-length text in a non-wrapping
+                          row: it ellipsizes rather than wrapping. */}
+                      <h3
+                        className="title"
+                        style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        title={source}
+                      >
+                        {source}
+                      </h3>
+                    </div>
+                    <div className="widget-body" style={{ gap: 10 }}>
+                      <span className="hint" style={{ margin: 0, overflowWrap: 'anywhere' }}>
+                        {modelLabels.get(source) ?? source}
+                      </span>
+                      {targets.map((target) => (
+                        <label
+                          key={target}
+                          className="toggle"
+                          style={{ display: 'flex', justifyContent: 'space-between' }}
+                        >
+                          <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+                            <span className="mono">{target}</span>
+                            <span className="hint" style={{ marginLeft: 8 }}>
+                              {modelLabels.get(target) ?? ''}
+                            </span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            aria-label={`Fallback from ${source} to ${target}`}
+                            checked={linked.includes(target)}
+                            disabled={save.pending}
+                            onChange={(e) => void toggle(source, target, e.target.checked)}
+                          />
+                          <span className="tswitch" />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <h4 style={{ margin: '16px 0 6px' }}>Links</h4>
+          <p className="hint" style={{ marginTop: 0 }}>
+            Link any two models on different providers, whatever their wire
+            names. A source&apos;s stored order is kept; each direction is its
+            own link, and removing one asks first.
+          </p>
+          <div className="form">
+            <div className="form-row">
+              <div className="field has-select">
+                <label htmlFor="fb-link-source">Source model</label>
+                <select
+                  id="fb-link-source"
+                  value={linkSource}
+                  disabled={save.pending}
+                  onChange={(e) => {
+                    setLinkSource(e.target.value);
+                    setLinkTarget('');
+                  }}
+                >
+                  <option value="">Pick a model…</option>
+                  {linkModelOptions.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field has-select">
+                <label htmlFor="fb-link-target">Target model on another provider</label>
+                <select
+                  id="fb-link-target"
+                  value={linkTarget}
+                  disabled={linkSource === '' || save.pending}
+                  onChange={(e) => setLinkTarget(e.target.value)}
+                >
+                  <option value="">{linkSource === '' ? 'Pick a source model first' : 'Pick a target model…'}</option>
+                  {targetOptions.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  aria-label="Link direction A to B"
+                  checked={linkForward}
+                  disabled={save.pending}
+                  onChange={(e) => setLinkForward(e.target.checked)}
+                />
+                <span className="tswitch" />
+                A → B
+              </label>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  aria-label="Link direction B to A"
+                  checked={linkReverse}
+                  disabled={save.pending}
+                  onChange={(e) => setLinkReverse(e.target.checked)}
+                />
+                <span className="tswitch" />
+                B → A
+              </label>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={save.pending || linkSource === '' || linkTarget === '' || (!linkForward && !linkReverse)}
+                onClick={() => void addLinks()}
+              >
+                Add link
+              </button>
+            </div>
+          </div>
+          {savedGroups.length === 0 ? (
+            <p className="hint">No links yet — the stored fallback lists are empty.</p>
+          ) : (
+            <div className="table-wrap" style={{ marginTop: 10 }}>
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Source</th>
+                      <th>Target</th>
+                      <th>Status</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {savedGroups.flatMap((group) =>
+                      group.targets.map((target, i) => {
+                        const available = targetAvailable(target);
+                        return (
+                          <tr key={`${group.model}->${target}->${i}`}>
+                            <td>
+                              <span className="mono">{group.model}</span>
+                              <br />
+                              <span className="hint">{modelLabels.get(group.model) ?? ''}</span>
+                            </td>
+                            <td>
+                              <span className="mono">{target}</span>
+                              <br />
+                              <span className="hint">{modelLabels.get(target) ?? ''}</span>
+                            </td>
+                            <td>
+                              {available ? (
+                                <span className="badge up">
+                                  <span className="b-dot" />
+                                  linked
+                                </span>
+                              ) : (
+                                <span className="badge paused">not available</span>
+                              )}
+                            </td>
+                            <td>
+                              <span className="row-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  disabled={save.pending}
+                                  aria-label={`Remove fallback link from ${group.model} to ${target}`}
+                                  onClick={() => setConfirmUnlink({ source: group.model, target })}
+                                >
+                                  Remove
+                                </button>
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      }),
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </fieldset>
+      </div>
+      {confirmUnlink !== null && (
+        <ConfirmDialog
+          title="Remove fallback link"
+          body={`Remove the link from "${confirmUnlink.source}" to "${confirmUnlink.target}"? "${confirmUnlink.source}" loses this target in its fallback order: once its own chain is exhausted it will no longer try "${confirmUnlink.target}". The link can be added again at any time.`}
+          confirmLabel="Remove link"
+          pending={save.pending}
+          onCancel={() => setConfirmUnlink(null)}
+          onConfirm={() => removeLink(confirmUnlink.source, confirmUnlink.target)}
+        />
+      )}
+    </>
+  );
 }
 
 // AliasCard: the model alias map, relocated here from
@@ -490,6 +893,8 @@ export default function Routing() {
         </div>
         {/* ADR-010: the three global capability fallback lists. */}
         <CapabilityFallbacksCard />
+        {/* Per-model fallback links, suggested by wire name. */}
+        <ModelFallbackCard />
         {/* The model alias map — relocated from Models. */}
         <AliasCard />
         {error !== null ? (

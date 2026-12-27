@@ -10,7 +10,7 @@ operators build tooling on it.
 
 ```json
 {
-  "version": 11,
+  "version": 12,
   "events": [
     {"type":"alias","from":"sonnet","to":"claudecode/sonnet"},
     {"type":"implicit_route","model":"claudecode/sonnet","provider_id":"acc-ollama"},
@@ -44,6 +44,7 @@ from before the field existed, which are read as version 1.
 | `retry` | A wait before the next dispatch after a rate limit: a same-provider retry, or the announced wait honoured once after the chain exhausted | `provider_id`, `reason` |
 | `failed` | One attempt failed, classified | `provider_id`, `class`, `error_code`, `http_status`, `failure_position`, `latency_ms` |
 | `failover` | The walk moved to the next chain entry | `from`, `to`, `reason` |
+| `model_fallback` | The chain was exhausted and the request moved to one of the source model's linked fallback models | `from` (the routed source model ID), `to` (target model ID) |
 | `capability_fallback` | The capability fallback was consulted (an image described, or a fallback rejected) | `capability`, `provider_id`, `reason` |
 | `image_caption` | An image was replaced by a description | `provider_id`, `latency_ms`, `usage`, `cache_hit` |
 | `emulated_tool` | A server-tool call was answered by a web-tool account (`to` names the tool), or a status notice about the emulation loop itself (`to` is `emulation_loop`: a mixed response, the round cap, or the loop's time budget — rendered as "Emulation", not a web-tool call). The `provider_id` names the answering account; the legacy ENV-configured emulator has no account row and is named by its fixed identity `env-firecrawl`. A failed call names the accounts the walk reached in its `reason` ("(tried accounts: …)") | `provider_id`, `to`, `reason` |
@@ -77,6 +78,7 @@ own attempt never saw it.
 | 9 | `analyze_image` (the vision tool's calls, spend and answering model — ADR-018) |
 | 10 | `at_ms` on every event: the offset in milliseconds from the trace's start — what a sub-operation row derives its own timestamp from |
 | 11 | `tag_alias` (a model ID's prefix resolved from a provider's additional name to its main tag) |
+| 12 | `model_fallback` (the chain was exhausted and a linked fallback model was tried) |
 
 ## Sub-operations come from the trace
 

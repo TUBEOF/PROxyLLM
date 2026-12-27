@@ -49,6 +49,9 @@ type scriptedProvider struct {
 
 	calls       int
 	cancelCalls int // invocations of the cancel func handed out by Stream
+	// requests records each dispatched request (model identity assertions:
+	// what wire name the executor stamped).
+	requests []ir.Request
 }
 
 // Calls exposes the attempt counter to the pipeline determinism suite
@@ -59,9 +62,10 @@ func (p *scriptedProvider) ID() string                                 { return 
 func (p *scriptedProvider) Capabilities() provider.Capabilities        { return p.caps }
 func (p *scriptedProvider) RefreshCredentials(_ context.Context) error { return nil }
 
-func (p *scriptedProvider) Complete(_ context.Context, _ ir.Request) (ir.Response, error) {
+func (p *scriptedProvider) Complete(_ context.Context, req ir.Request) (ir.Response, error) {
 	i := p.calls
 	p.calls++
+	p.requests = append(p.requests, req)
 	if i < len(p.completeErrs) && p.completeErrs[i] != nil {
 		return ir.Response{}, p.completeErrs[i]
 	}
@@ -75,9 +79,10 @@ func (p *scriptedProvider) countingCancel() func() {
 	return func() { p.cancelCalls++ }
 }
 
-func (p *scriptedProvider) Stream(_ context.Context, _ ir.Request) (<-chan ir.StreamEvent, func(), error) {
+func (p *scriptedProvider) Stream(_ context.Context, req ir.Request) (<-chan ir.StreamEvent, func(), error) {
 	i := p.calls
 	p.calls++
+	p.requests = append(p.requests, req)
 	if i < len(p.streamErr) && p.streamErr[i] != nil {
 		return nil, p.countingCancel(), p.streamErr[i]
 	}

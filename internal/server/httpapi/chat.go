@@ -95,7 +95,7 @@ func (a *api) runChat(w http.ResponseWriter, r *http.Request, raw []byte, req ir
 	}
 
 	chain, routerTrace, err := a.router.ResolveChainFor(req.Model,
-		requiredCapabilities(req), routing.WithKeyID(keyID), routing.WithRequestContext(ctx))
+		routing.RequiredCapabilities(req), routing.WithKeyID(keyID), routing.WithRequestContext(ctx))
 	if err != nil {
 		_, _ = a.writeRouteError(w, ew, err)
 		a.writeRequestLog(ctx, keyID, req.Model, "", ew.errorStatus(err), 0,

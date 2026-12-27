@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/observability"
-	"github.com/tubeof/proxyllm/internal/provider"
 	"github.com/tubeof/proxyllm/internal/reqlog"
 	"github.com/tubeof/proxyllm/internal/routing"
 	"github.com/tubeof/proxyllm/internal/storage"
@@ -375,45 +374,6 @@ func (a *api) applyNonClaudeGate(ctx context.Context, model string, trace *routi
 	return nil
 }
 
-// requiredCapabilities derives the capability set the request needs from
-// its content: vision from image parts, tools from tool definitions,
-// streaming, thinking, and web_search/web_fetch from server-tool defs
-// (the capability filter; model-family identity).
-func requiredCapabilities(req ir.Request) provider.Capabilities {
-	var caps provider.Capabilities
-	if req.Stream {
-		caps.Streaming = true
-	}
-	if len(req.Tools) > 0 {
-		caps.Tools = true
-	}
-	if req.Thinking != nil && (req.Thinking.Enabled || req.Thinking.Adaptive) {
-		caps.Thinking = true
-	}
-	for _, tool := range req.Tools {
-		switch tool.ServerToolName() {
-		case "web_search":
-			caps.WebSearch = true
-		case "web_fetch":
-			caps.WebFetch = true
-		}
-	}
-	for _, msg := range req.Messages {
-		for _, part := range msg.Parts {
-			if _, ok := part.(ir.ImagePart); ok {
-				caps.Vision = true
-			}
-		}
-	}
-	// Nested images: ImageRefs() descends into tool-result content (the
-	// same walk the substitution does), so a vision gap is required for an
-	// image that rides a tool result too.
-	if len(req.ImageRefs()) > 0 {
-		caps.Vision = true
-	}
-	return caps
-}
-
 // chainTrace is the JSON object stored in request_logs.route_trace:
 // {"version":4,"events":[...]} with the compat, router, and executor
 // events concatenated in order (observability — an object, so
@@ -443,10 +403,12 @@ type chainTrace struct {
 // carries per-event at_ms offsets (what a sub-operation row derives its own
 // timestamp from), the analyze_image tool event — the vision tool's calls,
 // spend and answering model (ADR-018) — the per-operation facts the
-// sub-operation rows of the log render, and the tag_alias event (a model
-// ID's prefix was one of a provider's additional names). The WebUI renders
-// route_trace as raw JSON, so bumps are additive.
-const routeTraceVersion = 11
+// sub-operation rows of the log render, the tag_alias event (a model
+// ID's prefix was one of a provider's additional names), and the
+// model_fallback event (the chain was exhausted and a linked fallback model
+// was tried). The WebUI renders route_trace as raw JSON, so bumps are
+// additive.
+const routeTraceVersion = 12
 
 // traceField is a request's marshalled route_trace plus the in-memory
 // sub-operation payloads that must never enter it (Logs page).

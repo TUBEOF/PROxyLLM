@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/provider"
+	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
 
 // Rule is one routing rule (storage:
@@ -115,6 +116,12 @@ type Config struct {
 	// StrategyInherit (ADR-009; config-KV routing_strategy, storage
 	// default round_robin). Swappable at runtime via SetStrategy.
 	GlobalStrategy Strategy
+
+	// ModelFallbacks maps a source model ID to its ordered target model
+	// IDs (models on other providers). Swappable at runtime via
+	// SetModelFallbacks — the admin API's write hook keeps the live copy
+	// current without restart. One-way: only the source's entry exists.
+	ModelFallbacks map[string][]string
 }
 
 // Option configures a Router.
@@ -200,6 +207,24 @@ func (r *Router) SetStrategy(s Strategy) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cfg.GlobalStrategy = s
+}
+
+// SetModelFallbacks atomically replaces the live per-model fallback lists
+// (the admin API's reload hook for a model-fallback write — same live-swap
+// contract as SetAliases). The caller keeps ownership of its input map.
+func (r *Router) SetModelFallbacks(lists map[string][]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg.ModelFallbacks = lists
+}
+
+// ModelFallbacks returns source's ordered fallback targets (nil when it has
+// none). The request path consults this at resolution time; the returned
+// slice is shared and must be read, never mutated.
+func (r *Router) ModelFallbacks(source string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.cfg.ModelFallbacks[source]
 }
 
 // ResolveOptions carries per-request resolution modifiers.
@@ -303,6 +328,21 @@ func (r *Router) AliasTarget(model string) (string, bool) {
 		return target, true
 	}
 	return r.aliasTarget(model)
+}
+
+// RoutedModel returns the model ID a request is routed as: the context-window
+// marker stripped, an additional provider name rewritten to the provider's
+// main prefix, and an alias resolved to its target. It is the identity rules
+// and stored per-model data are keyed by; the client keeps the name it typed.
+func (r *Router) RoutedModel(model string) string {
+	model, _ = StripContextMarker(model)
+	if tagModel, ok := r.tagAliasTarget(model); ok {
+		model = tagModel
+	}
+	if target, ok := r.aliasTarget(model); ok {
+		model = target
+	}
+	return model
 }
 
 // tagAliasTarget resolves a model ID whose prefix is one of a provider's
@@ -753,6 +793,46 @@ func wildcardAlias(model string, aliases map[string]string) (string, bool) {
 		return "", false
 	}
 	return bestTarget, true
+}
+
+// RequiredCapabilities derives the capability set the request needs from its
+// content: vision from image parts, tools from tool definitions, streaming,
+// thinking, and web_search/web_fetch from server-tool defs (the capability
+// filter). Chain resolution and the executor's linked fallback targets share
+// it, so both apply the same gate.
+func RequiredCapabilities(req ir.Request) provider.Capabilities {
+	var caps provider.Capabilities
+	if req.Stream {
+		caps.Streaming = true
+	}
+	if len(req.Tools) > 0 {
+		caps.Tools = true
+	}
+	if req.Thinking != nil && (req.Thinking.Enabled || req.Thinking.Adaptive) {
+		caps.Thinking = true
+	}
+	for _, tool := range req.Tools {
+		switch tool.ServerToolName() {
+		case "web_search":
+			caps.WebSearch = true
+		case "web_fetch":
+			caps.WebFetch = true
+		}
+	}
+	for _, msg := range req.Messages {
+		for _, part := range msg.Parts {
+			if _, ok := part.(ir.ImagePart); ok {
+				caps.Vision = true
+			}
+		}
+	}
+	// Nested images: ImageRefs() descends into tool-result content (the
+	// same walk the substitution does), so a vision gap is required for an
+	// image that rides a tool result too.
+	if len(req.ImageRefs()) > 0 {
+		caps.Vision = true
+	}
+	return caps
 }
 
 // missingCapabilities names the first required capability the provider

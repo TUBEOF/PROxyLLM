@@ -50,17 +50,25 @@ const testMasterKey = "master-key-material-for-tests"
 
 // env is one assembled proxy-under-test plus the two official SDK clients
 // aimed at it. mock-main (OpenAI chat wire, all capabilities) is the sole
-// upstream.
+// upstream unless a test assembles extra scripted upstreams.
 type env struct {
-	store *storage.Store
-	mock  *mockprovider.Server
-	srv   *httptest.Server
+	store  *storage.Store
+	mock   *mockprovider.Server
+	router *routing.Router
+	srv    *httptest.Server
 	// h is the underlying httpapi handler (auth middleware already wrapped
 	// into srv); it lets benchmark variants re-wrap the same stack with a
 	// different middleware configuration without reassembling everything.
 	h       http.Handler
 	openai  openaiclient.Client
 	anthrop anthropic.Client
+}
+
+// mockUpstream pairs one scripted upstream with the provider ID it answers
+// as.
+type mockUpstream struct {
+	id   string
+	mock *mockprovider.Server
 }
 
 // newEnv assembles the default E2E environment: rules "gpt-5" and
@@ -74,7 +82,13 @@ func newEnv(t *testing.T, rules ...routing.Rule) *env {
 			{MatchModel: "claude-sonnet-5", Chain: []string{"mock-main"}, Priority: 100, Enabled: true},
 		}
 	}
+	return newEnvWithUpstreams(t, rules, mockUpstream{id: "mock-main", mock: mockprovider.New(t)})
+}
 
+// newEnvWithUpstreams assembles the same stack over the given scripted
+// upstreams; the first one is env.mock.
+func newEnvWithUpstreams(t *testing.T, rules []routing.Rule, ups ...mockUpstream) *env {
+	t.Helper()
 	st, err := storage.Open(config.StorageConfig{Path: t.TempDir() + "/test.db"})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -82,26 +96,47 @@ func newEnv(t *testing.T, rules ...routing.Rule) *env {
 	t.Cleanup(func() { _ = st.Close() })
 
 	ctx := context.Background()
-	if err := st.EnsureProvider(ctx, "mock-main", "custom", "Mock Main"); err != nil {
-		t.Fatalf("seed provider row: %v", err)
+	reg := provider.NewRegistry()
+	for _, u := range ups {
+		if err := st.EnsureProvider(ctx, u.id, "custom", u.id); err != nil {
+			t.Fatalf("seed provider row %s: %v", u.id, err)
+		}
+		reg.Register(u.mock.Provider(u.id, provider.Capabilities{
+			Streaming: true, Tools: true, Vision: true,
+			WebSearch: true, WebFetch: true, CodeExecution: true, Thinking: true,
+		}))
 	}
 
-	mock := mockprovider.New(t)
-	reg := provider.NewRegistry()
-	reg.Register(mock.Provider("mock-main", provider.Capabilities{
-		Streaming: true, Tools: true, Vision: true,
-		WebSearch: true, WebFetch: true, CodeExecution: true, Thinking: true,
-	}))
+	// Linked per-model fallbacks, wired as the shipped server wires them: the
+	// source is the model the router routed the request as, and each stored
+	// target ID resolves through its model row to provider + wire name.
+	fallbacks := map[string][]string{}
+	groups, err := st.ListModelFallbacks(ctx)
+	if err != nil {
+		t.Fatalf("load model fallbacks: %v", err)
+	}
+	for _, g := range groups {
+		fallbacks[g.Source] = g.Targets
+	}
 
 	// One shared HealthTracker gates the router and receives executor
 	// reports, so both see the same health state.
 	health := routing.NewHealthTracker()
-	router := routing.NewRouter(routing.Config{Rules: rules},
+	router := routing.NewRouter(routing.Config{Rules: rules, ModelFallbacks: fallbacks},
 		routing.WithRegistry(reg), routing.WithHealth(health))
 	exec := routing.NewExecutor(routing.ExecutorConfig{
-		Registry:     reg,
-		Health:       health,
-		RetrySleeper: func(time.Duration) {},
+		Registry:             reg,
+		Health:               health,
+		RetrySleeper:         func(time.Duration) {},
+		ModelFallbackSource:  router.RoutedModel,
+		ModelFallbackTargets: router.ModelFallbacks,
+		ModelFallbackEntry: func(ctx context.Context, modelID string) (routing.ChainEntry, bool) {
+			row, err := st.GetModel(ctx, modelID)
+			if err != nil || row.ProviderID == "" {
+				return routing.ChainEntry{}, false
+			}
+			return routing.ChainEntry{ProviderID: row.ProviderID, Model: row.Name}, true
+		},
 	})
 
 	h := httpapi.New(httpapi.Params{Store: st, Router: router, Executor: exec})
@@ -147,7 +182,7 @@ func newEnv(t *testing.T, rules ...routing.Rule) *env {
 	t.Cleanup(func() { httpapi.WaitForPendingCaptures(5 * time.Second) })
 
 	e := &env{
-		store: st, mock: mock, srv: srv, h: h,
+		store: st, mock: ups[0].mock, router: router, srv: srv, h: h,
 		// OpenAI SDK: base URL carries /v1; retries pinned 0 (default 2
 		// would re-drive mock scripts and break deterministic error tests).
 		openai: openaiclient.NewClient(
@@ -177,6 +212,25 @@ func (e *env) seedModel(t *testing.T, id string, compat json.RawMessage) {
 	}); err != nil {
 		t.Fatalf("seed model %s: %v", id, err)
 	}
+}
+
+// putModelFallbacks stores source's linked target models and swaps the
+// router's live map, as the admin write's reload hook does.
+func (e *env) putModelFallbacks(t *testing.T, source string, targets []string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := e.store.PutModelFallbacks(ctx, source, targets); err != nil {
+		t.Fatalf("PutModelFallbacks %s: %v", source, err)
+	}
+	groups, err := e.store.ListModelFallbacks(ctx)
+	if err != nil {
+		t.Fatalf("ListModelFallbacks: %v", err)
+	}
+	lists := make(map[string][]string, len(groups))
+	for _, g := range groups {
+		lists[g.Source] = g.Targets
+	}
+	e.router.SetModelFallbacks(lists)
 }
 
 // requestLogs reads every stored request_logs row (newest first).

@@ -142,6 +142,12 @@ const (
 	// base. The marker is a client-side context hint, never part of the model
 	// identity — overrides are never silent.
 	EventContextOverride EventType = "context_override"
+
+	// EventModelFallback: the rule chain was exhausted and the request moved
+	// to one of the source model's linked fallback models (the operator's
+	// per-model list). From carries the source model, To the target model ID.
+	// Linked-model switches are never silent.
+	EventModelFallback EventType = "model_fallback"
 )
 
 // Event is one observable routing transition.
@@ -280,6 +286,13 @@ func (t *Trace) CompatPolicy(setting, value, reason string) {
 // fallback models were tried.
 func (t *Trace) CapabilityFallback(capability, reason string) {
 	t.add(Event{Type: EventCapabilityFallback, Capability: capability, Reason: reason})
+}
+
+// ModelFallback records a move from the source model to one of its linked
+// fallback models (the operator's per-model fallback list) after the chain was
+// exhausted.
+func (t *Trace) ModelFallback(from, to string) {
+	t.add(Event{Type: EventModelFallback, From: from, To: to})
 }
 
 // ImageCaption records that a vision model described an image and the

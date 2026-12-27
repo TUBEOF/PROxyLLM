@@ -101,6 +101,8 @@ export function eventTitle(ev: TraceEvent, names?: Map<string, string>): string 
       return `Image caption ${ev.model || n(ev.provider_id) || '—'}`;
     case 'implicit_route':
       return `Implicit route ${arrow(ev.from, ev.to)}`;
+    case 'model_fallback':
+      return `Model fallback ${arrow(ev.from, ev.to)}`;
     case 'context_override':
       return `Context marker stripped ${arrow(ev.from, ev.to)}`;
     default:
