@@ -35,6 +35,36 @@ func mockFail(t *testing.T, status int, body string) *mockprovider.Script {
 	return mockprovider.NewScript().Fail(status, body, "")
 }
 
+// upstreamStreamWithoutID is the golden chat stream with the id member
+// removed: the shape of an upstream that names no message, like the native
+// Ollama wire (whose response object has no id field). Every client surface
+// must still emit an addressable message/response id.
+func upstreamStreamWithoutID(t *testing.T) string {
+	t.Helper()
+	return strings.ReplaceAll(string(golden(t, "openai/chat-stream.sse")),
+		`"id":"chatcmpl-abc123",`, "")
+}
+
+// chatSSEChunkIDs returns the id of every chat chunk in an SSE body.
+func chatSSEChunkIDs(t *testing.T, body string) []string {
+	t.Helper()
+	var ids []string
+	for _, frame := range strings.Split(body, "\n\n") {
+		data, ok := strings.CutPrefix(frame, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			t.Fatalf("chunk not JSON: %v (%s)", err, data)
+		}
+		ids = append(ids, chunk.ID)
+	}
+	return ids
+}
+
 // --- POST /v1/chat/completions (non-streaming) ---
 
 // 1. Fixture round trip: a golden chat request routed to a mock upstream
@@ -211,6 +241,31 @@ func TestChatCompletions_RequestLogRow(t *testing.T) {
 	var trace map[string]any
 	if err := json.Unmarshal(l.RouteTrace, &trace); err != nil {
 		t.Fatalf("route_trace not JSON object: %v (%s)", err, l.RouteTrace)
+	}
+}
+
+// A streaming turn routed to an upstream that names no message (native
+// Ollama's wire has no id field) must still reach the client under a
+// non-empty chat id, the same one on every chunk.
+func TestChatCompletions_StreamCarriesID(t *testing.T) {
+	e := newEnv(t)
+	e.mock.Enqueue(mockSSE(t, upstreamStreamWithoutID(t)))
+	status, body := e.postStream(t, "/v1/chat/completions",
+		`{"model":"gpt-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, body)
+	}
+	ids := chatSSEChunkIDs(t, body)
+	if len(ids) == 0 {
+		t.Fatalf("stream carries no chunks: %s", body)
+	}
+	for i, id := range ids {
+		if !strings.HasPrefix(id, "chatcmpl-") || id == "chatcmpl-" {
+			t.Errorf("chunk %d id = %q, want a non-empty chatcmpl- id", i, id)
+		}
+		if id != ids[0] {
+			t.Errorf("chunk %d id = %q, want the stream id %q", i, id, ids[0])
+		}
 	}
 }
 

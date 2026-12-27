@@ -29,8 +29,10 @@ import (
 //   - response.reasoning_summary_text.delta → Delta(thinking)
 //   - response.function_call_arguments.delta → Delta(tool_input)
 //   - response.output_text.done / response.content_part.done /
-//     response.function_call_arguments.done → skip (content already
-//     delivered via deltas)
+//     response.function_call_arguments.done / response.reasoning_summary_text.done
+//     / response.reasoning_summary_part.added /
+//     response.reasoning_summary_part.done → skip (content already delivered
+//     via deltas)
 //   - response.output_item.done → BlockStop
 //   - response.completed / response.incomplete → MessageDelta(stop reason
 //     from the final output or the incomplete status, usage from the
@@ -189,7 +191,8 @@ func (d *responsesStreamDecoder) mapEvent(w *responsesWireStreamEvent) {
 	case "response.function_call_arguments.delta":
 		d.delta(w.OutputIndex, w.Delta, ir.DeltaToolInput)
 	case "response.output_text.done", "response.content_part.done",
-		"response.function_call_arguments.done", "response.reasoning_summary_text.done":
+		"response.function_call_arguments.done", "response.reasoning_summary_text.done",
+		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
 		// Redundant snapshots; content already delivered via deltas.
 	case "response.output_item.done":
 		if d.openItem >= 0 {

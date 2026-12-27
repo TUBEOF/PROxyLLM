@@ -3,6 +3,7 @@ package openai_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -105,6 +106,67 @@ func TestChatStreamEncode_WireShape(t *testing.T) {
 	}
 	if strings.Count(wire, "data: ") != 3 {
 		t.Errorf("wire must carry exactly 3 data lines, got:\n%s", wire)
+	}
+}
+
+// chatChunkIDs returns the id member of every chunk on a chat SSE wire.
+func chatChunkIDs(t *testing.T, wire []byte) []string {
+	t.Helper()
+	var ids []string
+	for _, frame := range strings.Split(string(wire), "\n\n") {
+		data, ok := strings.CutPrefix(frame, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			t.Fatalf("chunk not JSON: %v (%s)", err, data)
+		}
+		ids = append(ids, chunk.ID)
+	}
+	return ids
+}
+
+// A Start without an id — an upstream that names no message, like the
+// native Ollama wire — still produces addressable chunks: the encoder mints
+// a chatcmpl- id and every following chunk carries it. A set id is relayed
+// verbatim.
+func TestStreamEncoder_StartWithoutIDMintsOne(t *testing.T) {
+	wire := encodeChatAll(t, []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{Model: "gpt-5"}},
+		{Type: ir.Delta, Index: 0, Delta: ir.DeltaPayload{Kind: ir.DeltaText, Text: "Hi"}},
+		{Type: ir.MessageDelta, MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopEndTurn}},
+	})
+	ids := chatChunkIDs(t, wire)
+	if len(ids) == 0 {
+		t.Fatalf("wire carries no chunks:\n%s", wire)
+	}
+	minted := ids[0]
+	if !strings.HasPrefix(minted, "chatcmpl-") || minted == "chatcmpl-" {
+		t.Errorf("chunk id = %q, want a minted chatcmpl- id", minted)
+	}
+	for i, id := range ids {
+		if id != minted {
+			t.Errorf("chunk %d id = %q, want the minted id %q", i, id, minted)
+		}
+	}
+
+	// A nil snapshot mints too (the executor's Start always carries one, an
+	// upstream decoder's need not).
+	ids = chatChunkIDs(t, encodeChatAll(t, []ir.StreamEvent{{Type: ir.Start}}))
+	if len(ids) == 0 || !strings.HasPrefix(ids[0], "chatcmpl-") || ids[0] == "chatcmpl-" {
+		t.Errorf("nil snapshot chunk ids = %v, want a minted chatcmpl- id", ids)
+	}
+
+	// A set upstream id stays untouched.
+	ids = chatChunkIDs(t, encodeChatAll(t, []ir.StreamEvent{
+		{Type: ir.Start, Response: &ir.Response{ID: "chatcmpl-upstream", Model: "gpt-5"}},
+		{Type: ir.Done},
+	}))
+	if len(ids) == 0 || ids[0] != "chatcmpl-upstream" {
+		t.Errorf("chunk ids = %v, want the upstream id verbatim", ids)
 	}
 }
 

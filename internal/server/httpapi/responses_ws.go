@@ -393,8 +393,16 @@ func (w *wsConn) Event(_ string, data string) error {
 	return w.c.Write(ctx, websocket.MessageText, []byte(data))
 }
 
-// Comment has no WebSocket equivalent; comments are SSE-only.
-func (w *wsConn) Comment(string) error { return nil }
+// Comment carries an SSE comment or keepalive on the HTTP surfaces; the
+// WebSocket protocol has no comment frame, so it goes out as the protocol's
+// Ping frame, which the peer acknowledges with a Pong.
+func (w *wsConn) Comment(string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), wsWriteTimeout)
+	defer cancel()
+	return w.c.Ping(ctx)
+}
 
 // responseHistory is a bounded previous-response store. Keys are scoped by
 // owner (the HTTP surface passes keyID+"\x00"+responseID, the WebSocket one
