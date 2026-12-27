@@ -150,7 +150,7 @@ def fresh_upstream(mockserver: str, scenario: str, cli: str) -> str:
     admin.put(ADMIN_CLIENT, f"/api/admin/providers/{account}", {
         "type": "custom-openai",
         "name": f"Simulated {tag}",
-        "config": {"base_url": mockserver + "/v1"},
+        "config": {"base_url": mockserver + "/v1", "tag": tag},
         "api_key": "simulated-key",
     })
     admin.put(ADMIN_CLIENT, f"/api/admin/providers/{account}/enabled", {"enabled": True})
