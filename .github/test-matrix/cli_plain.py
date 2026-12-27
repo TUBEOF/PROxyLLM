@@ -173,7 +173,10 @@ def fresh_fallback_pair(mockserver: str, cli: str) -> tuple[str, str, str]:
         admin.put(ADMIN_CLIENT, f"/api/admin/providers/{account}", {
             "type": "custom-openai",
             "name": f"Simulated {tag} {label}",
-            "config": {"base_url": mockserver + "/v1"},
+            # The tag is a unique group key: the two rows must stay two
+            # separate provider groups, or the fallback link's own-provider
+            # refusal would refuse the link.
+            "config": {"base_url": mockserver + "/v1", "tag": f"{tag}-{label.lower()}"},
             "api_key": "simulated-key",
         })
         admin.put(ADMIN_CLIENT, f"/api/admin/providers/{account}/enabled", {"enabled": True})
