@@ -171,39 +171,55 @@ func (a *api) streamResponses(w http.ResponseWriter, r *http.Request, keyID stri
 	ctx := r.Context()
 
 	start := time.Now()
-	ch, cancel, execTrace, err := a.executor.ExecuteStream(ctx, chain, req)
-	if err != nil {
-		_, msg := a.writeRouteError(w, ew, err)
+	enc := openai.NewResponsesStreamEncoder(w)
+	dispatch, stopDispatch := a.startStream(ctx, chain, req)
+	defer stopDispatch()
+	col := newResponsesCollector()
+	out := runStream(streamPumpConfig{
+		ctx:         ctx,
+		enc:         enc,
+		keepalive:   a.executor.KeepaliveInterval(),
+		dispatch:    dispatch,
+		commit:      streamCommit(w),
+		clientModel: req.Model,
+		ew:          ew,
+		onEvent:     col.observe,
+	})
+	execTrace := out.trace
+	if out.startErr != nil && !out.committed {
+		_, msg := a.writeRouteError(w, ew, out.startErr)
 		a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-			ew.errorStatus(err), time.Since(start).Milliseconds(), nil,
+			ew.errorStatus(out.startErr), time.Since(start).Milliseconds(), nil,
 			routeTrace(append(traces, execTrace)...), msg)
 		return
 	}
-	defer cancel()
-
-	enc := openai.NewResponsesStreamEncoder(w)
-	parts, answer, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model, false)
 	// Remember the turn so the client can chain it with previous_response_id
 	// (the conversation key rides the entry, as on the HTTP path — but the
 	// WS transport's history is per connection, so a turn streamed here
-	// chains conversation ids within the connection only).
-	// Capture the answer the client streamed (see capture.go).
-	wsConvKey := ""
-	if meta := metaFromCtx(ctx); meta != nil {
-		wsConvKey = meta.ConvKey
+	// chains conversation ids within the connection only). A dispatch that
+	// never opened a response has no id to chain under.
+	if out.trace != nil && out.startErr == nil {
+		wsConvKey := ""
+		if meta := metaFromCtx(ctx); meta != nil {
+			wsConvKey = meta.ConvKey
+		}
+		a.history.putConv(historyKey(keyID, enc.ResponseID()),
+			append(append([]ir.Message{}, req.Messages...),
+				ir.Message{Role: ir.RoleAssistant, Parts: col.parts()}), wsConvKey)
 	}
-	a.history.putConv(historyKey(keyID, enc.ResponseID()),
-		append(append([]ir.Message{}, req.Messages...),
-			ir.Message{Role: ir.RoleAssistant, Parts: parts}), wsConvKey)
 	// Capture the answer the client streamed (see capture.go).
-	captureResponseText(ctx, req.Model, answer)
+	captureResponseText(ctx, req.Model, col.answer())
 	// Mid-stream outcome correction (4a): dispatch success was reported
 	// at ExecuteStream; a stream that failed mid-stream still counts as
 	// a breaker failure.
 	var errMsg string
-	if streamErr != nil {
+	if out.startErr != nil {
+		// Headers were already committed: the failure went out as the
+		// stream's terminal error event.
+		errMsg = redactUpstreamMessage(streamErrorFields(ew, out.startErr).Message)
+	} else if out.streamErr != nil {
 		// ErrorRedacted contract: credential shapes never persist raw.
-		errMsg = redactUpstreamMessage(streamErr.Message)
+		errMsg = redactUpstreamMessage(out.streamErr.Message)
 		// The dispatch succeeded, so the row needs this event to read as a
 		// mid-stream failure (never as an ordinary dispatch outcome).
 		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
@@ -215,13 +231,13 @@ func (a *api) streamResponses(w http.ResponseWriter, r *http.Request, keyID stri
 	status := http.StatusOK
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
-	} else {
+	} else if out.startErr == nil {
 		// Mid-stream outcome correction (4a): dispatch success was reported at
 		// ExecuteStream; a stream that failed mid-stream still counts as a
 		// breaker failure.
-		a.executor.ReportStreamOutcome(lastProvider(execTrace), streamErr)
+		a.executor.ReportStreamOutcome(lastProvider(execTrace), out.streamErr)
 	}
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-		status, time.Since(start).Milliseconds(), terminalUsage,
+		status, time.Since(start).Milliseconds(), out.usage,
 		routeTrace(append(traces, execTrace)...), errMsg)
 }

@@ -18,6 +18,16 @@ Streaming relay rules:
 
 - **Events are relayed as they arrive.** Pings included — the client's
   liveness logic depends on them.
+- **Silence is covered by keepalives.** Response headers commit immediately
+  before the first wire frame or on the first idle keepalive tick, even while
+  the upstream withholds its own headers; while no upstream bytes arrive the
+  proxy emits an Anthropic `ping` event every 10 seconds
+  (`ExecutorConfig.KeepaliveInterval`, see
+  [stream liveness](../routing-and-fallbacks.md#stream-liveness-and-early-headers)).
+- **Errors keep their boundary.** A failure before that commit keeps its HTTP
+  error status (including 429/529 and `Retry-After`); once the stream
+  committed, a failure — including a slow 429/529 answering after the first
+  keepalive tick — ends it with `event: error` and HTTP 200.
 - **An upstream that sends a stream for a non-streaming request is not
   tolerated**: the surface decodes what the request asked for.
 - **Unknown event or delta types do not fail the stream.** They are

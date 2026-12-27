@@ -8,7 +8,10 @@ setup is in [Claude Code with non-Claude models](../cli-claude-code.md).
 
 The profile is pinned to **2.1.316** by
 `.github/test-matrix/adapters/claude-code.json` [CC9]. The pinned native
-package reports itself as `2.1.316 (Claude Code)` [CC1].
+package reports itself as `2.1.316 (Claude Code)` [CC1]. A separate streaming
+keepalive capture on 2026-12-27 used the locally installed
+`2.1.358 (Claude Code)` binary [CC12]; it supports the streaming observations
+in section 5 and does not change the adapter pin.
 
 ## 2. Language and path
 
@@ -77,8 +80,13 @@ Inference responses are server-sent events. The stream carries
 `message_start`, then for each content block a `content_block_start`, zero
 or more `content_block_delta` events and a `content_block_stop`, then one or
 more `message_delta` events and a final `message_stop`; `ping` events may
-appear anywhere in the stream [CC8] [CC2]. The pinned binary handles all of
-these event types [CC1].
+appear anywhere in the stream [CC8] [CC2]. The Anthropic streaming reference
+says an event stream "might also include any number of `ping` events" and
+gives no fixed cadence for the direct API (unverified whether a cadence
+exists there); the Claude apps gateway documents writing an SSE `ping` once
+a stream has been silent for about 15 seconds on upstreams other than
+`provider: anthropic` [CC8] [CC11]. The pinned binary handles all of these
+event types [CC1].
 
 Claude Code reads the events as they arrive [CC2]:
 
@@ -90,7 +98,21 @@ Claude Code reads the events as they arrive [CC2]:
 - Claude Code aborts a response when no bytes arrive for longer than its
   streaming idle timeout. During a long thinking pause, `ping` events can be
   the only bytes on the stream, so a gateway that strips or buffers them can
-  trip the timeout [CC2].
+  trip the timeout [CC2]. On a custom base URL the byte-level watchdog
+  defaults to 300 seconds and the body idle timeout (counting the wait for
+  response headers) to 5 minutes; the event-level watchdog defaults to 300
+  seconds, and arriving bytes including keep-alive pings reset it for a
+  limited time without a parsed event [CC10]. A gateway that translates from
+  an upstream without pings must emit its own [CC2].
+
+PROxyLLM therefore commits the stream headers immediately before the first
+wire frame or on the first idle keepalive tick and emits its own Anthropic
+`ping` every 10 seconds (`ExecutorConfig.KeepaliveInterval`) while the
+upstream is silent, including during a long first-token wait and before the
+upstream sends its own headers (see
+[stream liveness](../routing-and-fallbacks.md#stream-liveness-and-early-headers)).
+The streaming keepalive behaviour was exercised against the locally
+installed 2.1.358 CLI on 2026-12-27 [CC12].
 
 ## 6. Error statuses and meanings
 
@@ -135,9 +157,11 @@ the streaming endpoint itself returned `404` [CC6] [CC4].
   off by default; `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1` enables them [CC2].
 - **Timeouts.** `API_TIMEOUT_MS` is the per-attempt deadline for response
   headers and defaults to 600000; it does not limit a streaming response
-  after the headers. First-byte and idle watchdogs run separately, and the
-  waiting banner appears after 45 seconds without data on a gateway
-  connection [CC4] [CC6].
+  after the headers, and the first-byte deadline does not run when a gateway
+  base URL is configured. The event-level and byte-level watchdogs default
+  to 300 seconds, the body idle timeout to 5 minutes, and the waiting banner
+  appears after 45 seconds without data on a gateway connection
+  [CC4] [CC6] [CC10].
 - **Retries and continuation.** The retry budget is in section 6. The
   documented recovery is to re-issue the request, not to resume the stream;
   Claude Code keeps completed output when a stream fails after text or a
@@ -154,18 +178,21 @@ the streaming endpoint itself returned `404` [CC6] [CC4].
 ## 8. Sources
 
 Claude Code publishes one documentation tree rather than per-release pages;
-the pages below were read on 2026-12-15, and the behavioural claims they
-support were checked against the 2.1.316 binary where that binary exposes
-the behaviour.
+the pages below carry their own checked date, and behavioural claims were
+checked against the 2.1.316 binary [CC1] except the streaming keepalive
+capture, which used the 2.1.358 binary [CC12].
 
 | Tag | Address | Version | Checked |
 |---|---|---|---|
 | CC1 | `https://www.npmjs.com/package/@anthropic-ai/claude-code/v/2.1.316` (npm package and its `claude-code-linux-x64` native package) | 2.1.316 | 2026-12-15 |
-| CC2 | `https://code.claude.com/docs/en/llm-gateway-protocol` | unversioned documentation | 2026-12-15 |
+| CC2 | `https://code.claude.com/docs/en/llm-gateway-protocol` | unversioned documentation | 2026-12-27 |
 | CC3 | `https://code.claude.com/docs/en/llm-gateway-connect` | unversioned documentation | 2026-12-15 |
 | CC4 | `https://code.claude.com/docs/en/env-vars` | unversioned documentation | 2026-12-15 |
 | CC5 | `https://code.claude.com/docs/en/tools` | unversioned documentation | 2026-12-15 |
 | CC6 | `https://code.claude.com/docs/en/errors` | unversioned documentation | 2026-12-15 |
 | CC7 | `https://code.claude.com/docs/en/model-config` | unversioned documentation | 2026-12-15 |
-| CC8 | `https://platform.claude.com/docs/en/build-with-claude/streaming` | unversioned documentation | 2026-12-15 |
+| CC8 | `https://platform.claude.com/docs/en/build-with-claude/streaming` | unversioned documentation | 2026-12-27 |
 | CC9 | `.github/test-matrix/adapters/claude-code.json` | tested 2.1.316 | 2026-12-15 |
+| CC10 | `https://code.claude.com/docs/en/network-config` (streaming idle watchdogs) | unversioned documentation | 2026-12-27 |
+| CC11 | `https://code.claude.com/docs/en/claude-apps-gateway-deploy` (ping cadence on non-Anthropic upstreams) | unversioned documentation | 2026-12-27 |
+| CC12 | local `claude --version` capture against the PROxyLLM test instance (`--include-partial-messages`, `long_ttft` / `long_ttft_keepalive` / `silent_ttft`) | 2.1.358 | 2026-12-27 |

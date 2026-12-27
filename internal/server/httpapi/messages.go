@@ -144,22 +144,39 @@ func (a *api) streamMessages(w http.ResponseWriter, r *http.Request, keyID strin
 	ctx := r.Context()
 
 	start := time.Now()
-	ch, cancel, execTrace, err := a.executor.ExecuteStream(ctx, chain, req)
-	if err != nil {
-		_, msg := a.writeRouteError(w, ew, err)
+	enc := anthropic.NewStreamEncoder(w)
+	dispatch, stopDispatch := a.startStream(ctx, chain, req)
+	defer stopDispatch()
+	var answer strings.Builder
+	counts := &streamBlocks{}
+	out := runStream(streamPumpConfig{
+		ctx:         ctx,
+		enc:         enc,
+		keepalive:   a.executor.KeepaliveInterval(),
+		dispatch:    dispatch,
+		commit:      streamCommit(w),
+		clientModel: req.Model,
+		ew:          ew,
+		onEvent: func(ev ir.StreamEvent) {
+			switch ev.Part.(type) {
+			case ir.ThinkingPart:
+				counts.thinking++
+			case ir.TextPart:
+				counts.text++
+			}
+			if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaText {
+				answer.WriteString(ev.Delta.Text)
+			}
+		},
+	})
+	execTrace := out.trace
+	if out.startErr != nil && !out.committed {
+		_, msg := a.writeRouteError(w, ew, out.startErr)
 		a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-			ew.errorStatus(err), time.Since(start).Milliseconds(), nil,
+			ew.errorStatus(out.startErr), time.Since(start).Milliseconds(), nil,
 			routeTrace(append(traces, execTrace)...), msg)
 		return
 	}
-	defer cancel()
-
-	enc := anthropic.NewStreamEncoder(w)
-	var terminalUsage *ir.Usage
-	var streamErr *ir.UpstreamError
-	var answer strings.Builder
-	counts := &streamBlocks{}
-	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer, counts)
 	// features.blocks: the answer's block sequence rides the row.
 	if meta := metaFromCtx(ctx); meta != nil && counts.present() {
 		meta.blocks = counts
@@ -170,9 +187,13 @@ func (a *api) streamMessages(w http.ResponseWriter, r *http.Request, keyID strin
 	// at ExecuteStream; a stream that failed mid-stream still counts as
 	// a breaker failure.
 	var errMsg string
-	if streamErr != nil {
+	if out.startErr != nil {
+		// Headers were already committed: the failure went out as the
+		// stream's terminal error event.
+		errMsg = redactUpstreamMessage(streamErrorFields(ew, out.startErr).Message)
+	} else if out.streamErr != nil {
 		// ErrorRedacted contract: credential shapes never persist raw.
-		errMsg = redactUpstreamMessage(streamErr.Message)
+		errMsg = redactUpstreamMessage(out.streamErr.Message)
 		// The dispatch succeeded, so the row needs this event to read as a
 		// mid-stream failure (never as an ordinary dispatch outcome).
 		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
@@ -184,14 +205,14 @@ func (a *api) streamMessages(w http.ResponseWriter, r *http.Request, keyID strin
 	status := http.StatusOK
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
-	} else {
+	} else if out.startErr == nil {
 		// Mid-stream outcome correction (4a): dispatch success was reported at
 		// ExecuteStream; a stream that failed mid-stream still counts as a
 		// breaker failure.
-		a.executor.ReportStreamOutcome(lastProvider(execTrace), streamErr)
+		a.executor.ReportStreamOutcome(lastProvider(execTrace), out.streamErr)
 	}
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-		status, time.Since(start).Milliseconds(), terminalUsage,
+		status, time.Since(start).Milliseconds(), out.usage,
 		routeTrace(append(traces, execTrace)...), errMsg)
 }
 

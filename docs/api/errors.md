@@ -135,6 +135,17 @@ error message is relayed verbatim; if the proxy ever reformulates it, the
 text carries the `capability_rejected:` prefix so no client can mistake a
 paraphrase for the provider's words.
 
+The exact header-commit rule: the stream status and headers are written and
+flushed immediately before the first encoded wire frame, or on the first
+idle keepalive tick when no upstream frame has arrived. On the Ollama NDJSON
+surface the keepalive tick encodes to no bytes but still commits and flushes
+the headers. A dispatch failure that arrives before that commit still answers
+with its HTTP error status, including 429/529 and `Retry-After`. Once the
+commit happened, HTTP 200 is already on the wire: a later failure — including
+a slow 429/529 that answers after the first keepalive tick — ends the stream
+with the surface's terminal error event, and no HTTP error status or
+`Retry-After` header can follow.
+
 A stream that delivers nothing at all for five minutes is cut off by the
 transport's idle watchdog (`internal/provider/internal/httpx`); the client
 sees a stream error, and the log row names the stalled attempt.

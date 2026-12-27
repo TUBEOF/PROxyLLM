@@ -6,7 +6,6 @@ package httpapi
 // relay with the per-model compat policy applied first.
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/tubeof/proxyllm/internal/auth"
 	"github.com/tubeof/proxyllm/internal/routing"
-	"github.com/tubeof/proxyllm/internal/translate"
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 	"github.com/tubeof/proxyllm/internal/translate/openai"
 )
@@ -160,23 +158,40 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 	ctx := r.Context()
 
 	start := time.Now()
-	ch, cancel, execTrace, err := a.executor.ExecuteStream(ctx, chain, req)
-	if err != nil {
+	enc := openai.NewStreamEncoder(w)
+	dispatch, stopDispatch := a.startStream(ctx, chain, req)
+	defer stopDispatch()
+	var answer strings.Builder
+	counts := &streamBlocks{}
+	out := runStream(streamPumpConfig{
+		ctx:         ctx,
+		enc:         enc,
+		keepalive:   a.executor.KeepaliveInterval(),
+		dispatch:    dispatch,
+		commit:      streamCommit(w),
+		clientModel: req.Model,
+		ew:          ew,
+		onEvent: func(ev ir.StreamEvent) {
+			switch ev.Part.(type) {
+			case ir.ThinkingPart:
+				counts.thinking++
+			case ir.TextPart:
+				counts.text++
+			}
+			if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaText {
+				answer.WriteString(ev.Delta.Text)
+			}
+		},
+	})
+	execTrace := out.trace
+	if out.startErr != nil && !out.committed {
 		// Pre-stream failure: a normal HTTP error is still possible.
-		_, msg := a.writeRouteError(w, ew, err)
+		_, msg := a.writeRouteError(w, ew, out.startErr)
 		a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-			ew.errorStatus(err), time.Since(start).Milliseconds(), nil,
+			ew.errorStatus(out.startErr), time.Since(start).Milliseconds(), nil,
 			routeTrace(append(traces, execTrace)...), msg)
 		return
 	}
-	defer cancel()
-
-	enc := openai.NewStreamEncoder(w)
-	var terminalUsage *ir.Usage
-	var streamErr *ir.UpstreamError
-	var answer strings.Builder
-	counts := &streamBlocks{}
-	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer, counts)
 	// Capture the answer the client streamed (see capture.go).
 	captureResponseText(ctx, req.Model, answer.String())
 	// Mid-stream outcome correction (4a): dispatch success was reported
@@ -189,9 +204,13 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 		meta.blocks = counts
 	}
 	var errMsg string
-	if streamErr != nil {
+	if out.startErr != nil {
+		// Headers were already committed: the failure went out as the
+		// stream's terminal error event.
+		errMsg = redactUpstreamMessage(streamErrorFields(ew, out.startErr).Message)
+	} else if out.streamErr != nil {
 		// ErrorRedacted contract: credential shapes never persist raw.
-		errMsg = redactUpstreamMessage(streamErr.Message)
+		errMsg = redactUpstreamMessage(out.streamErr.Message)
 		// The dispatch succeeded, so the row needs this event to read as a
 		// mid-stream failure (never as an ordinary dispatch outcome).
 		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
@@ -202,15 +221,15 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 	// breaker the client's own departure had nothing to do with.
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
-	} else {
+	} else if out.startErr == nil {
 		// Mid-stream outcome correction (4a): dispatch success was reported at
 		// ExecuteStream; a stream that failed mid-stream still counts as a
 		// breaker failure.
-		a.executor.ReportStreamOutcome(lastProvider(execTrace), streamErr)
+		a.executor.ReportStreamOutcome(lastProvider(execTrace), out.streamErr)
 	}
 	var usageArg *ir.Usage
-	if terminalUsage != nil {
-		usageArg = terminalUsage
+	if out.usage != nil {
+		usageArg = out.usage
 	}
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
 		status, latency, usageArg,
@@ -247,67 +266,3 @@ type streamBlocks struct {
 
 // recorded on the row only when the answer actually had blocks.
 func (c *streamBlocks) present() bool { return c != nil && c.thinking+c.text > 0 }
-
-// relayStream forwards canonical events to the client encoder until the
-// upstream channel closes, capturing the terminal usage and any terminal
-// error for the request-log row. Mid-stream errors keep HTTP 200 (the SSE
-// stream already started) and terminate with a protocol-conform error
-// event; an empty error type is normalized (the transport pump reports
-// body-read failures with the message only). The Start event's model is
-// rewritten to clientModel: the client's requested model name is echoed
-// (alias routing), never the upstream-internal name.
-//
-// answer accumulates the streamed text for the log's payload capture; a nil
-// builder skips the accumulation (the caller that does not want the answer
-// pays nothing for it).
-func relayStream(ctx context.Context, ch <-chan ir.StreamEvent, enc translate.StreamEncoder, terminalUsage **ir.Usage, streamErr **ir.UpstreamError, clientModel string, answer *strings.Builder, counts *streamBlocks) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case ev, ok := <-ch:
-			if !ok {
-				return
-			}
-			if counts != nil {
-				switch ev.Part.(type) {
-				case ir.ThinkingPart:
-					counts.thinking++
-				case ir.TextPart:
-					counts.text++
-				}
-			}
-			if ev.Type == ir.Start {
-				if ev.Response == nil {
-					ev.Response = &ir.Response{}
-				}
-				ev.Response.Model = clientModel
-			}
-			if ev.Type == ir.Error {
-				if ev.Error != nil {
-					if ev.Error.Type == "" {
-						ev.Error.Type = errTypeUpstream
-					}
-					*streamErr = ev.Error
-				}
-				// The error event is terminal — nothing may
-				// follow it on the wire, so stop relaying even if a
-				// misbehaving provider kept the channel open.
-				_ = enc.Write(ctx, ev)
-				return
-			}
-			if ev.Type == ir.MessageDelta && ev.MessageDelta != nil {
-				u := ev.MessageDelta.Usage
-				*terminalUsage = &u
-			}
-			if answer != nil && ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaText {
-				answer.WriteString(ev.Delta.Text)
-			}
-			// A failed client write (disconnect) must stop the pump —
-			// keep relaying only while the client is actually receiving.
-			if enc.Write(ctx, ev) != nil {
-				return
-			}
-		}
-	}
-}

@@ -565,14 +565,36 @@ not an HTTP error status.
 
 Between a round's events the proxy can be busy with no upstream connection
 open: an emulated tool call runs against the web-tool account, and a walk
-between rounds can pay an announced wait. The open stream does not sit silent
-through those stretches — a keepalive goes out every 10 seconds
-(`ExecutorConfig.KeepaliveInterval`), in the client's own form: an Anthropic
-`ping` event, an SSE comment line on the chat and Responses HTTP wires, and a
-WebSocket Ping frame on the Responses WebSocket transport. An upstream `ping`
-or comment inside a round is relayed the same way instead of being swallowed.
-The native Ollama NDJSON stream has no comment channel, so a keepalive has no
-representation there and is not emitted.
+between rounds can pay an announced wait. The stream liveness rule below
+covers those stretches with the same cadence and wire form.
+
+## Stream liveness and early headers
+
+A streaming request does not sit in silence while the upstream is slow to
+send its headers, its first token, or the next event of a long thinking
+pause. The client connection is held open from the start: while no upstream
+frame arrives, the proxy emits a keepalive every
+`ExecutorConfig.KeepaliveInterval` (10 seconds by default), in the
+surface's own wire form — an Anthropic `ping` event on `/v1/messages`, an
+SSE comment line on the OpenAI Chat and Responses HTTP wires, and a
+WebSocket Ping frame on the Responses WebSocket transport. The native Ollama
+NDJSON wire has no documented keepalive event or comment channel, so nothing
+is emitted there and every line stays valid NDJSON.
+
+The exact commit rule: the stream status and headers are written and flushed
+immediately before the first encoded wire frame, or on the first keepalive
+tick when no upstream frame has arrived — so a client sees response headers
+even while the upstream withholds its own. On the Ollama NDJSON surface that
+keepalive tick encodes to no bytes, but it still commits and flushes the
+headers. The commit boundary also fixes the error shape: a dispatch failure
+that arrives before the commit keeps its HTTP error status (including a
+429/529 and its `Retry-After` header); once the commit happened, HTTP 200 is
+already on the wire, so any later failure — including a slow 429/529 that
+answers only after the first keepalive tick — goes out as the surface's
+terminal stream error event, and no HTTP error status or `Retry-After`
+header can follow. Upstream `ping` events and SSE comments are relayed in
+order and reset the idle timer; the timer stops at the terminal event, so no
+keepalive follows it.
 
 ## Failover semantics
 

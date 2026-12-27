@@ -115,39 +115,58 @@ func (a *api) streamOllama(w http.ResponseWriter, r *http.Request, keyID string,
 	ew := ollamaErrorWriter()
 	ctx := r.Context()
 	start := time.Now()
-	ch, cancel, execTrace, err := a.executor.ExecuteStream(ctx, chain, req)
-	if err != nil {
-		_, msg := a.writeRouteError(w, ew, err)
+	enc := ollama.NewStreamEncoder(w)
+	dispatch, stopDispatch := a.startStream(ctx, chain, req)
+	defer stopDispatch()
+	var answer strings.Builder
+	counts := &streamBlocks{}
+	out := runStream(streamPumpConfig{
+		ctx:         ctx,
+		enc:         enc,
+		keepalive:   a.executor.KeepaliveInterval(),
+		dispatch:    dispatch,
+		commit:      streamCommit(w),
+		clientModel: req.Model,
+		ew:          ew,
+		onEvent: func(ev ir.StreamEvent) {
+			switch ev.Part.(type) {
+			case ir.ThinkingPart:
+				counts.thinking++
+			case ir.TextPart:
+				counts.text++
+			}
+			if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaText {
+				answer.WriteString(ev.Delta.Text)
+			}
+		},
+	})
+	execTrace := out.trace
+	if out.startErr != nil && !out.committed {
+		_, msg := a.writeRouteError(w, ew, out.startErr)
 		a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-			ew.errorStatus(err), time.Since(start).Milliseconds(), nil,
+			ew.errorStatus(out.startErr), time.Since(start).Milliseconds(), nil,
 			routeTrace(append(traces, execTrace)...), msg)
 		return
 	}
-	defer cancel()
-
-	enc := ollama.NewStreamEncoder(w)
-	var terminalUsage *ir.Usage
-	var streamErr *ir.UpstreamError
-	var answer strings.Builder
-	counts := &streamBlocks{}
-	relayStream(ctx, ch, enc, &terminalUsage, &streamErr, req.Model, &answer, counts)
 	if meta := metaFromCtx(ctx); meta != nil && counts.present() {
 		meta.blocks = counts
 	}
 	captureResponseText(ctx, req.Model, answer.String())
 
 	var errMsg string
-	if streamErr != nil {
-		errMsg = redactUpstreamMessage(streamErr.Message)
+	if out.startErr != nil {
+		errMsg = redactUpstreamMessage(streamErrorFields(ew, out.startErr).Message)
+	} else if out.streamErr != nil {
+		errMsg = redactUpstreamMessage(out.streamErr.Message)
 	}
 	status := http.StatusOK
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
-	} else {
-		a.executor.ReportStreamOutcome(lastProvider(execTrace), streamErr)
+	} else if out.startErr == nil {
+		a.executor.ReportStreamOutcome(lastProvider(execTrace), out.streamErr)
 	}
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-		status, time.Since(start).Milliseconds(), terminalUsage,
+		status, time.Since(start).Milliseconds(), out.usage,
 		routeTrace(append(traces, execTrace)...), errMsg)
 }
 
