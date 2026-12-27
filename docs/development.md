@@ -148,6 +148,40 @@ Streaming changes get a race run, and the streaming harness drives scripted
 SSE — fragmented deltas, interleaved tool calls, pings, mid-stream errors,
 unknown event types — through the real HTTP path rather than a mock of it.
 
+### Streaming upstream simulator
+
+`internal/testutil/streamsim` is a test-only, time-aware upstream simulator
+for long real streams. It serves `POST /v1/messages` (Anthropic Messages SSE),
+`POST /v1/chat/completions` (OpenAI Chat SSE), `POST /v1/responses` (OpenAI
+Responses SSE) and `POST /api/chat` (Ollama NDJSON) over real HTTP, flushes
+every wire frame, and records per-request events with relative timestamps and
+exact wire bytes (`GET /__sim/requests`, `POST /__sim/reset`, `GET /healthz`).
+It is never linked into the product binary.
+
+The model string selects the scenario — an exact name or the last segment of
+`<prefix>/<scenario>`; unknown names fall back to `short`:
+
+`short`, `long_ttft`, `long_ttft_keepalive`, `slow_text`, `slow_thinking`,
+`long_output` (at least 1,000 tokens), `tool_call`, `max_tokens`,
+`rate_limit_429`, `overloaded_529`, `midstream_error`, `truncated`,
+`malformed`, `fragmented`.
+
+Run it against a local proxy or by hand:
+
+```bash
+go run ./internal/testutil/streamsim/cmd/streamsim \
+  -addr 127.0.0.1:18080 -ttft 35s -inter-token 2ms -keepalive-interval 5s
+curl -N http://127.0.0.1:18080/v1/messages \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"claude-sonnet-5/long_ttft_keepalive","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+curl http://127.0.0.1:18080/__sim/requests
+```
+
+Timing, keepalive cadence, `Retry-After` and recording bounds are `Config`
+fields (`streamsim.DefaultConfig()` for realistic values, small overrides in
+tests); `go test ./internal/testutil/streamsim/...` covers the four wire
+surfaces, the fault profiles and timing with `-race`.
+
 ### Re-running checks
 
 A failed run is restarted from its page in the Actions UI with **Re-run
