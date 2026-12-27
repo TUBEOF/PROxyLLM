@@ -940,6 +940,13 @@ func responsesItemsFromMessage(m ir.Message) []responsesWireItem {
 					Status: "completed",
 					Action: responsesActionFromInput(pt.Input),
 				})
+			case ir.ServerToolResultPart:
+				// Results are output the client opts into (include
+				// web_search_call.results), never conversation input: the
+				// result block has no input item on this wire. Keeping it in
+				// textParts would emit an empty message item, which this wire
+				// forbids.
+				continue
 			default:
 				textParts = append(textParts, pt)
 			}

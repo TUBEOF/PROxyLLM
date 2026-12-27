@@ -133,6 +133,7 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 	}
 	for _, m := range req.Messages {
 		wm := wireMessage{Role: string(m.Role)}
+		var after []wireMessage // messages that follow this one immediately
 		switch m.Role {
 		case ir.RoleSystem:
 			// A system-role message inside messages (Claude Code appends
@@ -182,11 +183,45 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 		case ir.RoleAssistant:
 			wm.Content = contentFromParts(m.Parts)
 			histCalls := 0
+			type serverCall struct {
+				use ir.ServerToolUsePart
+				id  string // the wire id, minted when the part carried none
+			}
+			var srvCalls []serverCall
+			var srvResults []ir.ServerToolResultPart
 			for _, p := range m.Parts {
-				if tc, ok := p.(ir.ToolCallPart); ok {
+				switch pt := p.(type) {
+				case ir.ToolCallPart:
 					histCalls++
-					wm.ToolCalls = append(wm.ToolCalls, toolCallToWire(tc, histCalls))
+					wm.ToolCalls = append(wm.ToolCalls, toolCallToWire(pt, histCalls))
+				case ir.ServerToolUsePart:
+					histCalls++
+					wc := toolCallToWire(ir.ToolCallPart(pt), histCalls)
+					srvCalls = append(srvCalls, serverCall{use: pt, id: wc.ID})
+					wm.ToolCalls = append(wm.ToolCalls, wc)
+				case ir.ServerToolResultPart:
+					srvResults = append(srvResults, pt)
 				}
+			}
+			// A replayed server-tool exchange has no block on this wire:
+			// each use rides the assistant message as a function call and
+			// its result follows as role:"tool" in call order, carrying the
+			// model-facing payload the emulation rounds use — the model must
+			// read where its earlier answer came from.
+			for _, c := range srvCalls {
+				for i, res := range srvResults {
+					if res.ToolUseID != c.use.ID {
+						continue
+					}
+					srvResults = append(srvResults[:i], srvResults[i+1:]...)
+					after = append(after, serverToolResultMessage(c.id,
+						ir.ToolCallPart{ID: c.id, Name: c.use.Name, Input: c.use.Input}, res))
+					break
+				}
+			}
+			for _, res := range srvResults {
+				after = append(after, serverToolResultMessage(res.ToolUseID,
+					ir.ToolCallPart{ID: res.ToolUseID, Name: res.ToolName}, res))
 			}
 		case ir.RoleTool:
 			wm.Role = "tool"
@@ -198,6 +233,7 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 			}
 		}
 		w.Messages = append(w.Messages, wm)
+		w.Messages = append(w.Messages, after...)
 	}
 	for _, t := range req.Tools {
 		schema := t.InputSchema
@@ -721,6 +757,14 @@ func toolCallToWire(tc ir.ToolCallPart, ordinal int) wireToolCall {
 		Type:     "function",
 		Function: wireFunction{Name: tc.Name, Arguments: args},
 	}
+}
+
+// serverToolResultMessage renders a replayed server-tool result as the chat
+// wire's role:"tool" answer to its call, with the model-facing payload
+// (tool_use_id, search array or fetch object) as the content.
+func serverToolResultMessage(toolCallID string, call ir.ToolCallPart, res ir.ServerToolResultPart) wireMessage {
+	payload := ir.ServerToolResultPayload(call, res)
+	return wireMessage{Role: "tool", ToolCallID: toolCallID, Content: wireContent{Str: &payload}}
 }
 
 func toolChoiceFromWire(w *wireToolChoice) *ir.ToolChoice {
