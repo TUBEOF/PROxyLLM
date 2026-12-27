@@ -176,6 +176,16 @@ class WorkflowGateTests(unittest.TestCase):
     """Counter-checks over the workflow and template files the gates govern."""
 
     repo = Path(__file__).resolve().parents[2]
+    diff_image_guard_step = "      - name: reported differences carry no diff image"
+
+    def assert_diff_image_guard(self, path: Path) -> None:
+        """Asserts the workflow file still carries the step that fails the
+        run when a reported difference carries no diff image."""
+        self.assertIn(
+            self.diff_image_guard_step,
+            path.read_text(encoding="utf-8"),
+            "the reported-differences step is missing from the visual workflow",
+        )
 
     def test_pr_template_has_the_four_description_parts(self) -> None:
         text = (self.repo / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
@@ -188,6 +198,21 @@ class WorkflowGateTests(unittest.TestCase):
         match = re.search(r'git commit -m "([^"]+)"', text)
         self.assertIsNotNone(match, "the baseline workflow commits no baseline update")
         self.assertTrue(match.group(1).startswith("chore(webui):"), match.group(1))
+
+    def test_visual_comparison_requires_the_diff_image_guard(self) -> None:
+        self.assert_diff_image_guard(
+            self.repo / ".github" / "workflows" / "visual-regression.yml")
+
+    def test_a_workflow_without_the_diff_image_step_fails_the_counter_check(self) -> None:
+        text = (self.repo / ".github" / "workflows" / "visual-regression.yml").read_text(
+            encoding="utf-8")
+        start = text.index(self.diff_image_guard_step)
+        end = text.index("      - name:", start + len(self.diff_image_guard_step))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "visual-regression.yml"
+            path.write_text(text[:start] + text[end:], encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                self.assert_diff_image_guard(path)
 
 
 if __name__ == "__main__":
