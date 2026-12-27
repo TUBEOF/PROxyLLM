@@ -360,6 +360,90 @@ func TestFirstByteFlushAndLongTTFT(t *testing.T) {
 	}
 }
 
+func TestLongTTFTOpensOncePerSurface(t *testing.T) {
+	sim := newTestSim(t, func(c *Config) {
+		c.TTFT = 10 * time.Millisecond
+		c.InterToken = 0
+		c.KeepaliveInterval = 2 * time.Millisecond
+	})
+	for _, scenario := range []string{ScenarioLongTTFT, ScenarioLongTTFTKeepalive, ScenarioSilentTTFT} {
+		for _, sf := range streamSurfaces {
+			t.Run(scenario+"/"+sf.name, func(t *testing.T) {
+				sim.reset()
+				model := modelFor(sf.path, scenario)
+				_, raw := sim.post(sf.path, model, nil, nil)
+				if err := validateForPath(sf.path, raw); err != nil {
+					t.Fatalf("wire invalid: %v", err)
+				}
+				recs := sim.records()
+				if len(recs) != 1 {
+					t.Fatalf("records = %d, want 1", len(recs))
+				}
+				rec := recs[0]
+
+				wantOpenKinds := 1
+				switch sf.path {
+				case "/v1/messages":
+					starts := 0
+					for _, ev := range dataEvents(decodeSSE(t, raw)) {
+						if ev.Name == "message_start" {
+							starts++
+						}
+					}
+					if starts != 1 {
+						t.Errorf("message_start events = %d, want exactly 1", starts)
+					}
+				case "/v1/chat/completions":
+					roles := 0
+					for _, ev := range dataEvents(decodeSSE(t, raw)) {
+						if ev.Data == "[DONE]" {
+							continue
+						}
+						for _, c := range arrAt(t, ev.Obj, "choices") {
+							d := objAt(t, c.(map[string]any), "delta")
+							if role, _ := d["role"].(string); role == "assistant" {
+								roles++
+							}
+						}
+					}
+					if roles != 1 {
+						t.Errorf("assistant role chunks = %d, want exactly 1", roles)
+					}
+				case "/v1/responses":
+					wantOpenKinds = 2 // response.created + response.in_progress
+					created, inProgress := 0, 0
+					for _, ev := range dataEvents(decodeSSE(t, raw)) {
+						switch ev.Name {
+						case "response.created":
+							created++
+						case "response.in_progress":
+							inProgress++
+						}
+					}
+					if created != 1 || inProgress != 1 {
+						t.Errorf("response.created/in_progress = %d/%d, want 1/1", created, inProgress)
+					}
+				case "/api/chat":
+					lines, err := parseNDJSON(raw)
+					if err != nil {
+						t.Fatalf("NDJSON invalid: %v", err)
+					}
+					if len(lines) == 0 {
+						t.Fatal("no NDJSON lines")
+					}
+					msg := objAt(t, lines[0], "message")
+					if strAt(t, msg, "role") != "assistant" || strAt(t, msg, "content") != "" {
+						t.Errorf("first line message = %#v, want opening assistant frame", msg)
+					}
+				}
+				if got := countKind(rec, "open"); got != wantOpenKinds {
+					t.Errorf("recorded open events = %d, want %d (kinds=%v)", got, wantOpenKinds, kinds(rec))
+				}
+			})
+		}
+	}
+}
+
 func TestSilentTTFTWithholdsHeadersUntilTTFT(t *testing.T) {
 	const ttft = 200 * time.Millisecond
 	sim := newTestSim(t, func(c *Config) {

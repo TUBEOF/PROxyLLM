@@ -656,7 +656,7 @@ func (sess *session) run(scenario string) error {
 		if err := sess.sleep(sess.srv.cfg.TTFT); err != nil {
 			return err
 		}
-		return sess.shortAnswer(ops)
+		return sess.shortAnswerBody(ops)
 	case ScenarioLongTTFTKeepalive:
 		if err := ops.open(); err != nil {
 			return err
@@ -664,7 +664,7 @@ func (sess *session) run(scenario string) error {
 		if err := sess.waitWithKeepalive(sess.srv.cfg.TTFT, ops); err != nil {
 			return err
 		}
-		return sess.shortAnswer(ops)
+		return sess.shortAnswerBody(ops)
 	case ScenarioSilentTTFT:
 		if err := sess.sleep(sess.srv.cfg.TTFT); err != nil {
 			return err
@@ -793,6 +793,12 @@ func (sess *session) shortAnswer(ops wireOps) error {
 	if err := ops.open(); err != nil {
 		return err
 	}
+	return sess.shortAnswerBody(ops)
+}
+
+// shortAnswerBody emits the text block and terminal events of the short
+// answer on an already-opened stream.
+func (sess *session) shortAnswerBody(ops wireOps) error {
 	if err := ops.textStart(); err != nil {
 		return err
 	}
