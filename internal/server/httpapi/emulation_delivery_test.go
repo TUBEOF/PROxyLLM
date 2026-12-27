@@ -97,7 +97,14 @@ func newHoldEnv(t *testing.T) (*env, *holdProvider) {
 	t.Helper()
 	e := newEnv(t)
 	p := &holdProvider{release: make(chan struct{})}
-	t.Cleanup(func() { close(p.release) })
+	// This cleanup runs before TempDir's RemoveAll (registered first, so last
+	// in the LIFO chain): close the release, then wait the request's teardown
+	// writes out — an insert still holding a store connection while the
+	// directory is removed is the RemoveAll "not empty" failure.
+	t.Cleanup(func() {
+		close(p.release)
+		e.waitRequestWrites(t)
+	})
 	e.reg.Register(p)
 
 	ctx := context.Background()
@@ -112,6 +119,41 @@ func newHoldEnv(t *testing.T) (*env, *holdProvider) {
 	e.exec.SetEmulator(&stubEmulator{})
 	e.handler.SetClientWebTools(DefaultClientWebTools())
 	return e, p
+}
+
+// waitRequestWrites waits until the abandoned request's teardown writes have
+// landed before the temporary directory is removed. The relay exits on the
+// canceled request context, every terminal path writes its log row through
+// writeRequestLog (the row is the request-has-ended marker), and the payload
+// captures it spawned keep writing after the handler is gone — an insert
+// still holding a store connection while TempDir's RemoveAll traverses the
+// directory is the "TempDir RemoveAll cleanup: directory not empty" failure.
+// Quiescence is two consecutive reads of the same positive row count with the
+// captures drained in between: the row must be present (the request ended)
+// and no capture may remain in flight (its writes complete).
+func (e *env) waitRequestWrites(t *testing.T) {
+	t.Helper()
+	count := func() int {
+		logs, err := e.store.ListRequestLogs(context.Background(), 50)
+		if err != nil {
+			t.Errorf("read request logs for the teardown wait: %v", err)
+			return 0
+		}
+		return len(logs)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	prev := -1
+	for time.Now().Before(deadline) {
+		n := count()
+		if n > 0 && n == prev {
+			return
+		}
+		prev = n
+		time.Sleep(time.Millisecond)
+		WaitForPendingCaptures(5 * time.Second)
+	}
+	t.Errorf("teardown writes did not land before the temp directory is removed (rows = %d, captures = %d)",
+		prev, capturesInFlight.Load())
 }
 
 // readUntil reads one streaming POST until marker appears in the body and
@@ -186,6 +228,28 @@ func readWSUntil(t *testing.T, ctx context.Context, conn *websocket.Conn, marker
 			}
 		}
 	}
+}
+
+// TestEmulatedStream_TeardownQuiescesAfterFirstEvent: the client reads the
+// first wire event (response.created) and leaves while the model's answer is
+// still held. The request's teardown keeps running on its own goroutines —
+// the relay exits on the canceled request context, the log row is written on
+// the abandon path, and the payload captures fire after the handler is gone —
+// so every write must be complete before the framework removes the temporary
+// directory. The release cleanup performs that wait (waitRequestWrites);
+// a capture insert that still holds a store connection at RemoveAll time is
+// the "TempDir RemoveAll cleanup: directory not empty" failure the review saw.
+//
+// Why this test cannot demonstrate the failure deterministically: the
+// without-wait failure is an in-flight capture INSERT that outlives the
+// store's Close and collides with RemoveAll's directory traversal — a
+// microsecond-scale window that needs a slow runner (it appeared on CI, on
+// none of the recorded local runs), and the write path offers no seam a test
+// could use to delay that insert. The wait's bounded timeout is the
+// deterministic guard: if the teardown writes land late, it fails.
+func TestEmulatedStream_TeardownQuiescesAfterFirstEvent(t *testing.T) {
+	e, _ := newHoldEnv(t)
+	e.readUntil(t, "/v1/responses", holdResponsesRequest, "response.created")
 }
 
 // The per-surface request shapes: one claimed client web tool (WebSearch,
