@@ -272,8 +272,8 @@ func validateAnthropicStream(raw []byte) error {
 }
 
 // validateChatStream checks the documented Chat Completions stream shape:
-// data-only SSE chunks terminated by data: [DONE], with a finish_reason
-// chunk (or a terminal error chunk carrying a top-level error object).
+// data-only SSE chunks terminated by data: [DONE] with a finish_reason
+// chunk; the Chat wire has no in-band error event.
 func validateChatStream(raw []byte) error {
 	events, err := parseSSE(raw)
 	if err != nil {
@@ -303,12 +303,6 @@ func validateChatStream(raw []byte) error {
 		var obj map[string]any
 		if err := json.Unmarshal([]byte(d), &obj); err != nil {
 			return fmt.Errorf("chat: chunk %d: %w", i, err)
-		}
-		if _, ok := obj["error"]; ok {
-			if i != len(datas)-1 {
-				return errors.New("chat: error chunk not terminal")
-			}
-			return nil
 		}
 		choices, _ := obj["choices"].([]any)
 		for _, c := range choices {

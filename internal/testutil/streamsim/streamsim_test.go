@@ -55,6 +55,7 @@ func TestScenarioSelectionAndFallback(t *testing.T) {
 		{"slow_text", ScenarioSlowText, "Slow text stream tokens", "end_turn", ""},
 		{"claude-sonnet-5/slow_text", ScenarioSlowText, "Slow text stream tokens", "end_turn", ""},
 		{"gpt-5/tool_call", ScenarioToolCall, "", "tool_use", ""},
+		{"claude-sonnet-5/silent_ttft", ScenarioSilentTTFT, "Hello world", "end_turn", ""},
 		{"vendor/gpt-5/max_tokens", ScenarioMaxTokens, "Truncated answer", "max_tokens", ""},
 		{"claude-sonnet-5/unknown_scenario", ScenarioShort, "Hello world", "end_turn", ""},
 		{"gpt-5", ScenarioShort, "Hello world", "end_turn", ""},
@@ -284,7 +285,7 @@ func TestConcurrentRequests(t *testing.T) {
 }
 
 func TestFirstByteFlushAndLongTTFT(t *testing.T) {
-	const ttft = 160 * time.Millisecond
+	const ttft = 200 * time.Millisecond
 	sim := newTestSim(t, func(c *Config) {
 		c.TTFT = ttft
 		c.InterToken = 0
@@ -316,13 +317,13 @@ func TestFirstByteFlushAndLongTTFT(t *testing.T) {
 			var first firstLine
 			select {
 			case first = <-ch:
-			case <-time.After(120 * time.Millisecond):
-				t.Fatalf("no first line within 120ms; first byte was buffered until the end")
+			case <-time.After(ttft / 2):
+				t.Fatalf("no first line within %s; first byte was buffered until the end", ttft/2)
 			}
 			if first.err != nil {
 				t.Fatalf("read first line: %v", first.err)
 			}
-			if first.at >= ttft-20*time.Millisecond {
+			if first.at >= ttft/2 {
 				t.Errorf("first line arrived after %s, want immediately flushed (TTFT %s)", first.at, ttft)
 			}
 			rest, err := io.ReadAll(br)
@@ -354,6 +355,56 @@ func TestFirstByteFlushAndLongTTFT(t *testing.T) {
 			}
 			if text[0].At > ttft+300*time.Millisecond {
 				t.Errorf("first text delta at %s, far beyond TTFT %s", text[0].At, ttft)
+			}
+		})
+	}
+}
+
+func TestSilentTTFTWithholdsHeadersUntilTTFT(t *testing.T) {
+	const ttft = 200 * time.Millisecond
+	sim := newTestSim(t, func(c *Config) {
+		c.TTFT = ttft
+		c.InterToken = 0
+	})
+	for _, sf := range streamSurfaces {
+		t.Run(sf.name, func(t *testing.T) {
+			model := modelFor(sf.path, ScenarioSilentTTFT)
+			start := time.Now()
+			req := sim.request(sf.path, model, nil, nil)
+			resp, err := http.DefaultClient.Do(req)
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("request: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			if elapsed < ttft/2 {
+				t.Errorf("HTTP headers arrived after %s, want withheld until TTFT %s", elapsed, ttft)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			if err := validateForPath(sf.path, body); err != nil {
+				t.Fatalf("wire invalid: %v", err)
+			}
+			recs := sim.records()
+			rec := recs[len(recs)-1]
+			if rec.Model != model || rec.Scenario != ScenarioSilentTTFT || rec.FinalStatus != http.StatusOK {
+				t.Fatalf("record identity = %+v", rec)
+			}
+			if countKind(rec, "keepalive") != 0 {
+				t.Errorf("silent_ttft emitted keepalives; zero bytes must precede TTFT")
+			}
+			opens := eventsOfKind(rec, "open")
+			if len(opens) == 0 || opens[0].At < ttft-50*time.Millisecond {
+				t.Errorf("opening event At = %v, want withheld until TTFT %s", opens, ttft)
+			}
+			text := eventsOfKind(rec, "text")
+			if len(text) == 0 || text[0].At < ttft-50*time.Millisecond {
+				t.Errorf("first text event %v, want after TTFT %s", text, ttft)
 			}
 		})
 	}

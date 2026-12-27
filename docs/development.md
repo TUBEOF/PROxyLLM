@@ -161,10 +161,15 @@ It is never linked into the product binary.
 The model string selects the scenario — an exact name or the last segment of
 `<prefix>/<scenario>`; unknown names fall back to `short`:
 
-`short`, `long_ttft`, `long_ttft_keepalive`, `slow_text`, `slow_thinking`,
-`long_output` (at least 1,000 tokens), `tool_call`, `max_tokens`,
-`rate_limit_429`, `overloaded_529`, `midstream_error`, `truncated`,
-`malformed`, `fragmented`.
+`short`, `long_ttft`, `long_ttft_keepalive`, `silent_ttft`, `slow_text`,
+`slow_thinking`, `long_output` (at least 1,000 tokens), `tool_call`,
+`max_tokens`, `rate_limit_429`, `overloaded_529`, `midstream_error`,
+`truncated`, `malformed`, `fragmented`.
+
+`long_ttft` and `long_ttft_keepalive` flush the opening event immediately and
+delay the first content token by `TTFT` (keepalives arrive in between);
+`silent_ttft` withholds HTTP headers and the opening frame until `TTFT`, so it
+models an upstream that sends zero bytes until the first token.
 
 Run it against a local proxy or by hand:
 
@@ -179,8 +184,8 @@ curl http://127.0.0.1:18080/__sim/requests
 
 Timing, keepalive cadence, `Retry-After` and recording bounds are `Config`
 fields (`streamsim.DefaultConfig()` for realistic values, small overrides in
-tests); `go test ./internal/testutil/streamsim/...` covers the four wire
-surfaces, the fault profiles and timing with `-race`.
+tests); `go test -race ./internal/testutil/streamsim/...` covers the four wire
+surfaces, the fault profiles and timing.
 
 ### Re-running checks
 

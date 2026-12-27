@@ -6,18 +6,24 @@
 // mid-stream faults, and records each request with per-event timestamps and
 // exact wire bytes. It is never linked into the product binary.
 //
-// Sources, all read 2026-12-27 unless a fixture date is noted:
+// Sources and versions (read 2026-12-27 unless a fixture date is noted; the
+// documentation pages are living references, the pinned SDK and schema
+// versions come from go.mod and internal/e2e/testdata/schemas):
 //   - Anthropic Messages streaming (event flow, ping, error event, deltas):
 //     https://platform.claude.com/docs/en/build-with-claude/streaming
-//     (docs.anthropic.com/en/api/messages-streaming redirects there)
+//     (docs.anthropic.com/en/api/messages-streaming redirects there);
+//     event types cross-checked against anthropic-sdk-go v1.84.0 (go.mod).
 //   - Anthropic HTTP error statuses, Retry-After and error body shape:
 //     https://platform.claude.com/docs/en/api/errors
 //   - OpenAI Chat Completions streaming chunks, usage chunk and [DONE]:
 //     https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events
 //     and https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 //   - OpenAI Responses streaming events (created, deltas, completed,
-//     incomplete, error, failed):
+//     incomplete, error, failed) and response/output item fields:
 //     https://developers.openai.com/api/reference/resources/responses/streaming-events
+//     and openai-openapi 2.3.0 (commit 73e5f9e, accessed 2026-11-03) schema
+//     extract internal/e2e/testdata/schemas/openai_responses_stream.json;
+//     pinned client openai-go v3.111.0 (go.mod).
 //   - OpenAI rate-limit headers (Retry-After) and error body:
 //     https://developers.openai.com/api/docs/guides/rate-limits and
 //     testdata/golden/openai/error.json (accessed 2026-09-10)
@@ -30,20 +36,28 @@
 // anthropic/stream-events.sse, anthropic/stream-error.sse,
 // openai/chat-stream.sse, openai/chat-stream-reasoning.sse,
 // openai/chat-stream-tool-oneshot.sse, openai/responses-stream.sse and
-// ollama/chat-stream.ndjson.
+// ollama/chat-stream.ndjson. The older openai/responses-stream.sse fixture
+// omits output_text logprobs, which the pinned schema extract requires; the
+// simulator emits the schema-required logprobs field.
 //
-// Unknown facts stay explicit: Ollama's done_reason string values are not
-// enumerated by its API reference, so the simulator uses the strings the
-// golden fixture README marks as pinned by the live smoke test (stop, length,
-// tool_calls). Ollama has no documented keepalive event, so its keepalive is
-// the fixture's valid empty-content assistant chunk rather than an invented
-// event type. OpenAI's Chat Completions streaming reference describes no
-// in-band error chunk, so midstream_error on that surface emits a chunk with
-// a top-level error object in the golden openai/error.json shape (unverified
-// against a live OpenAI stream). OpenAI documents Retry-After on 429 and 503
-// overload; 529 is Anthropic's documented overload status, and the simulator
-// serves it on the OpenAI surfaces as a synthetic fault with the same
-// OpenAI-shaped error body (unverified for OpenAI).
+// Unknown facts stay explicit: Ollama's API reference does not enumerate
+// done_reason values; `stop` is the value shown in the docs example and the
+// golden fixture, while `length` and `tool_calls` follow the repository
+// codec mapping and are unverified against a live Ollama upstream (the
+// fixture README marks the strings as live-smoke residual risk). Ollama has
+// no documented keepalive event, so its keepalive is the fixture's valid
+// empty-content assistant chunk rather than an invented event type. OpenAI's
+// Chat Completions streaming reference documents no in-band error frame, so
+// midstream_error on that surface aborts the connection mid-stream (the
+// documented interrupted-stream failure: no final usage chunk and no [DONE]).
+// OpenAI documents Retry-After on 429 and 503 overload; 529 is Anthropic's
+// documented overload status, and the simulator serves it on the OpenAI and
+// Ollama surfaces as a synthetic fault (unverified for those surfaces).
+//
+// Long-TTFT scenarios: long_ttft and long_ttft_keepalive flush the opening
+// event immediately and delay the first content token by TTFT (keepalives
+// arrive in between); silent_ttft withholds headers and the opening frame
+// until TTFT, modelling an upstream that sends zero bytes until first token.
 package streamsim
 
 import (
@@ -65,6 +79,7 @@ const (
 	ScenarioShort              = "short"
 	ScenarioLongTTFT           = "long_ttft"
 	ScenarioLongTTFTKeepalive  = "long_ttft_keepalive"
+	ScenarioSilentTTFT         = "silent_ttft"
 	ScenarioSlowText           = "slow_text"
 	ScenarioSlowThinking       = "slow_thinking"
 	ScenarioLongOutput         = "long_output"
@@ -88,6 +103,7 @@ var scenarioSet = map[string]bool{
 	ScenarioShort:             true,
 	ScenarioLongTTFT:          true,
 	ScenarioLongTTFTKeepalive: true,
+	ScenarioSilentTTFT:        true,
 	ScenarioSlowText:          true,
 	ScenarioSlowThinking:      true,
 	ScenarioLongOutput:        true,
@@ -105,14 +121,15 @@ var scenarioSet = map[string]bool{
 // mean no delay; New normalises only bounds and the Retry-After floor so
 // tests can construct small deterministic configurations directly.
 type Config struct {
-	// TTFT is the delay from the opening event to the first content token
-	// in the long-TTFT scenarios.
+	// TTFT is the long-TTFT delay: from the opening event to the first
+	// content token in long_ttft/long_ttft_keepalive, and from request start
+	// to headers and opening frame in silent_ttft.
 	TTFT time.Duration
 	// InterToken is the gap between consecutive token deltas in the slow
 	// and long-output scenarios.
 	InterToken time.Duration
-	// KeepaliveInterval is the cadence of keepalives during a long TTFT and
-	// between fragments in the fragmented scenario (FragmentDelay).
+	// KeepaliveInterval is the cadence of keepalives during the
+	// long_ttft_keepalive wait.
 	KeepaliveInterval time.Duration
 	// FragmentDelay is the delay between the partial writes of one frame in
 	// the fragmented scenario.
@@ -294,12 +311,12 @@ type simRequest struct {
 func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, surface surface) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
 	if err != nil {
-		s.writeErrorResponse(w, surface, http.StatusBadRequest, "unreadable request body", "")
+		s.writeErrorResponse(w, surface, http.StatusBadRequest, "")
 		return
 	}
 	var req simRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		s.writeErrorResponse(w, surface, http.StatusBadRequest, "invalid JSON request body", "")
+		s.writeErrorResponse(w, surface, http.StatusBadRequest, "")
 		return
 	}
 	scenario := resolveScenario(req.Model)
@@ -308,8 +325,9 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, surface sur
 		if scenario == ScenarioOverloaded {
 			status = 529
 		}
-		rec := s.beginRequest(r, req.Model, scenario, status)
-		s.writeErrorResponse(w, surface, status, "simulated "+scenario, retryAfterHeader(s.cfg.RetryAfter))
+		rec := s.beginRequest(r, req.Model, scenario)
+		s.setStatus(rec, status)
+		s.writeErrorResponse(w, surface, status, retryAfterHeader(s.cfg.RetryAfter))
 		s.appendEvent(rec, Event{
 			Kind: "http_error",
 			At:   time.Since(rec.StartedAt),
@@ -319,7 +337,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, surface sur
 	}
 
 	includeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
-	rec := s.beginRequest(r, req.Model, scenario, http.StatusOK)
+	rec := s.beginRequest(r, req.Model, scenario)
 	sess := &session{
 		srv:          s,
 		w:            w,
@@ -334,7 +352,9 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, surface sur
 	if f, ok := w.(http.Flusher); ok {
 		sess.flusher = f
 	}
-	sess.writeStreamHeaders()
+	if scenario != ScenarioSilentTTFT {
+		sess.writeStreamHeaders()
+	}
 
 	if err := sess.run(scenario); err != nil {
 		switch {
@@ -362,7 +382,7 @@ func resolveScenario(model string) string {
 	return ScenarioShort
 }
 
-func (s *Server) beginRequest(r *http.Request, model, scenario string, status int) *Record {
+func (s *Server) beginRequest(r *http.Request, model, scenario string) *Record {
 	headers := make(map[string]string, len(HeaderAllowlist))
 	for _, name := range HeaderAllowlist {
 		if v := r.Header.Get(name); v != "" {
@@ -370,13 +390,12 @@ func (s *Server) beginRequest(r *http.Request, model, scenario string, status in
 		}
 	}
 	rec := &Record{
-		Path:        r.URL.Path,
-		Model:       model,
-		Scenario:    scenario,
-		Headers:     headers,
-		StartedAt:   time.Now(),
-		Events:      []Event{},
-		FinalStatus: status,
+		Path:      r.URL.Path,
+		Model:     model,
+		Scenario:  scenario,
+		Headers:   headers,
+		StartedAt: time.Now(),
+		Events:    []Event{},
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -385,6 +404,12 @@ func (s *Server) beginRequest(r *http.Request, model, scenario string, status in
 		s.records = append([]*Record(nil), s.records[len(s.records)-s.cfg.MaxRequests:]...)
 	}
 	return rec
+}
+
+func (s *Server) setStatus(rec *Record, status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec.FinalStatus = status
 }
 
 func (s *Server) appendEvent(rec *Record, ev Event) {
@@ -406,12 +431,10 @@ func (s *Server) markDisconnected(rec *Record, at time.Time) {
 
 // writeErrorResponse writes a surface-shaped JSON error response before any
 // stream bytes and sets Retry-After when retryAfter is non-empty.
-func (s *Server) writeErrorResponse(w http.ResponseWriter, surface surface, status int, message, retryAfter string) {
+func (s *Server) writeErrorResponse(w http.ResponseWriter, surface surface, status int, retryAfter string) {
 	body := errorBody(surface, status)
 	if status == http.StatusBadRequest {
-		body = badRequestBody(surface, message)
-	} else if message != "" && status != http.StatusTooManyRequests && status != 529 {
-		body = errorBody(surface, status)
+		body = badRequestBody(surface, "invalid request body")
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if retryAfter != "" {
@@ -517,19 +540,24 @@ var (
 )
 
 type session struct {
-	srv          *Server
-	w            http.ResponseWriter
-	r            *http.Request
-	rec          *Record
-	start        time.Time
-	surface      surface
-	model        string
-	includeUsage bool
-	fragment     bool
-	flusher      http.Flusher
+	srv            *Server
+	w              http.ResponseWriter
+	r              *http.Request
+	rec            *Record
+	start          time.Time
+	surface        surface
+	model          string
+	includeUsage   bool
+	fragment       bool
+	flusher        http.Flusher
+	headersWritten bool
 }
 
 func (sess *session) writeStreamHeaders() {
+	if sess.headersWritten {
+		return
+	}
+	sess.headersWritten = true
 	h := sess.w.Header()
 	if sess.surface == surfaceOllama {
 		h.Set("Content-Type", "application/x-ndjson")
@@ -541,6 +569,7 @@ func (sess *session) writeStreamHeaders() {
 	if sess.flusher != nil {
 		sess.flusher.Flush()
 	}
+	sess.srv.setStatus(sess.rec, http.StatusOK)
 }
 
 func (sess *session) sleep(d time.Duration) error {
@@ -635,6 +664,12 @@ func (sess *session) run(scenario string) error {
 		if err := sess.waitWithKeepalive(sess.srv.cfg.TTFT, ops); err != nil {
 			return err
 		}
+		return sess.shortAnswer(ops)
+	case ScenarioSilentTTFT:
+		if err := sess.sleep(sess.srv.cfg.TTFT); err != nil {
+			return err
+		}
+		sess.writeStreamHeaders()
 		return sess.shortAnswer(ops)
 	case ScenarioSlowText:
 		if err := ops.open(); err != nil {

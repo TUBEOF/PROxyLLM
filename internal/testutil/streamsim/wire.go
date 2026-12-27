@@ -339,16 +339,11 @@ func (o *chatOps) finish(stop string) error {
 	return o.sess.writeFrame("done", "data: [DONE]\n\n")
 }
 
-func (o *chatOps) streamError(msg string) error {
-	return o.emitChunk("error", map[string]any{
-		"choices": []any{},
-		"error": map[string]any{
-			"message": msg,
-			"type":    "server_error",
-			"code":    "server_error",
-			"param":   nil,
-		},
-	})
+func (o *chatOps) streamError(string) error {
+	// Chat Completions documents no in-band mid-stream error frame; the
+	// documented observable failure is an interrupted stream (no final usage
+	// chunk, no [DONE]), so abort the connection mid-stream.
+	return errTruncate
 }
 
 func (o *chatOps) malformed() error {
@@ -414,7 +409,7 @@ func (o *responsesOps) snapshot(status string, usage any, incomplete any, output
 		"incomplete_details":   incomplete,
 		"instructions":         nil,
 		"max_output_tokens":    nil,
-		"access_programs":      []any{},
+		"access_programs":      nil,
 		"model":                o.sess.model,
 		"output":               output,
 		"parallel_tool_calls":  true,
@@ -447,14 +442,23 @@ func (o *responsesOps) keepalive() error {
 	return o.sess.writeFrame("keepalive", ": keepalive\n\n")
 }
 
-func (o *responsesOps) beginItem(kind string) {
+func outputTextPart(text string) map[string]any {
+	return map[string]any{
+		"type":        "output_text",
+		"text":        text,
+		"annotations": []any{},
+		"logprobs":    []any{},
+	}
+}
+
+func (o *responsesOps) beginItem() {
 	o.openIndex = o.nextOut
 	o.nextOut++
 	o.openText.Reset()
 }
 
 func (o *responsesOps) textStart() error {
-	o.beginItem("message")
+	o.beginItem()
 	o.openID = fmt.Sprintf("msg_sim_%d", o.openIndex)
 	if err := o.emit("response.output_item.added", map[string]any{
 		"output_index": o.openIndex,
@@ -472,7 +476,7 @@ func (o *responsesOps) textStart() error {
 		"item_id":       o.openID,
 		"output_index":  o.openIndex,
 		"content_index": 0,
-		"part":          map[string]any{"type": "output_text", "text": "", "annotations": []any{}},
+		"part":          outputTextPart(""),
 	})
 }
 
@@ -498,7 +502,7 @@ func (o *responsesOps) textStop() error {
 	}); err != nil {
 		return err
 	}
-	part := map[string]any{"type": "output_text", "text": text, "annotations": []any{}}
+	part := outputTextPart(text)
 	if err := o.emit("response.content_part.done", map[string]any{
 		"item_id":       o.openID,
 		"output_index":  o.openIndex,
@@ -525,7 +529,7 @@ func (o *responsesOps) textStop() error {
 }
 
 func (o *responsesOps) thinkingStart() error {
-	o.beginItem("reasoning")
+	o.beginItem()
 	o.openID = fmt.Sprintf("rs_sim_%d", o.openIndex)
 	if err := o.emit("response.output_item.added", map[string]any{
 		"output_index": o.openIndex,
@@ -597,7 +601,7 @@ func (o *responsesOps) thinkingStop() error {
 }
 
 func (o *responsesOps) toolStart() error {
-	o.beginItem("function_call")
+	o.beginItem()
 	o.openID = fmt.Sprintf("fc_sim_%d", o.openIndex)
 	o.openCall = "call_abc123"
 	o.openName = "get_weather"

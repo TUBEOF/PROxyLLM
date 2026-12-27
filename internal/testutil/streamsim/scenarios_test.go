@@ -562,6 +562,31 @@ func TestMidstreamErrorPerSurface(t *testing.T) {
 	for _, sf := range streamSurfaces {
 		t.Run(sf.name, func(t *testing.T) {
 			model := modelFor(sf.path, ScenarioMidstreamError)
+			if sf.path == "/v1/chat/completions" {
+				// Chat Completions documents no in-band mid-stream error
+				// frame; the failure is an interrupted stream without
+				// [DONE] or the final usage chunk.
+				resp, raw, readErr := sim.postPartial(sf.path, model)
+				if resp == nil || resp.StatusCode != http.StatusOK {
+					t.Fatalf("response = %#v, want 200 before interruption", resp)
+				}
+				if readErr == nil {
+					t.Fatalf("chat midstream_error completed cleanly; want abrupt interruption (body=%q)", raw)
+				}
+				if err := validateChatStream(raw); err == nil {
+					t.Fatalf("interrupted chat stream passed validator (body=%q)", raw)
+				}
+				if strings.Contains(string(raw), "[DONE]") {
+					t.Errorf("interrupted chat stream carried [DONE]")
+				}
+				rec := sim.waitRecord(func(r Record) bool {
+					return r.Model == model && countKind(r, "truncated") == 1
+				}, 2*time.Second)
+				if countKind(rec, "error") != 0 {
+					t.Errorf("chat midstream_error invented an error frame: %v", kinds(rec))
+				}
+				return
+			}
 			resp, raw := sim.post(sf.path, model, nil, nil)
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("status = %d, want 200", resp.StatusCode)
@@ -576,19 +601,6 @@ func TestMidstreamErrorPerSurface(t *testing.T) {
 				inner := objAt(t, last.Obj, "error")
 				if strAt(t, inner, "type") != "overloaded_error" || strAt(t, inner, "message") == "" {
 					t.Errorf("error payload = %#v", inner)
-				}
-			case "/v1/chat/completions":
-				if err := validateChatStream(raw); err != nil {
-					t.Fatalf("error chunk stream invalid: %v", err)
-				}
-				events := dataEvents(decodeSSE(t, raw))
-				last := events[len(events)-1]
-				if last.Data == "[DONE]" {
-					t.Fatalf("mid-stream error ended with [DONE], want error chunk")
-				}
-				inner := objAt(t, last.Obj, "error")
-				if strAt(t, inner, "message") == "" || strAt(t, inner, "type") != "server_error" {
-					t.Errorf("chat error chunk = %#v", last.Obj)
 				}
 			case "/v1/responses":
 				events := dataEvents(decodeSSE(t, raw))
