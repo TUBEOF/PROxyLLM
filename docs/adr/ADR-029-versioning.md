@@ -52,7 +52,8 @@ database — there is no upgrade path from an earlier version to carry.
 
 ## Consequences
 
-- One release-notes draft, one tag, one image publish and one `SECURITY.md`
+- The release notes live on the GitHub release page only — the repository
+  keeps no changelog — and one tag, one image publish and one `SECURITY.md`
   edit land together.
 - Consumers of the admin API are protected by the OpenAPI contract gate
   (ADR-027), so an accidental removal is caught before the tag.
