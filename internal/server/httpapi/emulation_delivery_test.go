@@ -98,11 +98,19 @@ func newHoldEnv(t *testing.T) (*env, *holdProvider) {
 	e := newEnv(t)
 	p := &holdProvider{release: make(chan struct{})}
 	// This cleanup runs before TempDir's RemoveAll (registered first, so last
-	// in the LIFO chain): close the release, then wait the request's teardown
-	// writes out — an insert still holding a store connection while the
-	// directory is removed is the RemoveAll "not empty" failure.
+	// in the LIFO chain): close the release, drain the abandoned handler, then
+	// wait the request's teardown writes out — an insert still holding a store
+	// connection while the directory is removed is the RemoveAll "not empty"
+	// failure. The drain matters because quiescence alone has a hole: the
+	// request-log row is inserted BEFORE its child-operation rows, and the
+	// sampler sees only request-log rows — two stable samples can pass while
+	// the handler is still inside its child-row writes (observed in CI as
+	// "TempDir RemoveAll cleanup: directory not empty"). Closing the server
+	// waits for the handler goroutine, whose terminal path owns every
+	// synchronous write; the captures it spawned are what the wait drains.
 	t.Cleanup(func() {
 		close(p.release)
+		e.srv.Close()
 		e.waitRequestWrites(t)
 	})
 	e.reg.Register(p)
