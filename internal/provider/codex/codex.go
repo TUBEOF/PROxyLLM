@@ -179,7 +179,7 @@ func (p *Provider) headers(ctx context.Context, stream bool) (http.Header, error
 	}
 	// Allow-listed client surface headers (openai-beta, x-stainless-*).
 	// Codex's own auth/account headers always win.
-	return provider.MergeForwarded(ctx, h), nil
+	return provider.MergeForwarded(ctx, provider.HeaderFamilyOpenAI, h), nil
 }
 
 // Complete performs one round trip. The ChatGPT backend has no

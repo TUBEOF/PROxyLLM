@@ -48,7 +48,7 @@ func New(id, baseURL, apiKey string, caps provider.Capabilities, opts ...httpgua
 			// re-sends the Bearer header to redirect targets.
 			HTTP: httpguard.NewStreamingClient(opts...),
 			HeaderHook: func(ctx context.Context, _ bool) (http.Header, error) {
-				return provider.MergeForwarded(ctx, make(http.Header)), nil
+				return provider.MergeForwarded(ctx, provider.HeaderFamilyOpenAI, make(http.Header)), nil
 			},
 		},
 		id:    id,

@@ -276,10 +276,6 @@ func (a *AdminAPI) Handler() http.Handler {
 	mux.Handle("GET /api/admin/accounts/usage", a.sessions.RequireAdmin(http.HandlerFunc(a.getAccountUsage)))
 	mux.Handle("POST /api/admin/accounts/usage/refresh/{id...}", a.sessions.RequireAdmin(http.HandlerFunc(a.accountsUsageRefresh)))
 
-	// Live updates: the Dashboard's assembled snapshot —
-	// one GET per poll instead of the page's multi-request mount.
-	mux.Handle("GET /api/admin/overview", a.sessions.RequireAdmin(http.HandlerFunc(a.getOverview)))
-
 	mux.Handle("GET /api/admin/settings", a.sessions.RequireAdmin(http.HandlerFunc(a.listSettings)))
 	mux.Handle("PUT /api/admin/settings", a.sessions.RequireAdmin(http.HandlerFunc(a.putSetting)))
 	mux.Handle("DELETE /api/admin/settings/{key}", a.sessions.RequireAdmin(http.HandlerFunc(a.deleteSetting)))
@@ -2211,9 +2207,9 @@ type oauthPollDTO struct {
 	AccountID string `json:"account_id,omitempty"`
 }
 
-// modelDTO carries the per-model compat blob verbatim — a stored blob is a
-// per-field override, and the console never sends the field. Origin is the
-// ADR-010 provenance badge ("manual" | "synced").
+// modelDTO carries the per-model compat blob verbatim (the detected context
+// window); the console never sends the field. Origin is the ADR-010
+// provenance badge ("manual" | "synced").
 type modelDTO struct {
 	ID           string          `json:"id"`
 	ProviderID   string          `json:"provider_id"`

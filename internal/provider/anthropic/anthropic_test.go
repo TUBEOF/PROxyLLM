@@ -33,12 +33,14 @@ func TestComplete_SendsAnthropicWire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read golden: %v", err)
 	}
-	var gotKey, gotVersion, gotPath, gotAuth string
+	var gotKey, gotVersion, gotBeta, gotOpenAIBeta, gotPath, gotAuth string
 	var versionValues []string
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotKey = r.Header.Get("x-api-key")
 		gotVersion = r.Header.Get("anthropic-version")
+		gotBeta = r.Header.Get("anthropic-beta")
+		gotOpenAIBeta = r.Header.Get("openai-beta")
 		versionValues = r.Header.Values("anthropic-version")
 		gotAuth = r.Header.Get("Authorization")
 		gotPath = r.URL.Path
@@ -51,8 +53,11 @@ func TestComplete_SendsAnthropicWire(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	p := New("acc-anthropic", srv.URL, "test-key", provider.Capabilities{Streaming: true})
-	ctx := provider.WithForwardedHeaders(context.Background(),
-		http.Header{"anthropic-version": {"2024-06-01"}})
+	ctx := provider.WithForwardedHeaders(context.Background(), http.Header{
+		"anthropic-version": {"2024-06-01"},
+		"anthropic-beta":    {"test-beta-1"},
+		"openai-beta":       {"assistants=v2"},
+	})
 	resp, err := p.Complete(ctx, request())
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
@@ -62,6 +67,12 @@ func TestComplete_SendsAnthropicWire(t *testing.T) {
 	}
 	if gotVersion != "2024-06-01" || len(versionValues) != 1 {
 		t.Errorf("anthropic-version = %q (values %v), want the single client value", gotVersion, versionValues)
+	}
+	if gotBeta != "test-beta-1" {
+		t.Errorf("anthropic-beta = %q, want the client beta", gotBeta)
+	}
+	if gotOpenAIBeta != "" {
+		t.Errorf("openai-beta leaked to an Anthropic upstream: %q", gotOpenAIBeta)
 	}
 	if gotAuth != "" {
 		t.Errorf("Authorization = %q, want none (x-api-key auth only)", gotAuth)

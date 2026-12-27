@@ -77,7 +77,7 @@ func NewWithLogger(id, baseURL, apiKey string, caps provider.Capabilities, logge
 			// followed redirect.
 			HTTP: httpguard.NewStreamingClient(opts...),
 			HeaderHook: func(ctx context.Context, _ bool) (http.Header, error) {
-				return provider.MergeForwarded(ctx, make(http.Header)), nil
+				return provider.MergeForwarded(ctx, provider.HeaderFamilyOpenAI, make(http.Header)), nil
 			},
 		},
 		id:      id,

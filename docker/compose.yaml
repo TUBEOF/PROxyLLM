@@ -49,10 +49,11 @@ services:
   redis:
     image: redis:8
     pull_policy: always
-    # Dedicated tool-result cache: 64 MiB ceiling with LRU eviction, so older
-    # entries go first when it fills (docs/configuration.md, Tool-result
-    # cache). The proxy itself refuses any single entry above 256 KiB.
-    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    # Dedicated tool-result cache: REDIS_MAXMEMORY ceiling (default 64mb) with
+    # LRU eviction, so older entries go first when it fills
+    # (docs/configuration.md, Tool-result cache). The proxy itself refuses any
+    # single entry above 256 KiB.
+    command: ["redis-server", "--maxmemory", "${REDIS_MAXMEMORY:-64mb}", "--maxmemory-policy", "allkeys-lru"]
     volumes:
       # Redis keeps its dataset and RDB snapshot in /data, the image's
       # declared volume. It is a cache; its snapshot is not part of a backup.
@@ -74,7 +75,7 @@ services:
     # container cannot be made to match every host — root sidesteps the
     # ownership question entirely and works on any host, including
     # Docker Desktop file sharing. The rest of the hardening profile
-    # stays (read-only rootfs, size-capped /tmp, memory limit, healthcheck).
+    # stays (read-only rootfs, size-capped /tmp, healthcheck).
     user: "0:0"
     ports:
       - "8080:8080"
@@ -94,14 +95,12 @@ services:
       # Optional overrides — see docs/configuration.md:
       # PROXYLLM_LOG_LEVEL: "info"
       # PROXYLLM_LOG_FORMAT: "json"
-    # Read-only rootfs — /data (bind mount) is the only writable path;
+    # Read-only rootfs — /data is the only persistent writable path;
     # /tmp is a size-capped tmpfs for runtime scratch.
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
-    # A wedging container is restarted instead of wedged forever
-    # (healthcheck + resource limits work as a pair).
-    mem_limit: 384m
+    # A wedging container is restarted instead of staying stuck.
     healthcheck:
       # The binary probes its own health endpoint — distroless has no curl.
       test: ["CMD", "/proxyllm", "-healthcheck"]
