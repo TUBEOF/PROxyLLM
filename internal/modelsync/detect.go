@@ -67,7 +67,7 @@ func mergeDetectedNewRow(row storage.Model, info provider.ModelInfo) storage.Mod
 // backfillDetected repairs rows the sync itself imported before a capability
 // fact existed, or before a provider's lister learned to report it. It is
 // deliberately narrow in both directions: a blob WITHOUT "streaming" was not
-// written by the sync's detection (the WebUI editor writes all eight keys,
+// written by the sync's detection (the WebUI editor writes all seven flags,
 // learning adds single facts), so it is operator authorship and stays
 // untouched (ADR-010). A missing tools/vision/thinking key means "unknown"
 // and is never invented — writing a known false there would switch the

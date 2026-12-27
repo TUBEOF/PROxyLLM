@@ -11,7 +11,7 @@ import ProviderLogo from '../components/ProviderLogo';
 // Providers (ADR-009): every supported provider type is a card — its
 // accounts, its connection state, and a click into the per-type settings
 // page. No JSON editing anywhere: the settings page renders forms from the
-// catalog the server ships. The old table+textarea drawer is gone.
+// catalog the server ships.
 //
 // Custom providers are cards of their own: each OpenAI-compatible endpoint
 // is one provider (its row config carries the endpoint, its tag groups the

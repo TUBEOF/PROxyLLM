@@ -8,9 +8,8 @@ import (
 	"fmt"
 )
 
-// Model is one persisted model row: the
-// per-model compatibility policy lives in Compat JSON, a per-field override
-// of the policy the server derives from the capabilities.
+// Model is one persisted model row: the compatibility policy derives from
+// Capabilities server-side; Compat carries the detected context window.
 type Model struct {
 	ID           string
 	ProviderID   string

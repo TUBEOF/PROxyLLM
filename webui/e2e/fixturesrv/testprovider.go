@@ -1,9 +1,9 @@
 package main
 
 // fixtureTestProvider answers the Models page's Test button
-// deterministically: a fixed "OK" reply for the mdl-test row,
-// never a live upstream call (the fixturesrv determinism contract — the
-// v1.0.2 lesson: real upstream calls poisoned the baselines). It implements
+// deterministically: a fixed "OK" reply for the mdl-test row, never a live
+// upstream call (the fixturesrv determinism contract — real upstream calls
+// would poison the baselines). It implements
 // the provider interface minimally; only Complete is ever exercised (the
 // test request is non-streaming, the proxy surface is never driven by the
 // visual suite against this account).

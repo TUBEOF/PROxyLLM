@@ -1,5 +1,5 @@
-// Package fakeidp is an in-process OAuth authorization server for tests
-// (work order G7): authorize redirect → code, JSON token exchange with PKCE,
+// Package fakeidp is an in-process OAuth authorization server for tests:
+// authorize redirect → code, JSON token exchange with PKCE,
 // refresh rotation and a controllable expiry. It stands in for Anthropic's
 // issuer in tests that must not touch the network; MockServer still plays the
 // upstream Messages API.

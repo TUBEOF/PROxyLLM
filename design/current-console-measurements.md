@@ -1,10 +1,8 @@
 # Current console — measured values
 
-Baseline figures for the console as it renders today, captured before the
-design-system work in this change. They ground the qualitative claims in the
-change description. Measured **2026-12-27** at revision `167771c`
-(`feat/release`, the base of this change); token comparison against
-[`colors_and_type.css`](colors_and_type.css) as of this branch's tip.
+Baseline figures for the console as it renders today. Measured **2026-12-27**
+at revision `167771c`; token comparison against
+[`colors_and_type.css`](colors_and_type.css) at the same revision.
 
 ## What was measured
 
@@ -104,9 +102,8 @@ worst (a 1755 px table on a 390 px viewport). No page overflows the
 - The spacing counts are computed values, so they include the layout-ignoring
   cases described above; the practical literal range is 1–36 px, with the
   single 904 px outlier.
-- The fixture seed on the base revision carries compat blobs the current
-  compat boundary rejects; the seed was run with those blobs omitted — the
-  same removal this change's tip already applies. No production or test
-  source was modified for the measurement.
+- The fixture seed carries compat blobs the current compat boundary rejects;
+  the measurement ran with those blobs omitted — the same cleanup the code
+  applies. No production or test source was modified for the measurement.
 - The seeded data is representative, not exhaustive; an operator's real
   instance can hold longer model or log tables than the fixture renders.

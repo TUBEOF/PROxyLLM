@@ -1,5 +1,5 @@
 // Empty-state screenshots: every data route against an unseeded store —
-// the honest empty states from plan §9 ("never fabricated metrics").
+// the honest empty states ("never fabricated metrics").
 // Desktop only (content contract, not layout).
 
 import { test } from '@playwright/test';

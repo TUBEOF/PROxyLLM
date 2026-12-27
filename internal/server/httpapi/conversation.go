@@ -23,8 +23,8 @@ package httpapi
 // The STORED id is conv_ + first 8 hex of sha256(convKey); convKey itself
 // persists (column conv_key) so the rolling-window lookup
 // (storage.RecentConversation, 30 min) reuses the prior conversation_id
-// instead of re-hashing. Rows written before the change carry no id —
-// there is no backfill.
+// instead of re-hashing. A row with no usable hint and no system/first-user
+// text carries no id; there is no backfill.
 
 import (
 	"crypto/sha256"

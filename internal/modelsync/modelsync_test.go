@@ -281,10 +281,6 @@ func detectGLM() provider.ModelInfo {
 	}
 }
 
-// detectClef is the decision-model counterpart, pinning the live /api/show
-// facts of clef:cloud (testdata/golden/ollama/show-response-clef.json,
-// accessed 2026-10-16): capabilities ["decision","vision"] and a 65k
-// window — no completion, no tools, no thinking.
 // assertBlob compares a JSON blob against a map via deep equality; the
 // want map round-trips through JSON so numbers compare as the decoder
 // sees them (float64), not as literal int values.
@@ -327,8 +323,8 @@ func TestSync_NewRowCarriesDetectedFacts(t *testing.T) {
 	})
 }
 
-// Review Focus 2: a model synced BEFORE the feature (empty capabilities
-// blob) must receive detected caps + context on the next sync.
+// A model synced before capability detection (empty capabilities blob) must
+// receive detected caps + context on the next sync.
 func TestSync_PreFeatureSyncedRowReceivesDetection(t *testing.T) {
 	s := openStore(t, "acc-a")
 	if err := s.PutModel(context.Background(), storage.Model{
@@ -353,16 +349,10 @@ func TestSync_PreFeatureSyncedRowReceivesDetection(t *testing.T) {
 	})
 }
 
-// The decision capability is a per-model registry fact (Ollama's /api/show
-// lists "decision" for clef:cloud, live 2026-10-16) and lands on the
-// imported row: true for the decision model, false for its chat siblings.
-// A row an earlier sync run imported (the seven-key vocabulary, no
-// decision slot) receives the detected fact on the next run, and only
-// once: the key's presence ends the backfill.
 // A sync-authored row that predates a provider's capability detection (the
 // Codex case: tools/vision/thinking stored as false) is repaired on the next
 // run. The backfill upgrades only existing false facts, never invents a
-// missing key, and is idempotent.
+// missing key, preserves unknown keys, and is idempotent.
 func TestSync_BackfillsDetectedCapabilitiesIntoStaleRow(t *testing.T) {
 	s := openStore(t, "acc-a")
 	old := `{"code_execution":false,"decision":false,"streaming":true,"thinking":false,` +
@@ -391,7 +381,7 @@ func TestSync_BackfillsDetectedCapabilitiesIntoStaleRow(t *testing.T) {
 	m := mustGet(t, s, "custom-openai/model-x")
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{
 		"streaming": true, "tools": true, "vision": true, "thinking": true,
-		// The stale row carries a decision key this build does not know; the
+		// The stale row carries a capability key this build does not know; the
 		// backfill preserves it rather than rewriting it.
 		"decision": false, "web_search": false, "web_fetch": false, "code_execution": false,
 	})
@@ -433,11 +423,10 @@ func TestSync_BackfillRespectsCapabilityPins(t *testing.T) {
 	})
 }
 
-// Operator statements about the decision flag survive: a WebUI save (all
-// eight keys plus the pin map) and a hand-written partial blob (no
-// "streaming" — not the sync's authorship) are both left alone.
-// Review Focus 3: an operator-edited context_window (non-zero in the
-// compat blob) must survive every sync run.
+// Operator statements survive: a WebUI save (all seven flags plus the pin
+// map) and a hand-written partial blob (no "streaming" — not the sync's
+// authorship) are both left alone. An operator-edited context_window
+// (non-zero in the compat blob) must survive every sync run.
 func TestSync_OperatorContextWindowPinSurvives(t *testing.T) {
 	s := openStore(t, "acc-a")
 	if err := s.PutModel(context.Background(), storage.Model{
@@ -459,8 +448,7 @@ func TestSync_OperatorContextWindowPinSurvives(t *testing.T) {
 	assertBlob(t, "capabilities", string(m.Capabilities), map[string]any{"vision": true})
 }
 
-// Review Focus 4: a manual-origin row with the same ID must never be
-// touched by detection.
+// A manual-origin row with the same ID must never be touched by detection.
 func TestSync_ManualRowNeverMerged(t *testing.T) {
 	s := openStore(t, "acc-a")
 	if err := s.PutModel(context.Background(), storage.Model{

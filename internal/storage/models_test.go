@@ -8,8 +8,8 @@ import (
 )
 
 // Spec: schema (models: id, provider_id, name, capabilities JSON, compat
-// JSON, priority); the per-model compat policy lives in models.compat as a
-// per-field override of the derived policy.
+// JSON, priority); the compat blob carries the detected context window and
+// the policy derives from capabilities.
 
 func seedProvider(t *testing.T, s *Store, id string) {
 	t.Helper()
