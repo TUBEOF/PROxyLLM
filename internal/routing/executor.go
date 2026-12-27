@@ -141,6 +141,13 @@ type ExecutorConfig struct {
 	// only, which is what a caller without a model table gets.
 	ModelVisionLookup func(ctx context.Context, providerID, model string) (canSeeImages, known bool)
 
+	// QuotaWindow returns the reset time of one usage window from the
+	// account's usage snapshot; the window key is the snapshot's own
+	// ("session", "weekly"). A quota rejection with a provider-named window
+	// cools the account until it, instead of the hourly re-probe. Nil keeps
+	// the Retry-After/hourly behavior.
+	QuotaWindow func(providerID, window string) (time.Time, bool)
+
 	// now stamps attempt latencies; injectable for tests.
 	now func() time.Time
 }
@@ -162,6 +169,11 @@ const (
 	// defaultEmulationTotalBudget bounds the whole emulation loop for a request
 	// (see ExecutorConfig.EmulationTotalBudget).
 	defaultEmulationTotalBudget = 5 * time.Minute
+
+	// maxAnnouncedWait caps the one announced window the executor waits out
+	// after the chain is exhausted: a longer window is a quota refill, not a
+	// pause, and the request ends instead of parking for it.
+	maxAnnouncedWait = 30 * time.Second
 )
 
 // ErrChainExhausted is the terminal error when every attempt in the chain
@@ -343,6 +355,14 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 	gapOnly := true
 	attempted := 0
 
+	// Announced-wait bookkeeping: an account whose announced reset exceeds
+	// the retry budget is set aside and the walk moves on (below). When every
+	// attempt was such a rate-limit rejection and the chain ran out, the only
+	// remaining remedy is to wait out the shortest announced window once and
+	// ask that account again.
+	var announcedWaits []announcedWait
+	announcedOnly := true
+
 	for ci, entry := range chain {
 		if ci >= e.cfg.MaxProviders {
 			break
@@ -381,38 +401,49 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 				return resp, nil
 			}
 			lastErr = err
-			c := ClassifyError(err, PreStream)
+			c := ClassifyErrorFor(p, err, PreStream)
 			ex.record(c, err)
 			status, code, _ := AsUpstreamError(err)
 			trace.Failed(entry.ProviderID, c, status, code, latency)
 			e.reportFailureFor(entry.ProviderID, c, status)
-			e.reportQuota(entry.ProviderID, err, c)
+			e.reportQuota(p, entry.ProviderID, err, c)
 			if c.Class != ClassCapabilityGap {
 				gapOnly = false
 			}
 			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
 				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
 			}
+			reset := announcedReset(err)
+			if c.Class != ClassRateLimit || reset <= e.cfg.BackoffCeiling {
+				announcedOnly = false
+			}
 
 			switch c.Action {
 			case ActionTerminal:
 				return ir.Response{}, err
 			case ActionRetrySame:
-				// A retry is only worth making inside the time we are willing to
-				// wait. When the provider announces a window longer than that —
-				// a daily quota that replenishes tonight, not in a minute —
-				// retrying after our own ceiling would be a wasted round trip
-				// against an account we already know is out. Cool it for as long
-				// as it asked and move on.
-				if reset := announcedReset(err); reset > e.cfg.BackoffCeiling {
+				// An account set aside for an announced wait is a RATE-LIMIT
+				// fact only: a quota the upstream named a window for. A server
+				// error's Retry-After or a connection error carries no such
+				// commitment — those wait the backoff and retry the same
+				// provider within the per-provider limit, below.
+				//
+				// A retry is only worth making inside the time we are willing
+				// to wait. When the provider announces a window longer than
+				// that — a daily quota that replenishes tonight, not in a
+				// minute — retrying after our own ceiling would be a wasted
+				// round trip against an account we already know is out. Cool
+				// it for as long as it asked and move on.
+				if e.cfg.Health != nil && c.Class == ClassRateLimit && reset > e.cfg.BackoffCeiling {
 					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
 					trace.Retry(entry.ProviderID,
 						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
+					announcedWaits = append(announcedWaits, announcedWait{entry: entry, provider: p, wait: reset})
 					break
 				}
 				if attempt+1 < attempts {
 					pendingBackoff = e.retryDelay(err, attempt+1)
-					trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
+					trace.Retry(entry.ProviderID, string(c.Class)+": retry same provider within budget")
 					continue
 				}
 				// Budget spent: fail over.
@@ -423,6 +454,38 @@ func (e *Executor) walkChain(ctx context.Context, chain []ChainEntry, req ir.Req
 				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(c.Class))
 			}
 			break
+		}
+	}
+
+	// Announced-wait pass: every account was set aside by a rate-limit reset
+	// beyond the retry budget, so the chain ran out with nothing else to blame.
+	// The upstreams did name when they will serve again: wait out the shortest
+	// window and ask that account once. The bypass is this request's only
+	// remaining answer; a window past the cap is not paid at all. The account
+	// stays set aside for the window it announced — the bypass does not reopen
+	// it for future requests.
+	if announcedOnly && len(announcedWaits) > 0 {
+		if w := shortestAnnouncedWait(announcedWaits); w.wait <= maxAnnouncedWait {
+			if err := e.sleepAnnouncedWait(ctx, w.wait); err != nil {
+				return ir.Response{}, err
+			}
+			trace.Retry(w.entry.ProviderID, "announced wait honoured after the chain was exhausted")
+			trace.Attempt(w.entry.ProviderID, w.entry.Model)
+			started := e.cfg.now()
+			resp, err := w.provider.Complete(ctx, withModel(req, w.entry.Model))
+			latency := e.cfg.now().Sub(started).Milliseconds()
+			if err == nil {
+				// No success report: the bypass answered THIS request; it does
+				// not prove the account serves again before the window ends.
+				return resp, nil
+			}
+			lastErr = err
+			c := ClassifyErrorFor(w.provider, err, PreStream)
+			ex.record(c, err)
+			status, code, _ := AsUpstreamError(err)
+			trace.Failed(w.entry.ProviderID, c, status, code, latency)
+			e.reportFailureFor(w.entry.ProviderID, c, status)
+			e.reportQuota(w.provider, w.entry.ProviderID, err, c)
 		}
 	}
 
@@ -505,7 +568,9 @@ func (e *Executor) currentEmulator() Emulator {
 // non-nil streamErr corrects the premature dispatch success into a
 // breaker failure, because a mid-stream upstream failure is a real
 // signal about provider health even though the client-facing stream is
-// never retried. httpapi calls this after relaying the stream,
+// never retried. A nil streamErr from an account still inside an
+// announced quota window does not close that window: the stream is the
+// announced-wait bypass, not evidence that the account is back. httpapi calls this after relaying the stream,
 // with the provider resolved from the trace and the streamErr surfaced
 // by the relay (streamErr is *ir.UpstreamError, not a plain error,
 // because mid-stream failures surface as typed upstream errors).
@@ -514,6 +579,13 @@ func (e *Executor) ReportStreamOutcome(providerID string, streamErr *ir.Upstream
 		return
 	}
 	if streamErr == nil {
+		// An account still inside an announced quota window keeps that aside:
+		// a clean stream from it is the announced-wait bypass (whose dispatch
+		// success is deliberately not reported), and a concurrent request may
+		// have set the account aside after this one dispatched.
+		if e.cfg.Health != nil && !e.cfg.Health.State(providerID).QuotaUntil.IsZero() {
+			return
+		}
 		e.reportSuccess(providerID)
 		return
 	}
@@ -995,6 +1067,12 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 	gapOnly := true
 	attempted := 0
 
+	// Announced-wait bookkeeping: same contract as the complete path — an
+	// all-announced-wait exhaustion pays the shortest window once and
+	// re-queries that account before the first byte.
+	var announcedWaits []announcedWait
+	announcedOnly := true
+
 	for ci, entry := range chain {
 		if ci >= e.cfg.MaxProviders {
 			break
@@ -1036,17 +1114,21 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 				return ch, cancel, nil
 			}
 			lastErr = err
-			c := ClassifyError(err, PreStream)
+			c := ClassifyErrorFor(p, err, PreStream)
 			ex.record(c, err)
 			status, code, _ := AsUpstreamError(err)
 			trace.Failed(entry.ProviderID, c, status, code, latency)
 			e.reportFailureFor(entry.ProviderID, c, status)
-			e.reportQuota(entry.ProviderID, err, c)
+			e.reportQuota(p, entry.ProviderID, err, c)
 			if c.Class != ClassCapabilityGap {
 				gapOnly = false
 			}
 			if c.Class == ClassCapabilityGap && e.cfg.OnCapabilityGap != nil {
 				e.cfg.OnCapabilityGap(entry, len(req.ImageRefs()))
+			}
+			reset := announcedReset(err)
+			if c.Class != ClassRateLimit || reset <= e.cfg.BackoffCeiling {
+				announcedOnly = false
 			}
 
 			switch c.Action {
@@ -1072,21 +1154,21 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 				if cancel != nil {
 					cancel()
 				}
-				// A retry is only worth making inside the time we are willing to
-				// wait. When the provider announces a window longer than that —
-				// a daily quota that replenishes tonight, not in a minute —
-				// retrying after our own ceiling would be a wasted round trip
-				// against an account we already know is out. Cool it for as long
-				// as it asked and move on.
-				if reset := announcedReset(err); reset > e.cfg.BackoffCeiling {
+				// The complete path's rule: only a rate-limit rejection with an
+				// announced wait beyond the retry budget cools the account and
+				// moves on; a server error or a connection error waits the
+				// backoff and retries the same provider within the per-provider
+				// limit (below).
+				if e.cfg.Health != nil && c.Class == ClassRateLimit && reset > e.cfg.BackoffCeiling {
 					e.cfg.Health.ReportQuotaExhausted(entry.ProviderID, e.cfg.now().Add(reset))
 					trace.Retry(entry.ProviderID,
 						"announced reset "+reset.String()+" exceeds the retry budget: cooling the account")
+					announcedWaits = append(announcedWaits, announcedWait{entry: entry, provider: p, wait: reset})
 					break
 				}
 				if attempt+1 < attempts {
 					pendingBackoff = e.retryDelay(err, attempt+1)
-					trace.Retry(entry.ProviderID, "rate_limit: retry same provider within budget")
+					trace.Retry(entry.ProviderID, string(c.Class)+": retry same provider within budget")
 					continue
 				}
 				// Budget spent: fail over.
@@ -1095,6 +1177,40 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 				trace.Failover(entry.ProviderID, chain[ci+1].ProviderID, "chain failover after "+string(c.Class))
 			}
 			break
+		}
+	}
+
+	// Announced-wait pass (the complete path's rule, before the first byte):
+	// when nothing but announced resets beyond the retry budget set the chain
+	// aside, wait out the shortest window once and dispatch that account
+	// again. The failed dispatch delivered no event, so the client has seen
+	// nothing; the account stays set aside for the window it announced.
+	if announcedOnly && len(announcedWaits) > 0 {
+		if w := shortestAnnouncedWait(announcedWaits); w.wait <= maxAnnouncedWait {
+			if err := e.sleepAnnouncedWait(ctx, w.wait); err != nil {
+				return nil, func() {}, err
+			}
+			trace.Retry(w.entry.ProviderID, "announced wait honoured after the chain was exhausted")
+			trace.Attempt(w.entry.ProviderID, w.entry.Model)
+			started := e.cfg.now()
+			ch, cancel, err := w.provider.Stream(ctx, withModel(req, w.entry.Model))
+			latency := e.cfg.now().Sub(started).Milliseconds()
+			if err == nil {
+				// No dispatch success report: the bypass answered THIS request;
+				// it does not prove the account serves again before the window
+				// ends.
+				return ch, cancel, nil
+			}
+			if cancel != nil {
+				cancel()
+			}
+			lastErr = err
+			c := ClassifyErrorFor(w.provider, err, PreStream)
+			ex.record(c, err)
+			status, code, _ := AsUpstreamError(err)
+			trace.Failed(w.entry.ProviderID, c, status, code, latency)
+			e.reportFailureFor(w.entry.ProviderID, c, status)
+			e.reportQuota(w.provider, w.entry.ProviderID, err, c)
 		}
 	}
 
@@ -1114,6 +1230,47 @@ func (e *Executor) walkChainStream(ctx context.Context, chain []ChainEntry, req 
 	}
 	ex.last = lastErr
 	return nil, func() {}, ex
+}
+
+// announcedWait is one chain entry an announced reset set aside: the provider
+// to ask again, and the window it asked for.
+type announcedWait struct {
+	entry    ChainEntry
+	provider provider.Provider
+	wait     time.Duration
+}
+
+// shortestAnnouncedWait picks the account that will serve soonest. The request
+// pays exactly one announced window, so the shortest one adds the least
+// latency; an account that asked for a later window would only extend the
+// wait.
+func shortestAnnouncedWait(waits []announcedWait) announcedWait {
+	best := waits[0]
+	for _, w := range waits[1:] {
+		if w.wait < best.wait {
+			best = w
+		}
+	}
+	return best
+}
+
+// sleepAnnouncedWait waits out the one announced window honoured after the
+// chain is exhausted, with the retry backoff's ctx discipline: a client
+// disconnect or SIGTERM must stop it. An injected sleeper records the wait
+// instead of paying it.
+func (e *Executor) sleepAnnouncedWait(ctx context.Context, d time.Duration) error {
+	if !e.defaultRetrySleeper {
+		e.cfg.RetrySleeper(d)
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // announcedReset returns the reset window the upstream named, or zero when it
@@ -1181,9 +1338,10 @@ func (e *Executor) reportFailureFor(pid string, c Classification, status int) {
 
 // reportQuota marks a class-insufficient_quota rejection as a dedicated
 // account cooldown: the next request must not re-pay the
-// exhaustion; the account re-probes at the announced reset window (the
-// upstream Retry-After when carried) or hourly.
-func (e *Executor) reportQuota(pid string, err error, c Classification) {
+// exhaustion. The cooldown ends at the latest known deadline — the
+// upstream-announced reset window, or the account usage window the provider's
+// own wording names — and re-probes hourly when none is known.
+func (e *Executor) reportQuota(p provider.Provider, pid string, err error, c Classification) {
 	if e.cfg.Health == nil || c.Class != ClassInsufficientQuota {
 		return
 	}
@@ -1192,7 +1350,26 @@ func (e *Executor) reportQuota(pid string, err error, c Classification) {
 	if errors.As(err, &ue) && ue.RetryAfter > 0 {
 		until = e.cfg.now().Add(ue.RetryAfter)
 	}
+	if window, ok := quotaWindow(p, err); ok && e.cfg.QuotaWindow != nil {
+		if reset, known := e.cfg.QuotaWindow(pid, window); known && reset.After(until) {
+			until = reset
+		}
+	}
 	e.cfg.Health.ReportQuotaExhausted(pid, until)
+}
+
+// quotaWindow returns the usage window a provider's own report names as
+// exhausted, when the provider implements the optional surface.
+func quotaWindow(p provider.Provider, err error) (string, bool) {
+	q, ok := p.(provider.QuotaExhaustedReporter)
+	if !ok {
+		return "", false
+	}
+	var ue *provider.UpstreamError
+	if !errors.As(err, &ue) {
+		return "", false
+	}
+	return q.QuotaExhausted(ue)
 }
 
 // withModel stamps the chain entry's target model onto the request (the

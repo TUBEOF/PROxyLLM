@@ -60,6 +60,7 @@ func chainError(t *testing.T, entries []routing.ChainEntry, provs ...provider.Pr
 	}
 	e := routing.NewExecutor(routing.ExecutorConfig{
 		Registry:     reg,
+		Health:       routing.NewHealthTracker(),
 		RetrySleeper: func(time.Duration) {},
 	})
 	_, _, err := e.Execute(context.Background(), entries, ir.Request{Model: "m"})

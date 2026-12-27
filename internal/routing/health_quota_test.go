@@ -11,10 +11,14 @@ package routing_test
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/tubeof/proxyllm/internal/provider"
+	"github.com/tubeof/proxyllm/internal/provider/ollamacloud"
 	"github.com/tubeof/proxyllm/internal/routing"
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
@@ -121,5 +125,76 @@ func TestExecutor_QuotaMarksAccount(t *testing.T) {
 	}
 	if got := h.Reason("p1"); got != "quota_exhausted" {
 		t.Fatalf("reason = %q, want quota_exhausted", got)
+	}
+}
+
+// Ollama Cloud reports an exhausted usage window with the same 429 a full
+// request queue uses. The executor fails over at once (no same-provider
+// retry), cools the account until the window the usage snapshot names, and
+// the next request resolves without the account — no upstream contact.
+func TestExecutor_OllamaCloudUsageLimitCoolsAccount(t *testing.T) {
+	const usageLimit = "you have reached your session usage limit, upgrade for higher limits"
+	var upstreamCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":"`+usageLimit+`"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	cloud := ollamacloud.New("acc", srv.URL, "key", provider.Capabilities{})
+	backup := &scriptedProvider{id: "backup"}
+	reg := regOf(cloud, backup)
+
+	h := routing.NewHealthTracker()
+	base := time.Unix(1_700_000_000, 0)
+	h.SetClock(func() time.Time { return base })
+	reset := base.Add(2 * time.Hour)
+
+	e := routing.NewExecutor(routing.ExecutorConfig{
+		Registry:     reg,
+		Health:       h,
+		RetrySleeper: func(time.Duration) {},
+		QuotaWindow: func(providerID, window string) (time.Time, bool) {
+			if providerID == "acc" && window == "session" {
+				return reset, true
+			}
+			return time.Time{}, false
+		},
+	})
+	router := routing.NewRouter(routing.Config{
+		Rules: []routing.Rule{{MatchModel: "m", Chain: []string{"acc", "backup"}, Enabled: true}},
+	}, routing.WithRegistry(reg), routing.WithHealth(h))
+
+	chain, _, err := router.ResolveChainFor("m", provider.Capabilities{})
+	if err != nil || len(chain) != 2 {
+		t.Fatalf("initial chain = %v, %v; want [acc backup]", chain, err)
+	}
+	if _, _, err := e.Execute(context.Background(), chain, ir.Request{Model: "m"}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if upstreamCalls != 1 {
+		t.Errorf("upstream calls = %d, want 1: an exhausted usage window never earns a same-provider retry", upstreamCalls)
+	}
+	if backup.calls != 1 {
+		t.Errorf("backup attempts = %d, want 1: the chain fails over immediately", backup.calls)
+	}
+	if !h.Cooldown("acc") {
+		t.Fatal("account is not cooled after reporting an exhausted usage window")
+	}
+	if got := h.State("acc").QuotaUntil; !got.Equal(reset) {
+		t.Errorf("quota until = %v, want the session window reset %v", got, reset)
+	}
+
+	next, _, err := router.ResolveChainFor("m", provider.Capabilities{})
+	if err != nil {
+		t.Fatalf("second ResolveChainFor: %v", err)
+	}
+	if len(next) != 1 || next[0].ProviderID != "backup" {
+		t.Errorf("second chain = %v, want [backup]: the exhausted account must be set aside", next)
+	}
+	if upstreamCalls != 1 {
+		t.Errorf("upstream calls = %d after the second resolve, want 1", upstreamCalls)
 	}
 }

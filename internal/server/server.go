@@ -226,6 +226,10 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 		// rejected, and an image whose description is already cached can skip
 		// that round trip entirely.
 		ModelVisionLookup: modelVisionLookup(store),
+		// The quota cooldown ends at the usage window the upstream named
+		// (the account usage snapshot's reset), not at the hourly re-probe —
+		// an exhausted session is not going to serve before it resets.
+		QuotaWindow: accountUsageWindow(store),
 	})
 
 	// Client-facing surfaces behind client-key auth.

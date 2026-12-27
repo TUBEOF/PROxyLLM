@@ -32,7 +32,7 @@ func refusedErr() error {
 // A uniform 429, a capability gap, or a mixed chain must not qualify.
 func TestChainTransportFailure(t *testing.T) {
 	t.Run("uniform transport timeout", func(t *testing.T) {
-		p := &scriptedProvider{id: "p1", completeErrs: []error{headerTimeoutErr{}}}
+		p := &scriptedProvider{id: "p1", completeErrs: []error{headerTimeoutErr{}, headerTimeoutErr{}, headerTimeoutErr{}}}
 		e := newExecutor(t, p)
 		_, _, err := e.Execute(context.Background(), chain("p1"), ir.Request{Model: "m"})
 		timedOut, ok := routing.ChainTransportFailure(err)
@@ -42,7 +42,9 @@ func TestChainTransportFailure(t *testing.T) {
 	})
 
 	t.Run("uniform transport non-timeout", func(t *testing.T) {
-		p := &scriptedProvider{id: "p1", completeErrs: []error{errors.New("connection reset by peer")}}
+		p := &scriptedProvider{id: "p1", completeErrs: []error{
+			errors.New("connection reset by peer"), errors.New("connection reset by peer"), errors.New("connection reset by peer"),
+		}}
 		e := newExecutor(t, p)
 		_, _, err := e.Execute(context.Background(), chain("p1"), ir.Request{Model: "m"})
 		timedOut, ok := routing.ChainTransportFailure(err)
@@ -52,7 +54,7 @@ func TestChainTransportFailure(t *testing.T) {
 	})
 
 	t.Run("uniform network dial failure", func(t *testing.T) {
-		p := &scriptedProvider{id: "p1", completeErrs: []error{refusedErr()}}
+		p := &scriptedProvider{id: "p1", completeErrs: []error{refusedErr(), refusedErr(), refusedErr()}}
 		e := newExecutor(t, p)
 		_, _, err := e.Execute(context.Background(), chain("p1"), ir.Request{Model: "m"})
 		timedOut, ok := routing.ChainTransportFailure(err)
@@ -64,8 +66,10 @@ func TestChainTransportFailure(t *testing.T) {
 	t.Run("mixed chain does not qualify", func(t *testing.T) {
 		// Two providers: the first times out, the second answers 500. The
 		// classes differ, so the mixed-chain mapping owns the status.
-		first := &scriptedProvider{id: "p1", completeErrs: []error{headerTimeoutErr{}}}
-		second := &scriptedProvider{id: "p2", completeErrs: []error{upErr(500, "server_error")}}
+		first := &scriptedProvider{id: "p1", completeErrs: []error{headerTimeoutErr{}, headerTimeoutErr{}, headerTimeoutErr{}}}
+		second := &scriptedProvider{id: "p2", completeErrs: []error{
+			upErr(500, "server_error"), upErr(500, "server_error"), upErr(500, "server_error"),
+		}}
 		e := newExecutor(t, first, second)
 		_, _, err := e.Execute(context.Background(), chain("p1", "p2"), ir.Request{Model: "m"})
 		if _, ok := routing.ChainTransportFailure(err); ok {

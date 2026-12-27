@@ -473,8 +473,10 @@ func TestChatCompletions_MaxTokensClamp(t *testing.T) {
 
 // --- failover on the surface ---
 
-// 13. Failover: a two-provider chain where the first fails with 500 and
-// the second succeeds → the client sees 200 and both providers attempted.
+// 13. Failover: a two-entry chain where the first entry answers 500 until its
+// same-provider retry budget is spent; the second entry then serves → the
+// client sees 200 and the first entry saw the initial attempt plus the
+// retries.
 func TestChatCompletions_Failover(t *testing.T) {
 	e := newEnvWithRules(t, routing.Rule{
 		MatchModel: "gpt-5",
@@ -483,14 +485,16 @@ func TestChatCompletions_Failover(t *testing.T) {
 		Enabled:    true,
 	})
 	e.mock.Enqueue(mockFail(t, 500, `{"error":{"message":"boom","type":"server_error","code":null}}`))
+	e.mock.Enqueue(mockFail(t, 500, `{"error":{"message":"boom","type":"server_error","code":null}}`))
+	e.mock.Enqueue(mockFail(t, 500, `{"error":{"message":"boom","type":"server_error","code":null}}`))
 	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
 	status, body := e.post(t, "/v1/chat/completions", string(golden(t, "openai/chat-request.json")))
 	if status != http.StatusOK {
 		t.Fatalf("failover status = %d, want 200 (body %s)", status, body)
 	}
 	reqs := e.mock.Requests()
-	if len(reqs) != 2 {
-		t.Errorf("upstream attempts = %d, want 2 (primary failed, fallback served)", len(reqs))
+	if len(reqs) != 4 {
+		t.Errorf("upstream attempts = %d, want 4 (three attempts on the first entry, then the fallback)", len(reqs))
 	}
 }
 

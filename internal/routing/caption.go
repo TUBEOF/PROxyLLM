@@ -464,7 +464,7 @@ func (e *Executor) captionImage(ctx context.Context, models []ChainEntry, img ir
 			err = errors.New("the vision model returned no text")
 		}
 		lastErr = err
-		c := ClassifyError(err, PreStream)
+		c := ClassifyErrorFor(p, err, PreStream)
 		// OUR OWN timeout against a dead vision model is the provider's
 		// failure, not a client abort: the breaker has to learn it, or the
 		// walk pays the full timeout on every image request — the walk's
@@ -477,7 +477,7 @@ func (e *Executor) captionImage(ctx context.Context, models []ChainEntry, img ir
 		}
 		status, _, _ := AsUpstreamError(err)
 		e.reportFailureFor(entry.ProviderID, c, status)
-		e.reportQuota(entry.ProviderID, err, c)
+		e.reportQuota(p, entry.ProviderID, err, c)
 	}
 
 	if lastErr == nil {

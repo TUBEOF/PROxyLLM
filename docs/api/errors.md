@@ -69,43 +69,59 @@ cooldown and its reason.
 | `401` | Missing or invalid API key | no |
 | `403` | Key present but not permitted (key scope) | no |
 | `404` | No route for the model (see above) | no |
-| `429` | Upstream rate limit, relayed with `Retry-After` | yes, after the delay |
+| `429` | Upstream rate limit or an exhausted usage window, relayed with the upstream's `Retry-After` when it announced one | yes, after the delay |
 | `499` | The client closed the request — a log marker, never sent to a client | — |
 | `502` | Transport failure to every attempted provider, or a chain whose failures differed | yes |
 | `503` | OpenAI surfaces: all providers in cooldown | yes |
 | `504` | A dispatch attempt ran out of time (response-header wall), or the request's own budget expired (emulation loop budget, client-side deadline) | yes |
 | `529` | Anthropic surface: all providers in cooldown | yes |
 
+## Announced waits
+
+A request that ends because an upstream announced a wait carries that wait on
+the surfaces whose reference documents one: `Retry-After`, in whole seconds
+rounded up and at least one, on the Anthropic and OpenAI surfaces. It is the
+wait the upstream reported — not the routing backoff ceiling — and it rides the
+response also when the 429 arrived through an exhausted chain. The Ollama
+error reference documents a `Retry-After` header on a 429 response — wait its
+seconds before the next request — so a 429 from the Ollama endpoints carries
+that header when the upstream announced one, and the error body stays the
+documented `{"error":"…"}` string on `/api/chat`.
+
 ## Failure classification
 
-Every upstream failure is classified once, and the classification decides
-what happens next. The classes are visible in the `route_trace` per attempt.
+Every upstream failure is classified once — the body error code first, the
+HTTP status second — and the class decides what happens next. The class is
+recorded per attempt in the `route_trace`.
 
-**Fails over to the next chain entry** — the request is valid, another
-target can serve it:
+| Class | Meaning | Reaction |
+|---|---|---|
+| `rate_limit` | 429, or the body code `rate_limit_exceeded` | Retry the same provider with backoff, honoring `Retry-After`; fail over when the retry budget is spent. An announced wait beyond the backoff ceiling sets the account aside for that window and fails over at once. |
+| `server_error` | 408, 5xx, 529, the body code `server_error`, or a status the classifier cannot place | Retry the same provider with backoff; fail over when the retry budget is spent. An unplaceable status fails over at once. |
+| `transport` | No HTTP response although the request was sent — the connection failed or a deadline expired | Retry the same provider; fail over when the retry budget is spent. |
+| `network` | The request never reached the provider — the dial, the name lookup or the TLS handshake failed | A failed dial retries the same provider, then fails over; a name that does not resolve or a certificate the client rejects fails over at once. |
+| `insufficient_quota` | The account is out of credit, or a usage window is exhausted — the body code `insufficient_quota`, or a provider's own wording (Ollama Cloud, below) | Fail over at once, with no same-provider retry. The account is set aside until the latest known deadline — an announced wait or the named usage window's reset — and re-probed hourly when none is known. |
+| `capability_gap` | A 400 whose body code or message names an unsupported input modality (an image sent to a text-only model) | Fail over; when the whole chain failed this way, the vision fallbacks are consulted ([the vision rescue](../routing-and-fallbacks.md#the-vision-rescue)). |
+| `context_window_exceeded` | A 400 whose body code or message says the input exceeds the model's window | Fail over; checked after the modality tier, so a rejection naming both stays a capability gap. |
+| `client_error` | Any remaining 4xx (400/401/403/404/422, …) that carries no recognized body code | Terminal: the request or its credentials are invalid at any provider. A 401/403 also counts toward the breaker. |
+| `content_filter` | The body code `content_filter` or `content_policy_violation` | Terminal, and never failed over: another provider would either reproduce the refusal or answer around a policy the operator opted into. |
+| `client_abort` | The client disconnected, or a budget of ours ran out | Terminal; never evidence about the provider, so it never cools an account. |
+| any class, mid-stream | The failure happened after the first streamed block | Terminal: that dispatch is never retried and the provider is never swapped. |
 
-- `capability_gap` — the target cannot take an input modality (an image
-  sent to a text-only model). Recognized from a body code
-  (`unsupported_content`, `image_not_supported`) or the message text; only
-  on a 400, so a 404 that mentions "image" stays a routing problem.
-- `context_window_exceeded` — the input is larger than the target's
-  window. Vendors word this in prose, in mutually different phrasings, so
-  the matcher reads both the body code (`context_length_exceeded`) and a
-  collected set of vendor wordings. Checked *after* the modality tier: a
-  vision-less model that also overflows stays a capability gap, because the
-  modality is what an operator configured a fallback for.
-- `server_error` — 5xx, 529, 408, and statuses a provider cannot explain.
-- `transport` — the connection failed, or a deadline expired mid-request.
-- `insufficient_quota` — the account is out of credit; it gets its own
-  longer cooldown.
+The retry budget (`MaxRetriesPerProvider`), its backoff ceiling
+(`BackoffCeiling`), the announced-wait handling and the last-resort wait are
+described under [failover semantics](../routing-and-fallbacks.md#failover-semantics).
 
-**Retries the same provider** — `rate_limit`, honoring `Retry-After`
-capped by the backoff ceiling.
+## Ollama Cloud 429: a full queue or an exhausted window
 
-**Terminal** — the client must change the request: `content_filter` /
-`content_policy_violation`, and any 400/401/403/404/422 that carries no
-recognizable body code. A terminal failure ends the request with the
-upstream's status; the chain does not keep spending on it.
+Ollama Cloud answers both conditions with a 429, and the body wording is the
+only signal that separates them. The reading belongs to that provider type
+alone; the same body from another provider stays a rate limit.
+
+| Body wording | Meaning | Reaction |
+|---|---|---|
+| `too many concurrent requests` | The account's request queue is full; the responses report a wait of 10–20 seconds. | `rate_limit`: retry the same provider within the retry budget, honoring the announced wait; a wait beyond the ceiling sets the account aside for it and fails over. |
+| `session usage limit`, `weekly usage limit`, `upgrade for higher limits` | An account usage window is exhausted; the wording names the `session` or `weekly` window, or none. | `insufficient_quota`: no same-provider retry; fail over at once. The account is set aside until the named window's reset in the account usage snapshot (or the later of it and an announced wait); without a known reset it is re-probed hourly. |
 
 ## Streaming failures
 

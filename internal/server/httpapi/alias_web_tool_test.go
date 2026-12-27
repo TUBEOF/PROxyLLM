@@ -187,8 +187,9 @@ func TestRowBackedWebToolRequestRoutesAndEmulates(t *testing.T) {
 }
 
 // An alias resolves ONTO the configured routing rule, so the rule's fallback
-// chain is the alias request's chain: the first account answers 500, the second
-// serves — and the trace names both (failovers are never silent).
+// chain is the alias request's chain: the first account answers 500 until its
+// retry budget is spent, the second serves — and the trace names both
+// (failovers are never silent).
 func TestAliasedWebToolRequestHonoursTheConfiguredChain(t *testing.T) {
 	e := newAliasWebToolEnv(t, routing.Rule{
 		MatchModel: "ollama-cloud/m",
@@ -198,6 +199,8 @@ func TestAliasedWebToolRequestHonoursTheConfiguredChain(t *testing.T) {
 	})
 	e.mock.Enqueue(
 		mockprovider.NewScript().Fail(500, "upstream exploded", ""),
+		mockprovider.NewScript().Fail(500, "upstream exploded", ""),
+		mockprovider.NewScript().Fail(500, "upstream exploded", ""),
 		mockprovider.NewScript().JSONResponse(200, `{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, nil),
 	)
 
@@ -206,8 +209,8 @@ func TestAliasedWebToolRequestHonoursTheConfiguredChain(t *testing.T) {
 		t.Fatalf("status = %d, body %s (the alias request must ride the rule's chain)", status, body)
 	}
 	reqs := e.mock.Requests()
-	if len(reqs) != 2 {
-		t.Fatalf("upstream attempts = %d, want 2 (failover to the chain's second entry)", len(reqs))
+	if len(reqs) != 4 {
+		t.Fatalf("upstream attempts = %d, want 4 (three on the first entry, then the chain's second entry)", len(reqs))
 	}
 	logs, err := e.store.ListRequestLogs(context.Background(), 5)
 	if err != nil || len(logs) != 1 {

@@ -88,7 +88,9 @@ const (
 	// ErrorOpenAI is `{"error":{"message":..,"type":..,"code":..}}`.
 	ErrorOpenAI ErrorShape = "openai"
 
-	// ErrorOllama is `{"error":"message"}` — plain string, no typed codes.
+	// ErrorOllama is the Ollama error body in either documented shape: the
+	// plain `{"error":"message"}` string or the compatible endpoints'
+	// structured object (error.message/error.type/error.code).
 	ErrorOllama ErrorShape = "ollama"
 )
 
@@ -452,11 +454,33 @@ func (c *Client) mapError(resp *http.Response) *provider.UpstreamError {
 	}
 	switch c.ErrorShape {
 	case ErrorOllama:
+		// The Ollama reference documents both shapes on the compatible
+		// endpoints: the plain local-server string `{"error":"…"}` and the
+		// structured object of the OpenAI/Anthropic-compatible surfaces
+		// (`error.message`, `error.type`) — clients handle both
+		// (docs.ollama.com/api/errors, accessed 2026-12-26). The object's
+		// error.code is the tier routing classifies on, so it must decode.
 		var w struct {
-			Error string `json:"error"`
+			Error json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal(raw, &w) == nil && w.Error != "" {
-			up.Message = w.Error
+		if json.Unmarshal(raw, &w) == nil && len(w.Error) > 0 {
+			var text string
+			if json.Unmarshal(w.Error, &text) == nil {
+				up.Message = text
+			} else {
+				var obj struct {
+					Message string `json:"message"`
+					Type    string `json:"type"`
+					Code    any    `json:"code"` // string or null in the wild
+				}
+				if json.Unmarshal(w.Error, &obj) == nil {
+					up.Message = obj.Message
+					up.Type = obj.Type
+					if s, ok := obj.Code.(string); ok {
+						up.Code = s
+					}
+				}
+			}
 		}
 	default: // ErrorOpenAI
 		var w struct {

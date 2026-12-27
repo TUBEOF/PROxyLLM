@@ -42,12 +42,12 @@ func TestExecutor_CapabilityGapsDoNotOpenTheBreaker(t *testing.T) {
 	}
 
 	// Control: the failure classes that DO say something about the provider
-	// still open the breaker.
-	down := &recordingProvider{id: "down", errs: []error{
-		&provider.UpstreamError{HTTPStatus: http.StatusBadGateway, Message: "upstream exploded"},
-		&provider.UpstreamError{HTTPStatus: http.StatusBadGateway, Message: "upstream exploded"},
-		&provider.UpstreamError{HTTPStatus: http.StatusBadGateway, Message: "upstream exploded"},
-	}}
+	// still open the breaker. A 502 retries the same provider first, so each
+	// walk spends 1+MaxRetriesPerProvider attempts.
+	down := &recordingProvider{id: "down"}
+	for i := 0; i < 9; i++ {
+		down.errs = append(down.errs, &provider.UpstreamError{HTTPStatus: http.StatusBadGateway, Message: "upstream exploded"})
+	}
 	e2 := routing.NewExecutor(routing.ExecutorConfig{
 		Registry:     regOf(down),
 		Health:       health,
