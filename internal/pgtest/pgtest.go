@@ -11,12 +11,14 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
 )
 
@@ -65,19 +67,36 @@ func NewSchema(baseURL string) (schema, dsn string, err error) {
 }
 
 // DropSchema removes schema and everything in it.
-func DropSchema(baseURL, schema string) error {
+//
+// The DROP retries on a deadlock (SQLSTATE 40P01): parallel test binaries
+// drop their own schemas against one database, and CASCADE's catalog walk
+// can interlock with another binary's DROP — the loser's statement is
+// rolled back whole, so the retry is simply the same DROP again.
+func DropSchema(baseURL, schema string) (err error) {
 	db, err := sql.Open("pgx", baseURL)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := db.ExecContext(ctx, `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`); err != nil {
+	for attempt := 0; attempt < 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_, err = db.ExecContext(ctx, `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgDeadlockCode && attempt < 2 {
+			time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+			continue
+		}
 		return fmt.Errorf("pgtest: drop schema %s: %w", schema, err)
 	}
-	return nil
+	return fmt.Errorf("pgtest: drop schema %s: exhausted retries", schema)
 }
+
+// pgDeadlockCode is PostgreSQL's deadlock-detected state (SQLSTATE 40P01).
+const pgDeadlockCode = "40P01"
 
 // URL returns a DSN for a fresh schema and registers its removal with t. A
 // missing or unreachable database fails the test: the suite must never pass
