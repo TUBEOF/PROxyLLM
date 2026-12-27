@@ -29,9 +29,10 @@ database — there is no upgrade path from an earlier version to carry.
 
 **SemVer, with the version owned by the maintainer's tag.**
 
-- Numbering starts at `v0.1.0` and rises without suffixes; the beta state is
-  carried only by GitHub's prerelease marking. Every existing version before
-  this scheme is dropped.
+- Numbering continues at `v3.0.0` and rises without suffixes; the beta state
+  is carried only by GitHub's prerelease marking. Releases before the beta
+  line (`v1.x`, `v2.x`) stay as archived history and receive no further
+  updates.
 - Major for a breaking wire, configuration, provider-type or client-surface
   change; minor for features; patch for fixes. A breaking change takes the
   next major number, and a number is never reused.
