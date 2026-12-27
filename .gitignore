@@ -26,6 +26,7 @@ coverage.txt
 # Node / WebUI
 node_modules/
 webui/node_modules/
+webui/data/
 # dist is a build artifact EXCEPT the committed placeholder index.html —
 # the go:embed directive in webui/embed.go requires the directory to
 # exist with at least one embeddable file, so a fresh clone builds
@@ -64,6 +65,9 @@ webui/e2e/fixturesrv-bin.exe
 webui/e2e/artifacts/
 webui/e2e/artifacts-empty/
 webui/e2e/artifacts-assertions/
+webui/e2e/.artifacts/
+webui/e2e/.artifacts-empty/
+webui/e2e/.artifacts-assertions/
 webui/e2e/run-logs/
 webui/playwright-report/
 # Go build outputs at the repo root: the .exe line was not enough —
