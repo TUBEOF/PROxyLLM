@@ -608,6 +608,50 @@ func TestPostCustomProvider_ParallelSameTagStoresOneRow(t *testing.T) {
 	}
 }
 
+// The check and the write behind a saved tag must be one step on the generic
+// provider route too: sixteen parallel PUT /api/admin/providers/{id} saves
+// that each create a provider with the same tag land exactly one row, the
+// rest refuse cleanly. A read-side check before a separate write stored all
+// sixteen.
+func TestPutProvider_ParallelSameTagStoresOneRow(t *testing.T) {
+	e := newAdminEnv(t)
+	s := e.bootstrap(t, "admin")
+
+	const n = 16
+	results := make([]int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body := fmt.Sprintf(`{"type":"custom-openai","name":"Same %d",`+
+				`"config":{"base_url":"https://api.openai.com/v1","tag":"same"}}`, i)
+			w := e.authedCall(t, http.MethodPut, fmt.Sprintf("/api/admin/providers/prv-%d", i), body, s)
+			results[i] = w.Code
+		}(i)
+	}
+	wg.Wait()
+
+	for _, code := range results {
+		if code != http.StatusOK && code != http.StatusBadRequest {
+			t.Errorf("parallel save answered %d, want 200 or a clean 4xx refusal", code)
+		}
+	}
+	rows, err := e.st.ListProvidersByProviderType(context.Background(), ProviderTypeCustomOpenAI)
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	stored := 0
+	for _, row := range rows {
+		if providerConfigOf(row).Tag == "same" {
+			stored++
+		}
+	}
+	if stored != 1 {
+		t.Fatalf("parallel same-tag saves stored %d rows with the tag, want exactly 1", stored)
+	}
+}
+
 // A custom provider is a group of rows sharing a tag; a hand-entered model
 // row belongs to the provider, not to the key row it was entered on.
 // Deleting one key of a group keeps the group's model rows — they move to a

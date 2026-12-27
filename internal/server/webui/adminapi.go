@@ -627,8 +627,9 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 	// fixed-type tags, other custom providers' tags, additional names of
 	// other providers — for the tag and, equally, for a submitted
 	// additional-names list.
+	var exempt map[string]bool
 	if req.Type == ProviderTypeCustomOpenAI {
-		exempt := map[string]bool{}
+		exempt = map[string]bool{}
 		if err == nil {
 			if group, gerr := a.customProviderGroup(r.Context(), *existing); gerr == nil {
 				for _, member := range group {
@@ -659,7 +660,30 @@ func (a *AdminAPI) putProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, usageCookieRefusal)
 		return
 	}
-	if err := a.store.PutProvider(r.Context(), storage.Provider{
+	if req.Type == ProviderTypeCustomOpenAI {
+		// The write reserves the tag in the same transaction: a read-side
+		// check and a separate write race — two parallel saves of the same
+		// tag both pass the check and then both store a row.
+		// PutProviderTagExclusive re-runs the tag scan under one transaction,
+		// so the loser gets ErrConflict; the pre-checks above are kept for
+		// the readable refusals (fixed tags, additional names) they answer
+		// read-side.
+		if werr := a.store.PutProviderTagExclusive(r.Context(), storage.Provider{
+			ID:     id,
+			Type:   req.Type,
+			Name:   req.Name,
+			Config: own,
+		}, exempt); werr != nil {
+			if errors.Is(werr, storage.ErrConflict) {
+				// A late conflict is the read-side check's refusal arriving
+				// after the race: answer with the same 400.
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("tag %q is already used by another custom provider", cfg.Tag))
+				return
+			}
+			writeStoreError(w, werr)
+			return
+		}
+	} else if err := a.store.PutProvider(r.Context(), storage.Provider{
 		ID:     id,
 		Type:   req.Type,
 		Name:   req.Name,
