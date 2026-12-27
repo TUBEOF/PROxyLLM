@@ -2,10 +2,10 @@ package routing
 
 // Per-account circuit and account-attributed trace events.
 //
-// Spec: a web-tool account that is down or misconfigured used to be retried
-// FIRST on every call, paying its failure (up to the call budget) before the
-// walk moved on — so one bad account slowed every request, and the log could not
-// say which account had been asked.
+// Spec: without the circuit a web-tool account that is down or misconfigured
+// is retried FIRST on every call, paying its failure (up to the call budget)
+// before the walk moves on — so one bad account slows every request, and the
+// log cannot say which account had been asked.
 //
 // In-package so the cooldown clock is injectable: a test against a 30 s wall
 // wait would be a test nobody runs.

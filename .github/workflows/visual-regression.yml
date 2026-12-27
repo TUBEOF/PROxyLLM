@@ -1,22 +1,23 @@
 # Visual regression, split out of ci.yml (2026-10-10).
 #
-# Two phases in one job, deliberately different in severity:
+# Two phases in one job, both blocking:
 #
-#   1. assertions (design rules + log behaviour) — deterministic, no baselines,
-#      BLOCKING. A failure here is a real defect.
+#   1. assertions (design rules + log behaviour) — deterministic, no baselines.
+#      A failure here is a real defect.
 #   2. screenshot comparison (routes + empty states) — environment-sensitive
-#      (font rendering, antialiasing, browser/OS version), so it only REPORTS:
-#      the diff images are uploaded as an artifact and a sticky PR comment
-#      carries the outcome, and the job still exits 0.
+#      (font rendering, antialiasing, browser/OS version), so a difference
+#      fails the job: the diff images are uploaded as an artifact and a sticky
+#      PR comment carries the outcome. A deliberate design change refreshes the
+#      baselines with update-visual-baselines.yml, never by hand.
 #
 # Why the split: the comparison used to run unconditionally on every PR, so a
 # Dependabot or docs PR went red for a rendering difference it could not have
 # caused — and refreshing the baseline PNGs needed a manual main-only workflow
 # whose GITHUB_TOKEN push cannot re-trigger CI, so a maintainer had to push a
-# throwaway empty commit. Neither is needed now: this workflow is path-filtered,
-# the comparison never blocks, and update-visual-baselines.yml re-dispatches CI
-# explicitly. Baselines are still captured in CI only, never locally (ADR-006
-# V-3/V-4) — OS rendering differences would poison them.
+# throwaway empty commit. Neither is needed now: this workflow is path-filtered
+# and update-visual-baselines.yml re-dispatches CI explicitly. Baselines are
+# still captured in CI only, never locally (ADR-006 V-3/V-4) — OS rendering
+# differences would poison them.
 
 name: visual-regression
 
@@ -91,10 +92,11 @@ jobs:
       - name: build fixture server
         run: go build -o webui/e2e/fixturesrv-bin ./webui/e2e/fixturesrv
 
-      # The artifact directory must exist before any test runs, so a run that
-      # dies early still uploads its results file, not nothing.
+      # The artifact directories must exist before any test runs, so a run that
+      # dies early still uploads its results file, not nothing. The logs live
+      # outside Playwright's outputDir, which the runner empties on every start.
       - name: prepare artifact directories
-        run: mkdir -p webui/e2e/.artifacts webui/e2e/.artifacts-empty
+        run: mkdir -p webui/e2e/artifacts webui/e2e/artifacts-empty webui/e2e/run-logs
 
       # Phase 1 — BLOCKING. Assertions only: computed styles and behaviour, no
       # baseline PNGs, so a rendering-environment change cannot fail it. Every
@@ -108,7 +110,7 @@ jobs:
         run: |
           set -o pipefail
           npx playwright test -c playwright.config.ts e2e/design-rules.spec.ts e2e/log-childops.spec.ts e2e/provider-type-form.spec.ts e2e/models-page.spec.ts e2e/quota-page.spec.ts e2e/setup.spec.ts e2e/polish.spec.ts e2e/keys-page.spec.ts e2e/connect-page.spec.ts \
-            2>&1 | tee e2e/.artifacts/results-assertions.txt
+            2>&1 | tee e2e/run-logs/results-assertions.txt
 
       # Every spec must be referenced by some step above or below; a new file
       # that nobody lists otherwise sits in the tree and never runs.
@@ -119,10 +121,12 @@ jobs:
               || { echo "::error::$f is not run by any workflow step"; exit 1; }
           done
 
-      # Phase 2 — REPORTING ONLY. Exit codes are captured and OR'd, the step
-      # always succeeds, and the outcome travels in a step output. Not
-      # continue-on-error: that leaves the step visually failed in some views.
-      - name: screenshot comparison (report only)
+      # Phase 2 — BLOCKING. Both runs execute and their exit codes are OR'd,
+      # so a failure in one suite does not hide the other's result; the step
+      # then exits with the collected code and fails the job. The outcome also
+      # travels in a step output for the sticky comment below. `if: always()`
+      # keeps a failed assertion step above from skipping the comparison.
+      - name: screenshot comparison
         id: visual
         if: always()
         shell: bash
@@ -130,26 +134,47 @@ jobs:
         run: |
           set +e
           set -o pipefail
-          mkdir -p e2e/.artifacts e2e/.artifacts-empty
-          npx playwright test -c playwright.config.ts e2e/routes.spec.ts 2>&1 | tee e2e/.artifacts/results-visual.txt
+          mkdir -p e2e/artifacts e2e/artifacts-empty e2e/run-logs
+          npx playwright test -c playwright.config.ts e2e/routes.spec.ts 2>&1 | tee e2e/run-logs/results-visual.txt
           seeded=$?
-          npx playwright test -c playwright.empty.config.ts 2>&1 | tee e2e/.artifacts-empty/results-visual-empty.txt
+          npx playwright test -c playwright.empty.config.ts 2>&1 | tee e2e/run-logs/results-visual-empty.txt
           empty=$?
           code=$(( seeded | empty ))
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-          echo "::notice::visual comparison exit code $code — report only, see the visual-regression-diff artifact"
-          exit 0
+          echo "::notice::visual comparison exit code $code — a non-zero code fails this check, see the visual-regression-diff artifact"
+          exit $code
 
+      # A failed comparison must carry its evidence. The run logs always
+      # exist, so the upload step's if-no-files-found rule cannot notice a
+      # failure whose diff images Playwright never wrote (a broken browser
+      # install, a crash before the screenshots): fail loudly instead of
+      # shipping an artifact with logs and no images.
+      - name: reported differences carry no diff image
+        if: always() && steps.visual.outputs.exit_code != '0'
+        env:
+          EXIT_CODE: ${{ steps.visual.outputs.exit_code }}
+        run: |
+          if ! find webui/e2e/artifacts webui/e2e/artifacts-empty -type f \( -name '*.png' -o -name '*.jpg' \) -print -quit | grep -q .; then
+            echo "::error::comparison exit code ${EXIT_CODE}, but webui/e2e/artifacts holds no diff image — the artifact has only the run logs; read them for the failure cause"
+            exit 1
+          fi
+
+      # Directory names carry no leading dot: upload-artifact skips hidden
+      # paths. run-logs sits outside Playwright's outputDir, which the runner
+      # empties at the start of every run, so a clean run still uploads its
+      # protocol files. No files at all fails the upload instead of warning,
+      # and artifacts are kept for 30 days.
       - name: upload diff artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: visual-regression-diff
           path: |
-            webui/e2e/.artifacts
-            webui/e2e/.artifacts-empty
-          retention-days: 7
-          if-no-files-found: warn
+            webui/e2e/artifacts
+            webui/e2e/artifacts-empty
+            webui/e2e/run-logs
+          retention-days: 30
+          if-no-files-found: error
 
       # One sticky comment per PR: the marker is looked up and that comment is
       # PATCHed, so a PR with twenty pushes keeps one comment, not twenty. The
@@ -174,7 +199,7 @@ jobs:
                   artifact_note="" ;;
             "0")  verdict="no differences"
                   artifact_note="Download the \`visual-regression-diff\` artifact from [this run](${RUN_URL}) for the actual/expected/diff images." ;;
-            *)    verdict="differences detected — report only, this does not fail the check"
+            *)    verdict="differences detected — this fails the check"
                   artifact_note="Download the \`visual-regression-diff\` artifact from [this run](${RUN_URL}) for the actual/expected/diff images." ;;
           esac
           body=$(cat <<EOF

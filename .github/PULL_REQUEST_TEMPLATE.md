@@ -1,6 +1,23 @@
-## Summary
+## Problem
 
-<!-- What does this PR do, and why? -->
+<!-- Which defect does this change close? -->
+
+## Change
+
+<!-- What does the change do to close the problem? -->
+
+## Verification
+
+<!-- Evidence that tests were written first and failed before the fix:
+     paste the red output (or describe the red run), then the green run. -->
+
+- [ ] Tests written from spec/fixture, not from implementation behavior
+- [ ] Red run shown
+- [ ] Green run: `go test -race ./cmd/... ./internal/... ./webui` output pasted
+
+## Limits
+
+<!-- What does the change deliberately not do? Delete the section when none. -->
 
 ## Spec provenance
 
@@ -9,15 +26,6 @@
      relevant line if non-obvious. -->
 
 - Fixture/doc:
-
-## Test plan (RED-GREEN)
-
-<!-- Evidence that tests were written first and failed before the fix:
-     paste the red output (or describe the red run), then the green run. -->
-
-- [ ] Tests written from spec/fixture, not from implementation behavior
-- [ ] Red run shown
-- [ ] Green run: `go test -race ./cmd/... ./internal/... ./webui` output pasted
 
 ## Review quality gates
 

@@ -1,9 +1,9 @@
 package httpapi
 
 // The 529/503 overload answer must name the cooldown it is: a circuit-breaker
-// trip and an upstream quota/rate-limit window previously shared one message
-// that always claimed "circuit breaker". The typed facts also drive
-// Retry-After so a client can wait out the earliest recovery.
+// trip and an upstream quota/rate-limit window are different causes, each
+// with its own message. The typed facts also drive Retry-After so a client
+// can wait out the earliest recovery.
 
 import (
 	"errors"

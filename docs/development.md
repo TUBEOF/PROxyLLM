@@ -113,6 +113,14 @@ Streaming changes get a race run, and the streaming harness drives scripted
 SSE — fragmented deltas, interleaved tool calls, pings, mid-stream errors,
 unknown event types — through the real HTTP path rather than a mock of it.
 
+### Re-running checks
+
+A failed run is restarted from its page in the Actions UI with **Re-run
+failed jobs** or **Re-run all jobs**, or with `gh run rerun <run-id>` when
+the run exists. If a head has no run at all — GitHub did not deliver its
+`pull_request` event — close and reopen the pull request, or push the head
+again.
+
 ## WebUI development
 
 ```bash

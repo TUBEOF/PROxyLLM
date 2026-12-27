@@ -19,7 +19,7 @@ export default defineConfig({
   // The empty-state specs live in e2e/empty but belong to the separate
   // playwright.empty.config.ts run (different port, -seed=false server).
   testIgnore: '**/empty/**',
-  outputDir: './e2e/.artifacts',
+  outputDir: './e2e/artifacts',
   timeout: 30_000,
   expect: {
     // V-1: screenshots must match within 0.1% of pixels.

@@ -32,9 +32,6 @@ webui/dist/*
 go.work
 go.work.sum
 
-# Agent tooling — local working files, never part of the project.
-.aider.chat.history.md
-.aider.input.history
 # Project skills ship with the repo in .agents/skills/ (the cross-harness
 # Agent Skills path). .claude/skills/ holds only symlinks to those directories
 # so Claude Code discovers the same files; nothing there is a second copy.
@@ -59,8 +56,9 @@ Thumbs.db
 # Playwright fixture-server binary + test artifacts (built in CI / locally)
 webui/e2e/fixturesrv-bin
 webui/e2e/fixturesrv-bin.exe
-webui/e2e/.artifacts/
-webui/e2e/.artifacts-empty/
+webui/e2e/artifacts/
+webui/e2e/artifacts-empty/
+webui/e2e/run-logs/
 webui/playwright-report/
 # Go build outputs at the repo root: the .exe line was not enough —
 # `go build ./webui/e2e/fixturesrv` from the root produced /fixturesrv,

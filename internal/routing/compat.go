@@ -494,7 +494,7 @@ func applyEmulation(c Compat, req ir.Request, trace *Trace) ir.Request {
 	// original name, and the emulation loop claims those too — never silent.
 	var claimedAliases map[string]string
 	// A forced tool_choice must follow the rename: a request that forces a
-	// tool the proxy no longer sends (or sends under a family name) gets a
+	// tool the proxy does not send (or sends under a family name) gets a
 	// dangling name, and a strict upstream answers a tool-not-found 400.
 	choiceRewritten := false
 	// Families the request already speaks natively or emulated: a client tool

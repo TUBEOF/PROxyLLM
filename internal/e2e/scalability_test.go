@@ -3,18 +3,17 @@ package e2e
 // Scalability. Two claims, chosen so they do not depend on which
 // machine runs them:
 //
-//  1. Authentication no longer costs a KDF per request. An ABSOLUTE latency
-//     ceiling re-measures the host (the existing budget test already documents
-//     how far a shared runner drifts); the machine-independent claim is the GAP
-//     between the auth-on path and the auth-off path. With Argon2id (19 MiB,
-//     t=2) that gap WAS the KDF, so this is the RED-GREEN for replacing it with
-//     a keyed MAC.
+//  1. Authentication costs no KDF per request. An ABSOLUTE latency ceiling
+//     re-measures the host (the existing budget test already documents how far
+//     a shared runner drifts); the machine-independent claim is the GAP between
+//     the auth-on path and the auth-off path. Argon2id (19 MiB, t=2) would put
+//     the KDF in that gap; a keyed MAC does not.
 //
 //  2. Concurrent requests stay CORRECT with a connection pool. Every request
-//     answers, every one persists its row, none fails. That is what grounds
-//     raising the store's connection limit from one; a p99 measured here would
-//     be this box's noise, not the proxy's behaviour, so the assertions are
-//     correctness and the timings are logged.
+//     answers, every one persists its row, none fails. That is what grounds a
+//     store connection limit above one; a p99 measured here would be this
+//     box's noise, not the proxy's behaviour, so the assertions are correctness
+//     and the timings are logged.
 
 import (
 	"bytes"

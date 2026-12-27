@@ -112,7 +112,7 @@ func (s *slowEmulator) Fetch(_ context.Context, _ string, _ ir.ServerToolConfig)
 	return &ir.WebFetchContent{URL: "https://go.dev/", Data: "page"}, nil
 }
 
-// The loop's own budget: with slow tool calls the model can no longer run to the
+// The loop's own budget: with slow tool calls the model cannot run to the
 // round cap (32 × the call latency) — the request ends at the deadline with what
 // the tools answered so far.
 func TestExecute_EmulationLoopIsBoundedByItsTotalBudget(t *testing.T) {
