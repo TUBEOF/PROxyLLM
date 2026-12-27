@@ -25,7 +25,10 @@ const maxOpenConns = 4
 
 // Store wraps the SQLite database handle and provides typed accessors.
 type Store struct {
-	db       *sql.DB
+	db *sql.DB
+	// dataDir is the directory holding the database: the server's writable
+	// state, where operator uploads (provider logos) live as well.
+	dataDir  string
 	envelope atomic.Pointer[Envelope]
 
 	// keyHasher hashes client keys (see keyhash.go). Nil until main derives it
@@ -45,8 +48,9 @@ type Store struct {
 // secret columns.
 func Open(cfg config.StorageConfig) (*Store, error) {
 	// Ensure the data directory exists before SQLite creates the file.
-	if dir := filepath.Dir(cfg.Path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	dataDir := filepath.Dir(cfg.Path)
+	if dataDir != "" && dataDir != "." {
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
 			return nil, fmt.Errorf("storage: create data dir: %w", err)
 		}
 	}
@@ -78,12 +82,21 @@ func Open(cfg config.StorageConfig) (*Store, error) {
 		return nil, fmt.Errorf("storage: ping %s: %w", cfg.Path, err)
 	}
 
-	s := &Store{db: db}
+	s := &Store{db: db, dataDir: dataDir}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// DataDir is the directory the database file lives in — the server's
+// writable state directory, shared with operator uploads.
+func (s *Store) DataDir() string {
+	if s.dataDir == "" {
+		return "."
+	}
+	return s.dataDir
 }
 
 // Envelope returns the secret envelope, or nil if none was set. Safe for

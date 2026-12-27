@@ -23,9 +23,14 @@ Every row that opens a detail — a request log row, a routing rule, a model or
 provider card — is reachable with Tab and opens with Enter or Space. Row
 actions appear on keyboard focus as well as hover. Dialogs and drawers trap
 focus, close on Escape and restore focus to the control that opened them.
-Destructive actions (model, account and routing-rule delete) ask first and name
-the object; the API-key page keeps its own confirmation. The collapsed
-sidebar keeps an accessible name on every link.
+Destructive actions ask first and the question names the consequences, not
+just the object: a provider delete states that its model rows and credentials
+go with it, which routing rules name it, and that model fallback links to its
+models stop resolving; removing or renaming an additional name states which
+prefix stops routing; a model, routing-rule or API-key delete states what
+stops resolving. The warning counts the entries the page has loaded and names
+the rest as categories. The collapsed sidebar keeps an accessible name on
+every link.
 
 ## First run
 
@@ -52,19 +57,53 @@ session of that admin.
 
 ## Providers and accounts
 
-Providers are grouped by **type** — Custom OpenAI-compatible, Anthropic (API
-key), Anthropic OAuth (Teams/Enterprise; ADR-022), Ollama Cloud,
-ChatGPT/Codex (OAuth), and the web-tool backends Firecrawl and Ollama Cloud
-Web Tools. An **account** is one credential of a type: several API keys or
-several Codex sign-ins are several accounts, and routing rules can name
-either a single account or the whole type.
+Providers are grouped by **type** — Anthropic (API key), Anthropic OAuth
+(Teams/Enterprise; ADR-022), Ollama Cloud, ChatGPT/Codex (OAuth), and the
+web-tool backends Firecrawl and Ollama Cloud Web Tools. An **account** is one
+credential of a type: several API keys or several Codex sign-ins are several
+accounts, and routing rules can name either a single account or the whole
+type.
 
-Shared settings that belong to the type (an issuer, a base URL, a model
-prefix, aliases, and — for ChatGPT/Codex — the codex CLI version that model
-discovery announces) live on the type card; an account's own configuration
-overrides them key by key. The model prefix decides the model identity the
-type contributes (`ollamacloud/glm-5.3`), so changing it renames the models
-that type imports.
+**Add custom provider** creates an OpenAI-compatible provider of its own: the
+form takes a name, the endpoint (the API root including the version prefix;
+chat requests go to `<endpoint>/chat/completions`), an optional key, a tag
+derived from the name and editable before saving, and the four capability
+switches (streaming, tools, images, thinking). The endpoint belongs to that
+provider — a second custom provider can point somewhere else. Its tag names
+the models it imports (`<tag>/<model>`), so two providers can serve the same
+model name without colliding; it is fixed once the provider exists. The key
+is optional: an auth-free local endpoint is a legal provider. The form takes
+no image; once the provider exists, its page uploads the card image — PNG,
+JPEG or WebP up to 200 KB, stored in the server's data directory and served
+back to the console. Without an image — and without the stored text logo — the
+card shows the default provider mark.
+
+Its card opens a page with the same settings (the tag read-only), the
+**Additional names** described below, its **keys** (each additional key is one
+account of the provider, stored encrypted) and the **models** those keys
+serve. The model list is read from `<endpoint>/models`; models the endpoint
+does not report are added by hand on the Models page. When that read fails,
+the sync skips the provider with the reason in the sync's last-run block, and
+the models added by hand stay in place. The shared `custom-openai` type is not
+in the type catalogue; accounts that carry it stay in the configuration and
+keep routing.
+
+Shared settings that belong to the type (an issuer, a base URL, aliases, and —
+for ChatGPT/Codex — the codex CLI version that model discovery announces) live
+on the type card; an account's own configuration overrides them key by key.
+The model identity a type contributes is its fixed tag
+(`ollama-cloud/glm-5.3`); it never changes, so the models a type imports keep
+their IDs.
+
+Both the type page and a custom provider's page carry **Additional names**:
+up to eight alternative model-ID prefixes, editable at any time. A client
+that calls `ax/glm-5.3` gets the same rules, capabilities and accounts as
+`ollama-cloud/glm-5.3`, and the response keeps the name the client sent. The
+names are independent of model aliases and do not appear in the model list.
+A name may not collide with any provider's prefix or with another provider's
+additional name — the save is refused instead of picking a winner. Renaming
+or removing a name asks before the save writes it: clients still calling the
+old prefix get a model-not-found error until they use the main tag.
 
 Codex accounts sign in with the device flow: start it, open the verification
 URL, enter the code. The account shows "sign-in required" until the token
@@ -108,7 +147,7 @@ last run at a glance — when it ran, how many accounts it reached (synced vs
 skipped) and what changed — with an em dash while no run has happened. Its
 last-run block names, per account, how many models were added, updated and
 removed — or why the account was skipped (a dead upstream, a bad credential,
-an empty codex catalog).
+an endpoint without a `/models` list, an empty codex catalog).
 
 Detected facts never overwrite an operator decision: a value you saved, and
 anything you pinned, survives every run. What a capability flag *does* is
@@ -147,8 +186,8 @@ Semantics — capability filtering, failover, what opens the breaker — are in
 An API key (`pk_…`) is created with a name and displayed **once**: only a
 one-way keyed hash is stored, so it cannot be shown again. **Regenerate**
 mints a new secret for the same key (same id and name) and the old secret
-stops working immediately; **Delete** removes the row from the database and
-the secret stops working at once. Only current keys are listed. The log
+stops working immediately; **Delete** asks first, removes the row from the
+database and the secret stops working at once. Only current keys are listed. The log
 shows which key opened a request, by name; a deleted key's historical rows
 keep its id and fall back to that id in the name column.
 

@@ -10,7 +10,7 @@ operators build tooling on it.
 
 ```json
 {
-  "version": 8,
+  "version": 11,
   "events": [
     {"type":"alias","from":"sonnet","to":"claudecode/sonnet"},
     {"type":"implicit_route","model":"claudecode/sonnet","provider_id":"acc-ollama"},
@@ -32,6 +32,7 @@ from before the field existed, which are read as version 1.
 | Type | Meaning | Notable fields |
 |---|---|---|
 | `alias` | A client-facing alias resolved to its target. At most one per request (a target is never re-resolved) | `from`, `to` |
+| `tag_alias` | A model ID's prefix was one of a provider's additional names and resolved to the provider's main prefix; the request routes like the main prefix and the response keeps the typed name. One hop only | `from`, `to` |
 | `implicit_route` | No rule matched; the model row's provider was used | `model`, `provider_id` |
 | `model_resolved` | The routing identity resolved to the upstream wire name | `from`, `to` |
 | `context_override` | A Claude Code `[1m]` marker was stripped | `from`, `to` |
@@ -75,6 +76,7 @@ own attempt never saw it.
 | 8 | Per-operation facts on the events that describe an operation: token usage, latency, the emulating account, and the caption cache-hit marker |
 | 9 | `analyze_image` (the vision tool's calls, spend and answering model — ADR-018) |
 | 10 | `at_ms` on every event: the offset in milliseconds from the trace's start — what a sub-operation row derives its own timestamp from |
+| 11 | `tag_alias` (a model ID's prefix resolved from a provider's additional name to its main tag) |
 
 ## Sub-operations come from the trace
 

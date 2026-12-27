@@ -442,10 +442,11 @@ type chainTrace struct {
 // routeTraceVersion is the current route_trace schema version. The shape
 // carries per-event at_ms offsets (what a sub-operation row derives its own
 // timestamp from), the analyze_image tool event — the vision tool's calls,
-// spend and answering model (ADR-018) — and the per-operation facts the
-// sub-operation rows of the log render. The WebUI renders route_trace as raw
-// JSON, so bumps are additive.
-const routeTraceVersion = 10
+// spend and answering model (ADR-018) — the per-operation facts the
+// sub-operation rows of the log render, and the tag_alias event (a model
+// ID's prefix was one of a provider's additional names). The WebUI renders
+// route_trace as raw JSON, so bumps are additive.
+const routeTraceVersion = 11
 
 // traceField is a request's marshalled route_trace plus the in-memory
 // sub-operation payloads that must never enter it (Logs page).

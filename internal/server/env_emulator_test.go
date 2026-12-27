@@ -55,7 +55,7 @@ func TestServer_EnvEmulatorSurvivesProviderReload(t *testing.T) {
 	// The row carries its own base_url so EVERY reload constructs it, and
 	// an upstream reload keeps routing to the mock.
 	if err := st.PutProvider(ctx, storage.Provider{ID: "prov-a", Type: "custom-openai",
-		Name: "Mock account", Config: json.RawMessage(`{"base_url":"` + mock.URL() + `"}`)}); err != nil {
+		Name: "Mock account", Config: json.RawMessage(`{"base_url":"` + mock.URL() + `","tag":"prov-a"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutModel(ctx, storage.Model{
@@ -84,7 +84,7 @@ func TestServer_EnvEmulatorSurvivesProviderReload(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	// Bootstrap the admin, aim custom-openai at the mock, then CREATE an
+	// Bootstrap the admin, aim custom-openai at the mock, then save an
 	// account through the console API — that write triggers a provider
 	// reload, which rebuilds the emulator pool.
 	t.Setenv("PROXYLLM_ALLOW_PRIVATE_PROVIDER_URLS", "1")
@@ -99,9 +99,9 @@ func TestServer_EnvEmulatorSurvivesProviderReload(t *testing.T) {
 		return resp
 	}
 	_ = checkBody(adminCall(t, ts, http.MethodPut, "/api/admin/provider-types/custom-openai/settings",
-		`{"settings":{"base_url":"`+mock.URL()+`"}}`, admin), "type settings")
-	_ = checkBody(adminCall(t, ts, http.MethodPost, "/api/admin/provider-types/custom-openai/accounts",
-		`{"name":"Mock account","api_key":"k"}`, admin), "account create")
+		`{"settings":{"base_url":"`+mock.URL()+`","tag":"prov-a"}}`, admin), "type settings")
+	_ = checkBody(adminCall(t, ts, http.MethodPut, "/api/admin/providers/prov-a",
+		`{"type":"custom-openai","name":"Mock account","config":{"base_url":"`+mock.URL()+`"}}`, admin), "provider save")
 
 	// A client key for the API surface (created directly in storage — the
 	// keyed-MAC path production wires).

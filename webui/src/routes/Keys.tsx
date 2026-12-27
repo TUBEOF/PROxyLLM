@@ -4,7 +4,7 @@ import { copyText } from '../clipboard';
 import type { ClientKey, CreatedKey, KeysResponse, ModelsResponse } from '../types';
 import { CONFIG_LIVE_MS, EmptyState, ErrorNote, PageHead, useLiveData, useMutation } from '../hooks';
 import { LiveBadge } from '../components/LiveBadge';
-import { Modal } from '../components/Overlays';
+import { ConfirmDialog, Modal } from '../components/Overlays';
 import { formatDateTime } from '../time';
 import { IconCheck, IconCopy, IconPlus } from '../icons';
 import ConnectSnippets from '../components/ConnectSnippets';
@@ -319,26 +319,13 @@ export default function Keys() {
       )}
 
       {confirmDelete !== null && (
-        <Modal
+        <ConfirmDialog
           title="Delete API key"
-          sub="This cannot be undone."
-          onClose={() => setConfirmDelete(null)}
-          footer={
-            <>
-              <button type="button" className="btn btn-secondary" onClick={() => setConfirmDelete(null)}>
-                Cancel
-              </button>
-              <button type="button" className="btn btn-danger" onClick={() => void doDelete(confirmDelete)}>
-                Delete key
-              </button>
-            </>
-          }
-        >
-          <p>
-            Delete <strong>{confirmDelete.name}</strong>? The secret stops working immediately and the row is removed
-            from the database. Historical request logs keep the key id for attribution.
-          </p>
-        </Modal>
+          body={`Delete ${confirmDelete.name}? The secret stops working immediately and the row is removed from the database. Historical request logs keep the key id for attribution.`}
+          confirmLabel="Delete key"
+          onCancel={() => setConfirmDelete(null)}
+          onConfirm={() => void doDelete(confirmDelete)}
+        />
       )}
 
       {confirmRegenerate !== null && (

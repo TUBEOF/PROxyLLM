@@ -9,7 +9,7 @@ import "testing"
 func TestParseProviderConfig_StaticSkipsDNS(t *testing.T) {
 	// Same URL the write-path guard would DNS-resolve; without the opt-out
 	// the static variant must still accept it because it never resolves.
-	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, []byte(`{"base_url":"https://api.invalid.example/v1"}`))
+	cfg, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, []byte(`{"base_url":"https://api.invalid.example/v1","tag":"p"}`))
 	if err != nil {
 		t.Fatalf("static parse rejected a shape-valid URL: %v", err)
 	}
@@ -46,15 +46,15 @@ func TestParseProviderConfig_TrailingDataRejected(t *testing.T) {
 // static variant is NOT affected by the opt-out because it never resolves.
 func TestParseProviderConfig_OptOutOnlyAffectsWritePath(t *testing.T) {
 	t.Setenv(OptOutEnv, "1")
-	if _, err := ParseProviderConfig(ProviderTypeCustomOpenAI, []byte(`{"base_url":"http://127.0.0.1:8080/v1"}`)); err != nil {
+	if _, err := ParseProviderConfig(ProviderTypeCustomOpenAI, []byte(`{"base_url":"http://127.0.0.1:8080/v1","tag":"p"}`)); err != nil {
 		t.Fatalf("opted-out write-path parse rejected a loopback URL: %v", err)
 	}
 	t.Setenv(OptOutEnv, "")
-	if _, err := ParseProviderConfig(ProviderTypeCustomOpenAI, []byte(`{"base_url":"http://127.0.0.1:8080/v1"}`)); err == nil {
+	if _, err := ParseProviderConfig(ProviderTypeCustomOpenAI, []byte(`{"base_url":"http://127.0.0.1:8080/v1","tag":"p"}`)); err == nil {
 		t.Error("write-path parse accepted a loopback URL without opt-out")
 	}
 	// Unchanged by the opt-out state:
-	if _, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, []byte(`{"base_url":"http://127.0.0.1:8080/v1"}`)); err != nil {
+	if _, err := ParseProviderConfigStatic(ProviderTypeCustomOpenAI, []byte(`{"base_url":"http://127.0.0.1:8080/v1","tag":"p"}`)); err != nil {
 		t.Fatalf("static parse rejected a loopback URL: %v", err)
 	}
 }

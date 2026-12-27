@@ -13,7 +13,10 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/tubeof/proxyllm/internal/httpguard"
 )
@@ -71,11 +74,26 @@ type ProviderConfig struct {
 	// Per-provider capability pins. Optional; only the seven known keys
 	// are accepted.
 	Capabilities map[string]bool `json:"capabilities"`
-	// ModelPrefix is the type's model-identity prefix: synced
-	// model IDs are "<model_prefix>/<upstream-name>" (default: the type
-	// string). Optional; empty selects the default. Only meaningful for
-	// llm kinds — refused for web_tool types at the admin write boundary.
-	ModelPrefix string `json:"model_prefix"`
+	// Tag is a custom provider's model-identity prefix and the group key of
+	// its keys: rows of type custom-openai sharing a tag are one provider.
+	// Required — the tag is the row's model identity, and the alias, sync
+	// and group machinery cannot address a row without one. The
+	// create/edit boundary derives it from the name when the operator
+	// leaves it empty.
+	Tag string `json:"tag"`
+	// TagNames are the provider's additional model-ID prefixes: a request
+	// for "<name>/<model>" routes exactly like "<tag>/<model>". Optional;
+	// at most maxTagNames entries, each shaped like a tag. A fixed type
+	// keeps them in its shared type settings, a custom provider in its own
+	// row config.
+	TagNames []string `json:"tag_names"`
+	// Logo is the short mark the Providers card renders for a custom
+	// provider. Optional; plain text, never markup.
+	Logo string `json:"logo"`
+	// LogoImage is the stored file name of the custom provider's uploaded
+	// card image, relative to the data directory's logos/ folder. Optional;
+	// server-written, never a client-chosen path.
+	LogoImage string `json:"logo_image"`
 	// Aliases are the type's client-facing model aliases:
 	// alias → registered model ID. The server merges every type's map into
 	// the router's live alias map (KV model_aliases still wins on
@@ -167,6 +185,15 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 		if cfg.Issuer != "" {
 			return cfg, fmt.Errorf("base_url is the only URL field for custom-openai (issuer belongs to codex-oauth)")
 		}
+		if err := checkTag(cfg.Tag); err != nil {
+			return cfg, err
+		}
+		if err := checkLogo(cfg.Logo); err != nil {
+			return cfg, err
+		}
+		if err := checkLogoImage(cfg.LogoImage); err != nil {
+			return cfg, err
+		}
 	case ProviderTypeAnthropic:
 		if cfg.BaseURL == "" {
 			return cfg, fmt.Errorf("anthropic requires base_url (the Messages API root, e.g. https://api.anthropic.com)")
@@ -232,6 +259,20 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 		return cfg, fmt.Errorf("unknown provider type %q (custom-openai, anthropic, anthropic-oauth, ollama-cloud, ollama-native, codex-oauth, firecrawl, ollama-cloud-web)", typ)
 	}
 
+	// tag/logo describe a custom provider (one endpoint per provider); other
+	// types would store fields nothing reads.
+	if typ != ProviderTypeCustomOpenAI {
+		if cfg.Tag != "" {
+			return cfg, fmt.Errorf("tag belongs to custom-openai (the provider's model identity and key group)")
+		}
+		if cfg.Logo != "" {
+			return cfg, fmt.Errorf("logo belongs to custom-openai (the mark its card renders)")
+		}
+		if cfg.LogoImage != "" {
+			return cfg, fmt.Errorf("logo_image belongs to custom-openai (the uploaded mark its card renders)")
+		}
+	}
+
 	for name := range cfg.Capabilities {
 		if !knownCapabilities[name] {
 			return cfg, fmt.Errorf("unknown capability %q (streaming, tools, vision, web_search, web_fetch, code_execution, thinking)", name)
@@ -245,23 +286,6 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 		return cfg, fmt.Errorf("client_version belongs to codex-oauth (the model catalog of the ChatGPT backend is gated on it)")
 	}
 
-	// Model prefix (llm kinds only): lowercase letters, digits, hyphens —
-	// the shape the prefixed model IDs are built from. The empty value is
-	// the documented default (the type string).
-	if cfg.ModelPrefix != "" {
-		if cfg.ModelPrefix != strings.ToLower(cfg.ModelPrefix) {
-			return cfg, fmt.Errorf("model_prefix must be lowercase (got %q)", cfg.ModelPrefix)
-		}
-		for _, r := range cfg.ModelPrefix {
-			if !validPrefixRune(r) {
-				return cfg, fmt.Errorf("model_prefix %q must contain only lowercase letters, digits, and hyphens", cfg.ModelPrefix)
-			}
-		}
-		if len(cfg.ModelPrefix) > 64 {
-			return cfg, fmt.Errorf("model_prefix is too long (max 64 characters)")
-		}
-	}
-
 	// Aliases: non-empty keys and targets — an alias pointing at nothing can
 	// never route and must fail the save, not the request.
 	for alias, target := range cfg.Aliases {
@@ -269,12 +293,109 @@ func parseProviderConfig(typ string, raw []byte, guardURLs bool) (ProviderConfig
 			return cfg, fmt.Errorf("aliases must map a non-empty alias to a non-empty model id (got %q → %q)", alias, target)
 		}
 	}
+	// Additional names are model-ID prefixes; a malformed one would build an
+	// ID no request can type.
+	if err := checkTagNames(cfg.TagNames); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
 }
 
-// validPrefixRune reports whether r is allowed in a model prefix.
+// validPrefixRune reports whether r is allowed in a model-identity tag.
 func validPrefixRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-'
+}
+
+// maxTagNames caps a provider's additional names.
+const maxTagNames = 8
+
+// checkTag validates a custom provider's tag: the same shape model-identity
+// tags use, because it becomes one. Required — the tag is the row's model
+// identity; a configuration without one is not a saveable custom provider
+// (the create/edit boundary derives it from the name).
+func checkTag(tag string) error {
+	if tag == "" {
+		return fmt.Errorf("custom-openai requires a tag (the provider's model-identity prefix)")
+	}
+	return checkTagShape(tag, "tag")
+}
+
+// checkTagNames validates a provider's additional model-ID prefixes: at
+// most maxTagNames, each non-empty and shaped like a tag, no duplicates.
+func checkTagNames(names []string) error {
+	if len(names) > maxTagNames {
+		return fmt.Errorf("at most %d additional names are allowed", maxTagNames)
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" {
+			return fmt.Errorf("an additional name must not be empty")
+		}
+		if err := checkTagShape(name, "additional name"); err != nil {
+			return err
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate additional name %q", name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+// checkTagShape validates a lowercase letters/digits/hyphens name of at
+// most 64 characters. what names the field in the operator-facing error.
+func checkTagShape(name, what string) error {
+	if name != strings.ToLower(name) {
+		return fmt.Errorf("%s must be lowercase (got %q)", what, name)
+	}
+	for _, r := range name {
+		if !validPrefixRune(r) {
+			return fmt.Errorf("%s %q must contain only lowercase letters, digits, and hyphens", what, name)
+		}
+	}
+	if len(name) > 64 {
+		return fmt.Errorf("%s is too long (max 64 characters)", what)
+	}
+	return nil
+}
+
+// checkLogo bounds the custom provider's card mark: plain text, no control
+// characters, short enough to fit the monogram tile.
+func checkLogo(logo string) error {
+	if logo == "" {
+		return nil
+	}
+	if utf8.RuneCountInString(logo) > 32 {
+		return fmt.Errorf("logo is too long (max 32 characters)")
+	}
+	for _, r := range logo {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("logo must be plain text without control characters")
+		}
+	}
+	return nil
+}
+
+// checkLogoImage bounds the uploaded-logo reference to a bare file name in
+// the server-owned logos directory: never a path a client chose, and never
+// one the serve route could resolve outside it.
+func checkLogoImage(name string) error {
+	if name == "" {
+		return nil
+	}
+	if name != filepath.Base(name) || name == "." || name == ".." {
+		return fmt.Errorf("logo_image must be a bare file name")
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.' || r == '_' {
+			continue
+		}
+		return fmt.Errorf("logo_image must contain only lowercase letters, digits, dots, hyphens and underscores")
+	}
+	if len(name) > 128 {
+		return fmt.Errorf("logo_image is too long (max 128 characters)")
+	}
+	return nil
 }
 
 // checkClientVersion validates the codex-oauth client_version: empty selects

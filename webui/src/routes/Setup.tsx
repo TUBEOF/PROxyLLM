@@ -4,6 +4,7 @@ import { apiCall } from '../api';
 import { copyText } from '../clipboard';
 import OAuthSignIn from '../components/OAuthSignIn';
 import ConnectSnippets from '../components/ConnectSnippets';
+import CustomProviderForm from '../components/CustomProviderForm';
 import { EmptyState, ErrorNote, PageHead } from '../hooks';
 import { IconCheck, IconCopy } from '../icons';
 import type {
@@ -13,6 +14,7 @@ import type {
   Model,
   OnboardingResponse,
   OnboardingState,
+  Provider,
   ProviderType,
   ProviderTypeDetailResponse,
   ProviderTypesResponse,
@@ -45,6 +47,11 @@ const STEPS = [
 type StepId = (typeof STEPS)[number]['id'];
 
 const ALIAS_PRESETS = ['claude-*', 'gpt-*', 'sonnet', 'opus', 'haiku', 'fable', 'proxy-chat'];
+
+// The provider step offers the custom-provider form beside the catalogue
+// types: one OpenAI-compatible endpoint per provider, created the same way
+// the Providers page creates it.
+const CUSTOM_PROVIDER_OPTION = '__custom__';
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -107,6 +114,7 @@ export default function Setup() {
   const llmTypes = useMemo(() => types.filter((t) => t.kind === 'llm'), [types]);
   const webTypes = useMemo(() => types.filter((t) => t.kind === 'web_tool'), [types]);
   const selectedLlm = useMemo(() => llmTypes.find((t) => t.type === llmType) ?? null, [llmTypes, llmType]);
+  const isCustomProvider = llmType === CUSTOM_PROVIDER_OPTION;
   const selectedWeb = useMemo(() => webTypes.find((t) => t.type === webType) ?? null, [webTypes, webType]);
   const stepIndex = STEPS.findIndex((s) => s.id === step);
   const canContinue = step === 'welcome' || completed.has(step);
@@ -224,6 +232,22 @@ export default function Setup() {
       const next = new Set(completed).add('provider');
       await saveProgress(next);
       setNote('Provider connected. Review the model test, then continue.');
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCustomProviderCreated = async (created: Provider) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setProviderId(created.id);
+      await runSyncAndTest(created.id);
+      const next = new Set(completed).add('provider');
+      await saveProgress(next);
+      setNote('Custom provider connected. Review the model test, then continue.');
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -510,43 +534,55 @@ export default function Setup() {
                         {llmTypes.map((t) => (
                           <option key={t.type} value={t.type}>{t.label}</option>
                         ))}
+                        <option value={CUSTOM_PROVIDER_OPTION}>Custom provider (OpenAI-compatible)</option>
                       </select>
                     </label>
-                    <label className="field">
-                      <span>Account name</span>
-                      <input className="input" value={accountName} onChange={(e) => setAccountName(e.target.value)} />
-                    </label>
+                    {!isCustomProvider && (
+                      <label className="field">
+                        <span>Account name</span>
+                        <input className="input" value={accountName} onChange={(e) => setAccountName(e.target.value)} />
+                      </label>
+                    )}
                   </div>
-                  {selectedLlm?.settings_fields.map((f) => (
-                    <label className="field" key={f.key}>
-                      <span>{f.label}{f.required ? ' *' : ''}</span>
-                      <input
-                        className="input"
-                        type={f.kind === 'url' ? 'url' : 'text'}
-                        value={settingsForm[f.key] ?? ''}
-                        onChange={(e) => setSettingsForm((s) => ({ ...s, [f.key]: e.target.value }))}
-                      />
-                      <span className="hint">{f.hint}</span>
-                    </label>
-                  ))}
-                  {selectedLlm?.auth === 'api_key' && (
-                    <label className="field">
-                      <span>API key</span>
-                      <input className="input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
-                      <span className="hint">Stored encrypted on the server; never shown again.</span>
-                    </label>
-                  )}
-                  {providerDetail !== null && providerDetail.accounts.length > 0 && (
-                    <p className="hint">This type already has {providerDetail.accounts.length} account(s); the wizard adds another.</p>
-                  )}
-                  {oauthDraftId === null ? (
-                    <div className="form-actions">
-                      <button type="button" className="btn btn-primary" onClick={() => void createProvider()} disabled={busy}>
-                        {busy ? 'Connecting…' : 'Connect and test'}
-                      </button>
-                    </div>
+                  {isCustomProvider ? (
+                    <CustomProviderForm
+                      submitLabel="Connect custom provider"
+                      onCreated={(created) => void onCustomProviderCreated(created)}
+                    />
                   ) : (
-                    <OAuthSignIn providerId={oauthDraftId} flow={selectedLlm?.oauth_flow} onApproved={() => void onOAuthApproved()} />
+                    <>
+                      {selectedLlm?.settings_fields.map((f) => (
+                        <label className="field" key={f.key}>
+                          <span>{f.label}{f.required ? ' *' : ''}</span>
+                          <input
+                            className="input"
+                            type={f.kind === 'url' ? 'url' : 'text'}
+                            value={settingsForm[f.key] ?? ''}
+                            onChange={(e) => setSettingsForm((s) => ({ ...s, [f.key]: e.target.value }))}
+                          />
+                          <span className="hint">{f.hint}</span>
+                        </label>
+                      ))}
+                      {selectedLlm?.auth === 'api_key' && (
+                        <label className="field">
+                          <span>API key</span>
+                          <input className="input" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+                          <span className="hint">Stored encrypted on the server; never shown again.</span>
+                        </label>
+                      )}
+                      {providerDetail !== null && providerDetail.accounts.length > 0 && (
+                        <p className="hint">This type already has {providerDetail.accounts.length} account(s); the wizard adds another.</p>
+                      )}
+                      {oauthDraftId === null ? (
+                        <div className="form-actions">
+                          <button type="button" className="btn btn-primary" onClick={() => void createProvider()} disabled={busy}>
+                            {busy ? 'Connecting…' : 'Connect and test'}
+                          </button>
+                        </div>
+                      ) : (
+                        <OAuthSignIn providerId={oauthDraftId} flow={selectedLlm?.oauth_flow} onApproved={() => void onOAuthApproved()} />
+                      )}
+                    </>
                   )}
                   {modelTest !== null && (
                     <p role={modelTest.ok ? 'status' : 'alert'} className="form-note">

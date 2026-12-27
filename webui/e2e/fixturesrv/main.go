@@ -136,9 +136,14 @@ func seed(ctx context.Context, store *storage.Store, seedData bool) error {
 		{ID: "prv-codex-2", Type: "codex-oauth", Name: "Personal account"},
 		{ID: "prv-ollama", Type: "ollama-cloud", Name: "Ollama key 1"},
 		{ID: "prv-ollama-2", Type: "ollama-cloud", Name: "Ollama key 2"},
-		{ID: "prv-openai", Type: "custom-openai", Name: "Custom OpenAI-compatible"},
+		// Custom rows are display fixtures only (no endpoint, never
+		// constructed); each still carries its model-identity tag, as the
+		// write boundary requires.
+		{ID: "prv-openai", Type: "custom-openai", Name: "Custom OpenAI-compatible",
+			Config: json.RawMessage(`{"tag":"generic-openai"}`)},
 		{ID: "prv-firecrawl", Type: "firecrawl", Name: "Firecrawl key 1"},
-		{ID: "prv-test", Type: "custom-openai", Name: "Test target"},
+		{ID: "prv-test", Type: "custom-openai", Name: "Test target",
+			Config: json.RawMessage(`{"tag":"test"}`)},
 	} {
 		if err := store.PutProvider(ctx, p); err != nil {
 			return fmt.Errorf("seed provider %s: %w", p.ID, err)

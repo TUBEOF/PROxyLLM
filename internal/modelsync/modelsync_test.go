@@ -16,11 +16,15 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/tubeof/proxyllm/internal/config"
 	"github.com/tubeof/proxyllm/internal/provider"
+	"github.com/tubeof/proxyllm/internal/provider/custom"
 	"github.com/tubeof/proxyllm/internal/storage"
 	"github.com/tubeof/proxyllm/internal/translate/ir"
 )
@@ -28,12 +32,18 @@ import (
 // stubProvider is a registry member with an optional model list.
 type stubProvider struct {
 	id     string
+	typ    string
 	list   []provider.ModelInfo
 	lstErr error
 }
 
-func (s *stubProvider) ID() string                          { return s.id }
-func (s *stubProvider) Type() string                        { return "custom-openai" }
+func (s *stubProvider) ID() string { return s.id }
+func (s *stubProvider) Type() string {
+	if s.typ != "" {
+		return s.typ
+	}
+	return "custom-openai"
+}
 func (s *stubProvider) Capabilities() provider.Capabilities { return provider.Capabilities{} }
 func (s *stubProvider) Complete(_ context.Context, _ ir.Request) (ir.Response, error) {
 	return ir.Response{}, nil
@@ -91,7 +101,10 @@ func openStore(t *testing.T, providerIDs ...string) *storage.Store {
 	}
 	s.SetEnvelope(e)
 	for _, id := range providerIDs {
-		if err := s.PutProvider(context.Background(), storage.Provider{ID: id, Type: "custom-openai", Name: id}); err != nil {
+		// Every row carries its model-identity tag; these generic sync
+		// fixtures import under the type's fixed tag.
+		if err := s.PutProvider(context.Background(), storage.Provider{ID: id, Type: "custom-openai", Name: id,
+			Config: json.RawMessage(`{"tag":"custom-openai"}`)}); err != nil {
 			t.Fatalf("seed provider %s: %v", id, err)
 		}
 	}
@@ -517,5 +530,134 @@ func TestSync_DetectionMergeIsIdempotent(t *testing.T) {
 	}
 	if state.Providers[0].Updated != 0 {
 		t.Errorf("second run re-wrote rows: Updated=%d", state.Providers[0].Updated)
+	}
+}
+
+// TestModelSync_CustomProviderWithoutListKeepsManualRows pins the failure
+// path per provider row: a custom provider whose own endpoint has no
+// /models is skipped with the upstream's reason in the run result, and its
+// manual model rows stay untouched (the delete step never runs) — while a
+// sibling custom provider with a working list imports under its OWN tag.
+func TestModelSync_CustomProviderWithoutListKeepsManualRows(t *testing.T) {
+	listless := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Errorf("path = %s, want /v1/models", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":{"message":"model listing is not supported","type":"not_found"}}`)
+	}))
+	t.Cleanup(listless.Close)
+	listing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Errorf("path = %s, want /v1/models", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"listed","object":"model"}]}`)
+	}))
+	t.Cleanup(listing.Close)
+
+	ctx := context.Background()
+	s := openStore(t, "custom-a", "custom-b")
+	for id, tagInfo := range map[string][3]string{
+		// The endpoint lives in the provider row's own config.
+		"custom-a": {"custom-a", listless.URL, "custom-a"},
+		"custom-b": {"custom-b", listing.URL, "custom-b"},
+	} {
+		tag, url, name := tagInfo[0], tagInfo[1], tagInfo[2]
+		if err := s.PutProvider(ctx, storage.Provider{
+			ID: id, Type: "custom-openai", Name: name,
+			Config: json.RawMessage(`{"base_url":"` + url + `/v1","tag":"` + tag + `"}`),
+		}); err != nil {
+			t.Fatalf("PutProvider %s: %v", id, err)
+		}
+		// Operator-written rows tagged with the provider's own model
+		// identity — no sync run may delete them.
+		if err := s.PutModel(ctx, storage.Model{
+			ID: tag + "/manual-model", ProviderID: id, Name: "manual-model",
+		}); err != nil {
+			t.Fatalf("PutModel %s: %v", id, err)
+		}
+	}
+
+	reg := provider.NewRegistry()
+	reg.Register(custom.New("custom-a", listless.URL+"/v1", "", provider.Capabilities{}))
+	reg.Register(custom.New("custom-b", listing.URL+"/v1", "", provider.Capabilities{}))
+
+	state, err := New(s, reg, testLogger()).Run(ctx)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(state.Providers) != 2 {
+		t.Fatalf("providers in state = %+v, want one entry per custom provider", state.Providers)
+	}
+	byID := map[string]storage.ModelSyncProviderState{}
+	for _, ps := range state.Providers {
+		byID[ps.ProviderID] = ps
+	}
+	if ps := byID["custom-a"]; ps.Skipped != 1 {
+		t.Errorf("custom-a skipped = %d, want 1", ps.Skipped)
+	} else if !strings.Contains(ps.SkippedReason, "model listing is not supported") {
+		t.Errorf("custom-a skipped reason = %q, want the upstream's failure reason", ps.SkippedReason)
+	}
+	if ps := byID["custom-b"]; ps.Skipped != 0 {
+		t.Errorf("custom-b skipped = %d (reason %q), want a completed sync", ps.Skipped, ps.SkippedReason)
+	}
+	for _, id := range []string{"custom-a"} {
+		if _, err := s.GetModel(ctx, id+"/manual-model"); err != nil {
+			t.Errorf("%s's manual row must survive the failed sync: %v", id, err)
+		}
+	}
+	if _, err := s.GetModel(ctx, "custom-b/manual-model"); err != nil {
+		t.Errorf("custom-b's manual row must survive the sync: %v", err)
+	}
+	// The import carries the provider's OWN tag as its model identity: the
+	// row lands at "<custom tag>/<wire name>" — never a type-wide ID.
+	imported, err := s.GetModel(ctx, "custom-b/listed")
+	if err != nil {
+		t.Fatalf("the listed model did not import under the custom tag: %v", err)
+	}
+	if imported.Origin != storage.ModelSyncedOrigin || imported.Name != "listed" {
+		t.Errorf("imported row = %+v, want a synced row carrying the bare wire name", imported)
+	}
+	if other, err := s.GetModel(ctx, "custom-a/listed"); err == nil {
+		t.Errorf("custom-a's skip must not leak the listed row: %+v", other)
+	}
+}
+
+// TestSync_CustomProvidersKeepTheirOwnModelIdentity pins per-provider model
+// identity: a custom provider's tag is its model identity (rows sharing a tag
+// are one provider), so two endpoints serving the same wire model name
+// import two distinct rows instead of colliding on one type-wide ID.
+func TestSync_CustomProvidersKeepTheirOwnModelIdentity(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, "custom-a", "custom-b")
+	for id, tag := range map[string]string{"custom-a": "alpha", "custom-b": "beta"} {
+		if err := s.PutProvider(ctx, storage.Provider{
+			ID: id, Type: "custom-openai", Name: id,
+			Config: json.RawMessage(`{"base_url":"https://` + tag + `.example/v1","tag":"` + tag + `"}`),
+		}); err != nil {
+			t.Fatalf("PutProvider %s: %v", id, err)
+		}
+	}
+	reg := &fakeRegistry{}
+	reg.Register((&stubProvider{id: "custom-a", list: []provider.ModelInfo{{Name: "shared-model"}}}).asLister())
+	reg.Register((&stubProvider{id: "custom-b", list: []provider.ModelInfo{{Name: "shared-model"}}}).asLister())
+
+	state, err := New(s, reg, testLogger()).Run(ctx)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	for tag, providerID := range map[string]string{"alpha": "custom-a", "beta": "custom-b"} {
+		m := mustGet(t, s, tag+"/shared-model")
+		if m.ProviderID != providerID || m.Name != "shared-model" {
+			t.Errorf("%s row = %+v, want provider %s and wire name shared-model", tag, m, providerID)
+		}
+	}
+	for _, ps := range state.Providers {
+		if ps.Added != 1 || ps.Skipped != 0 {
+			t.Errorf("provider %s state = %+v, want one added model", ps.ProviderID, ps)
+		}
 	}
 }

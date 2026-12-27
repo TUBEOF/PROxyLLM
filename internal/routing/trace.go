@@ -52,6 +52,11 @@ const (
 	// primary (alias resolution).
 	EventAlias EventType = "alias"
 
+	// EventTagAlias: the model ID's prefix was one of a provider's
+	// additional names and resolved to the provider's main prefix
+	// (from "ax/glm-5.3" to "ollama-cloud/glm-5.3"). One hop only.
+	EventTagAlias EventType = "tag_alias"
+
 	// EventSkipped: a chain entry was skipped (capability gap, health
 	// cooldown, provider not registered) — or, for a capability fallback,
 	// because its declared context window cannot hold the request
@@ -210,6 +215,13 @@ func (t *Trace) add(ev Event) {
 // Alias records an alias resolution.
 func (t *Trace) Alias(from, to string) {
 	t.add(Event{Type: EventAlias, From: from, To: to})
+}
+
+// TagAlias records an additional provider name resolving to the provider's
+// main prefix: the request routes exactly like the main prefix, the client
+// keeps the name it typed.
+func (t *Trace) TagAlias(from, to string) {
+	t.add(Event{Type: EventTagAlias, From: from, To: to})
 }
 
 // ModelResolved records the routing-ID → wire-name resolution: the chain

@@ -86,7 +86,7 @@ func TestServer_StrategyWriteReloadsLiveRouter(t *testing.T) {
 	}{{"acc-a", accA}, {"acc-b", accB}} {
 		if err := st.PutProvider(ctx, storage.Provider{
 			ID: acc.id, Type: "custom-openai", Name: "Account " + acc.id,
-			Config: json.RawMessage(fmt.Sprintf(`{"base_url":%q}`, acc.srv.URL())),
+			Config: json.RawMessage(fmt.Sprintf(`{"base_url":%q,"tag":%q}`, acc.srv.URL(), acc.id)),
 		}); err != nil {
 			t.Fatalf("put provider %s: %v", acc.id, err)
 		}
@@ -163,7 +163,7 @@ func TestServer_TypeSettingsWriteReachesLiveConstruction(t *testing.T) {
 	// settings the test writes through the admin API.
 	if err := st.PutProvider(ctx, storage.Provider{
 		ID: "acc-settings", Type: "custom-openai", Name: "Settings-fed account",
-		Config: json.RawMessage(`{}`),
+		Config: json.RawMessage(`{"tag":"acc-settings"}`),
 	}); err != nil {
 		t.Fatalf("put provider: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestServer_TypeSettingsWriteReachesLiveConstruction(t *testing.T) {
 	// The type-settings write supplies the base_url. Live construction
 	// must pick it up — the account routes without a restart.
 	resp2 := adminCall(t, adminTS, http.MethodPut, "/api/admin/provider-types/custom-openai/settings",
-		fmt.Sprintf(`{"settings":{"base_url":%q}}`, upstream.URL()), login)
+		fmt.Sprintf(`{"settings":{"base_url":%q,"tag":"acc-settings"}}`, upstream.URL()), login)
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("put type settings: status %d, body %s", resp2.StatusCode, ensureBodyClosed(t, resp2))
 	}
@@ -238,14 +238,18 @@ func TestServer_NewAccountJoinsTypeRotationLive(t *testing.T) {
 	st.SetEnvelope(envelope)
 
 	accA := mockprovider.New(t)
+	// A visible type: the custom-openai surface is console-internal now (the
+	// Providers page creates each custom endpoint through its own form), so
+	// the type-surface rotation runs on Ollama Cloud — same api-key account
+	// shape, same OpenAI-compatible upstream.
 	if err := st.PutProvider(ctx, storage.Provider{
-		ID: "acc-a", Type: "custom-openai", Name: "First",
+		ID: "acc-a", Type: "ollama-cloud", Name: "First",
 		Config: json.RawMessage(fmt.Sprintf(`{"base_url":%q}`, accA.URL())),
 	}); err != nil {
 		t.Fatalf("put provider: %v", err)
 	}
 	if err := st.PutRoutingRule(ctx, storage.RoutingRule{
-		ID: "r1", MatchModel: "gpt-5", Chain: []string{"custom-openai"}, Priority: 100, Enabled: true,
+		ID: "r1", MatchModel: "gpt-5", Chain: []string{"ollama-cloud"}, Priority: 100, Enabled: true,
 	}); err != nil {
 		t.Fatalf("put rule: %v", err)
 	}
@@ -273,7 +277,7 @@ func TestServer_NewAccountJoinsTypeRotationLive(t *testing.T) {
 	// Create a SECOND account through the type surface — no rule edit. It
 	// must join the rotation live.
 	accB := mockprovider.New(t)
-	resp := adminCall(t, adminTS, http.MethodPost, "/api/admin/provider-types/custom-openai/accounts",
+	resp := adminCall(t, adminTS, http.MethodPost, "/api/admin/provider-types/ollama-cloud/accounts",
 		fmt.Sprintf(`{"name":"Second","api_key":"sk-wiring-2","config":{"base_url":%q}}`, accB.URL()), login)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("create account: status %d, body %s", resp.StatusCode, ensureBodyClosed(t, resp))

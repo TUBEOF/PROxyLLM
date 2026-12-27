@@ -98,10 +98,12 @@ def configure(home: Path, port: int, mockserver: str) -> str:
     env_path.write_text(f"ADMIN_USER={user}\nADMIN_PASSWORD={password}\n")
     client.login(str(env_path), user, password)
     ADMIN_CLIENT = client
+    # The tag is mandatory: every custom-openai row carries its
+    # model-identity prefix, and a save without one answers 400.
     admin.put(client, "/api/admin/providers/acc-sim", {
         "type": "custom-openai",
         "name": "Simulated upstream",
-        "config": {"base_url": mockserver + "/v1"},
+        "config": {"base_url": mockserver + "/v1", "tag": "sim"},
         "api_key": "simulated-key",
     })
     admin.put(client, "/api/admin/providers/acc-sim/enabled", {"enabled": True})
@@ -148,7 +150,7 @@ def fresh_upstream(mockserver: str, scenario: str, cli: str) -> str:
     admin.put(ADMIN_CLIENT, f"/api/admin/providers/{account}", {
         "type": "custom-openai",
         "name": f"Simulated {tag}",
-        "config": {"base_url": mockserver + "/v1"},
+        "config": {"base_url": mockserver + "/v1", "tag": tag},
         "api_key": "simulated-key",
     })
     admin.put(ADMIN_CLIENT, f"/api/admin/providers/{account}/enabled", {"enabled": True})

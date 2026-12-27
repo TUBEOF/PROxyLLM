@@ -52,7 +52,8 @@ silently reroute traffic under a default.
   check may honor; empty (the default) trusts no one. An invalid entry is
   a startup failure. See [deployment](deployment.md#reverse-proxy) for the
   full setup.
-- `storage.path` — the SQLite database file.
+- `storage.path` — the SQLite database file. Its directory is the server's
+  writable state: uploaded provider logos live under `logos/` beside it.
 - `storage.master_key_path` — the envelope key file (see [Master key](#master-key)).
 - `log.level`, `log.format` — the logger, see the [defaults](#defaults) for accepted values.
 - Authentication is **not** configurable here. An `auth` group in the file
