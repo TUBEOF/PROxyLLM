@@ -170,21 +170,24 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 		case req.Thinking.Enabled:
 			budget = req.Thinking.BudgetTokens
 			if budget <= 0 {
-				budget = budgetFromEffort(req.ReasoningEffort)
+				budget = ir.BudgetFromEffort(req.ReasoningEffort)
 			}
 			if budget <= 0 {
 				budget = 2048
 			}
 		}
 	} else if req.ReasoningEffort != "" {
-		budget = budgetFromEffort(req.ReasoningEffort)
+		budget = ir.BudgetFromEffort(req.ReasoningEffort)
 	}
 	if budget > 0 {
-		// Anthropic requires budget_tokens < max_tokens.
-		if budget >= maxTokens {
-			budget = maxTokens - 1
+		// Anthropic requires budget_tokens >= 1024 and < max_tokens, and
+		// thinking tokens count toward max_tokens: keep the visible-output
+		// reserve and omit thinking when no legal budget fits instead of
+		// leaving the answer one token.
+		if limit := maxTokens - ir.VisibleOutputReserveTokens; budget > limit {
+			budget = limit
 		}
-		if budget > 0 {
+		if budget >= ir.MinThinkingBudgetTokens {
 			w.Thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
 		}
 	}
@@ -221,12 +224,7 @@ func (Codec) DecodeResponse(raw []byte) (ir.Response, error) {
 // both surfaces share one struct (wireStartMessage — every member the
 // schema requires, nulls explicit; see its comment).
 func (Codec) EncodeResponse(resp ir.Response) ([]byte, error) {
-	reason := resp.StopReason
-	if reason == "" {
-		// Non-streaming stop_reason is always non-null on the official
-		// surface; end_turn is the documented natural-stop fallback.
-		reason = ir.StopEndTurn
-	}
+	reason := stopReasonToWire(resp.StopReason)
 	var seq *string
 	if resp.StopSequence != "" {
 		seq = &resp.StopSequence
@@ -289,6 +287,24 @@ func (Codec) EncodeResponse(resp ir.Response) ([]byte, error) {
 		return nil, fmt.Errorf("anthropic: encode response: %w", err)
 	}
 	return raw, nil
+}
+
+// stopReasonToWire maps an IR stop reason onto the Anthropic stop_reason
+// vocabulary. OpenAI's content_filter has no Anthropic value; the documented
+// closest is refusal ("when streaming classifiers intervene to handle
+// potential policy violations" — anthropic-sdk-python StopReason, accessed
+// 2026-12-28). end_turn is the documented natural-stop fallback for an
+// empty or unknown reason.
+func stopReasonToWire(s ir.StopReason) ir.StopReason {
+	switch s {
+	case ir.StopEndTurn, ir.StopToolUse, ir.StopMaxTokens, ir.StopStopSequence,
+		ir.StopPauseTurn, ir.StopRefusal, ir.StopContextWindow:
+		return s
+	case ir.StopContentFilter:
+		return ir.StopRefusal
+	default:
+		return ir.StopEndTurn
+	}
 }
 
 // NewStreamDecoder returns the Anthropic SSE stream decoder for r.
@@ -526,26 +542,6 @@ var anthropicRequestFields = map[string]bool{
 	"top_k": true, "stop_sequences": true, "stream": true, "thinking": true,
 	"system": true, "messages": true, "tools": true, "tool_choice": true,
 	"metadata": true, "service_tier": true,
-}
-
-// budgetFromEffort maps a reasoning-effort level onto an Anthropic
-// thinking budget. The wire has no effort vocabulary; the mapping is the
-// documented heuristic tiering.
-func budgetFromEffort(effort string) int {
-	switch effort {
-	case "minimal":
-		return 1024
-	case "low":
-		return 2048
-	case "medium":
-		return 4096
-	case "high":
-		return 8192
-	case "max":
-		return 16384
-	default:
-		return 0
-	}
 }
 
 type wireResponse struct {

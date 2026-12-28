@@ -55,12 +55,12 @@ pair + IR), **degraded** (translated with a recorded loss), **emulated**
 | Text content | translated | translated | translated |
 | Client tools: definitions, calls, results | translated | translated | translated |
 | Streaming | translated | translated (`stream: true` forced) | translated |
-| Extended thinking | translated — no wire field out; `reasoning` / `reasoning_content` decoded in | translated (`reasoning`, `encrypted_content`) | translated (`thinking` blocks with signatures) |
+| Extended thinking | translated — no wire field out; `reasoning` / `reasoning_content` decoded in; a mapped effort is fitted inside `max_tokens` (visible reserve 1024) | translated (`reasoning`, `encrypted_content`); the effort is fitted inside `max_output_tokens` | translated (`thinking` blocks with signatures); enabled budgets are clamped to leave the visible reserve and omitted when no legal budget fits |
 | Images in user content | translated (`image_url` ↔ `images[]`) | translated (`input_image`) | translated (`image` block) |
 | Images in tool results | translated for OpenAI/Anthropic clients; **degraded when the target is the Ollama-native wire** (catalog №1) | translated | translated |
 | Images with an Anthropic file source | degraded — the `file_id` decodes away (catalog №2) | degraded (catalog №2) | degraded (catalog №2) |
 | Server tools (`web_search` / `web_fetch`) | emulated (web-tool accounts, ADR-015); a replayed history's server-tool blocks reach the model as an assistant function call plus a `role:"tool"` message | emulated | translated (`server_tool_use` blocks) |
-| Stop reasons | translated | translated (`incomplete` reads as max-tokens) | translated |
+| Stop reasons | translated | translated (`incomplete_details.reason` discriminates: `max_output_tokens` → max-tokens, `content_filter` → content-filter, `steered` → pause-turn; the remaining output-bound reasons read as max-tokens) | translated (`content_filter` encodes as the documented `refusal` stop reason) |
 | Usage | translated (per-flavour counters, catalog №11) | translated | translated (cache counters, `server_tool_use` counters) |
 | Cache markers | not supported (catalog №9) | not supported | forwarded verbatim |
 
@@ -174,6 +174,17 @@ fix lands with its fixture, matrix row, test and this entry's update.
     (`internal/translate/ollama/ollama.go`, `EncodeRequest`; ollama/ollama
     docs/api.md at `b207a5a`, read 2026-12-15). Neither message carries the
     call id: the native wire defines none.
+16. **Reasoning budget vs `max_tokens`** — thinking/reasoning tokens count
+    toward the output limit on every supported target (Anthropic
+    `max_tokens`, OpenAI `max_output_tokens`/`max_completion_tokens`). A
+    mapped reasoning effort whose documented budget tier cannot fit beside
+    the 1024-token visible-output reserve is lowered to the highest tier that
+    fits, or cleared to the target default when none fits, and the change is
+    traced as `compat_policy` `reasoning_effort`; an Anthropic enabled
+    thinking budget is clamped to `max_tokens - 1024` and omitted when it
+    cannot hold Anthropic's 1024-token minimum plus the reserve. A
+    configured `max_tokens_clamp` on the model row applies before the fit.
+    See [model compatibility](model-compat.md).
 
 ## Request-side mapping
 
@@ -200,7 +211,7 @@ fabricated caption shared by every file id.
 | `system` message inside `messages` | carried as a system-role message holding its text, never left as `content: null` (the same 400; agents append hook output and injected reminders mid-conversation) | system-role input item | kept verbatim |
 | Context-window marker `[1m]` / `[1M]` | stripped at routing, case-insensitively: the marker is never part of the model identity, so the base model routes, dispatches and matches — the strip is recorded as a `context_override` event ([route trace](route-trace.md)) | base model | base model |
 | Tool result | role `tool` message | `function_call_output` item | `tool_result` block |
-| Extended thinking | `reasoning_effort` is read from the raw body into the request's thinking intent, which the compatibility policy then governs; the codec itself has no wire field for it and never forwards an effort hint | `reasoning` (effort) and `encrypted_content` | `thinking` parameter — enabled with a budget, or adaptive — plus thinking blocks carrying an opaque signature |
+| Extended thinking | `reasoning_effort` is read from the raw body into the request's thinking intent, which the compatibility policy then governs; the codec itself has no wire field for it and never forwards an effort hint | `reasoning` (effort) and `encrypted_content` | `thinking` parameter — enabled with a budget, or adaptive — plus thinking blocks carrying an opaque signature. An enabled budget is clamped to `max_tokens - 1024` and omitted when `max_tokens` cannot hold the 1024-token minimum plus that visible reserve (thinking tokens count toward `max_tokens`: platform.claude.com/docs/en/build-with-claude/extended-thinking, accessed 2026-12-28) |
 | Cache markers | — | — | `cache_control`, forwarded verbatim |
 | Recorded gateway controls (Claude Code 2.1.337 fixtures) | `output_config.effort` rides the request's effort intent and reaches an OpenAI target as `reasoning_effort` — the gateway's own knob, never swept away by a thinking policy (traced as a `compat_policy` event); `context_management` edits are accepted: the recorded `clear_thinking_20251015` with `keep: all` is the no-op the trace names as such, any other keep traces as not-served and the request runs unchanged; a tool's `defer_loading` flag survives an Anthropic→Anthropic round trip and is dropped (with `UnknownBlockPart`, see below) on a crossing; content blocks the IR does not model (`tool_reference` in a ToolSearch result, recorded verbatim) ride a same-protocol round trip byte-exact and drop with the result's text on a crossing | the same crossing behavior | the same passthrough semantics |
 | `thinking.display` | recorded (`omitted` / `summarized`); `omitted` blanks the answer's thinking text to the client — the thinking block stays with empty text and its signature (verified against the shipped CLI: an empty-text thinking block with a signature is accepted, answered, never retried); `summarized` and the default keep the trace text | text as the target produced it | the display-mapped output |
@@ -224,7 +235,7 @@ every supported upstream.
 | Text | `choices[0].message.content` | `output_text` parts of a message item; stream: item added → content part added → `output_text.delta`×N → `output_text.done` → `output_text.annotation.added`×N (one per citation the proxy resolved against the web sources it answered for the request; `url_citation` with `start_index`/`end_index` character offsets) → content part done → item done (streaming-events reference and openai-openapi 2.3.0 `ResponseOutputTextAnnotationAddedEvent`/`UrlCitationBody`, accessed 2026-12-15); the completed snapshot and the non-streaming `output_text` part carry the same `annotations` array | `text` block |
 | Tool call | `tool_calls[]`, with `finish_reason: tool_calls` | function-call item; stream: item added → `function_call_arguments.delta`×N → `function_call_arguments.done` (the assembled arguments string) → item done (streaming-events reference, accessed 2026-12-15) | `tool_use` block, with `stop_reason: tool_use` |
 | Thinking | `reasoning` / `reasoning_content` on the message, decoded into a thinking part; stream: leading `delta.reasoning` / `delta.reasoning_content` chunks map one `Delta(thinking)` each into one thinking block, closed before the text/tool block, while fragments arriving after content opened buffer and flush as their own thinking block once all open content/tool blocks close (interleaved traces are delivered at block boundaries, a documented limit; reasoning after the terminal `message_delta` is ignored) (Anthropic streaming reference: `thinking_delta` is incremental and blocks are sequential, accessed 2026-12-27; compat field per ollama/ollama#17911); the chat encoder has no thinking channel | reasoning item; stream: item added → `reasoning_summary_part.added` → `reasoning_summary_text.delta`×N → `reasoning_summary_text.done` → `reasoning_summary_part.done` → item done (streaming-events reference, accessed 2026-12-15) | thinking block with its opaque signature |
-| Stop reason | `finish_reason` | `status` on the terminal snapshot (`response.incomplete` with `incomplete_details.reason:"max_output_tokens"` for a max-tokens stop — the streaming reference's terminal shape; accessed 2026-12-06) | `stop_reason` |
+| Stop reason | `finish_reason` | `status` on the terminal snapshot (`response.incomplete` with `incomplete_details.reason`: `max_output_tokens` for a max-tokens stop, `content_filter` for the content filter, `steered` for a paused turn — the official enum is `max_output_tokens`/`max_messages`/`content_filter`/`steered`/`reasoning_deadline_exceeded`; streaming reference accessed 2026-12-06, schema enum 2026-12-28) | `stop_reason`; `content_filter` has no Anthropic value and encodes as `refusal` ("when streaming classifiers intervene to handle potential policy violations", anthropic-sdk-python StopReason, accessed 2026-12-28) |
 | Usage | `prompt_tokens` / `completion_tokens` / `total_tokens` — always emitted (zeros explicit, like the streaming usage chunk; catalog №11) | usage on the terminal `response.completed` event, detail objects always present (`cached_tokens`+`cache_write_tokens`, `reasoning_tokens`) | `input_tokens` / `output_tokens`, plus the cache counters and the `server_tool_use` web-request counters, the `cache_creation` TTL breakdown, `output_tokens_details` and the serving metadata strings (catalog №11) |
 
 Thinking an upstream volunteers for a request that never enabled it is dropped

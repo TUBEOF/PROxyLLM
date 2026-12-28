@@ -76,8 +76,12 @@ silent:
 - **`cache_control` markers** — forwarded verbatim on an
   Anthropic→Anthropic route; dropped on every other route, with a debug log
   naming the field.
-- **`max_tokens`** — clamped when the operator configured a clamp for the
-  target, and only then: the proxy never guesses a model's output limit.
+- **`max_tokens`** — clamped to the target's `max_tokens_clamp` when the
+  operator configured one, and only then: the proxy never guesses a model's
+  output limit. Enabled thinking budgets and mapped reasoning efforts are
+  fitted inside `max_tokens` with a visible-output reserve, so a thinking
+  budget never leaves the answer one token (see
+  [model compatibility](../reference/model-compat.md)).
 - **Context window** — the model row's window feeds the capability filter
   and the token estimate; requests that would overflow fail over to a
   target that can take them.
@@ -140,4 +144,7 @@ export ANTHROPIC_MODEL="claudecode/sonnet"   # any model row or alias
 Claude Code's auxiliary requests (the WebFetch summarizer, the auto-mode
 classifier) use pinned model IDs that change with every Claude Code
 release, which is why the alias map supports wildcards — see
-[Claude Code with non-Claude models](../cli-claude-code.md).
+[Claude Code with non-Claude models](../cli-claude-code.md). They are
+ordinary model requests: the proxy applies the same policy and relays
+`stop_reason` unchanged, including `max_tokens` when an upstream genuinely
+hits the output limit.

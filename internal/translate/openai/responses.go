@@ -269,7 +269,7 @@ func (ResponsesCodec) DecodeResponse(raw []byte) (ir.Response, error) {
 	}
 	switch w.Status {
 	case "incomplete":
-		resp.StopReason = ir.StopMaxTokens
+		resp.StopReason = incompleteStopReason(w.IncompleteDetails)
 	default:
 		if hasToolCall {
 			resp.StopReason = ir.StopToolUse
@@ -285,17 +285,15 @@ func (ResponsesCodec) DecodeResponse(raw []byte) (ir.Response, error) {
 // governs both), so every schema-required member is present.
 func (ResponsesCodec) EncodeResponse(resp ir.Response) ([]byte, error) {
 	status := "completed"
-	details := false
-	if resp.StopReason == ir.StopMaxTokens {
+	var details *responsesIncompleteDetails
+	switch resp.StopReason {
+	case ir.StopMaxTokens, ir.StopContentFilter, ir.StopPauseTurn:
 		status = "incomplete"
-		details = true
+		details = &responsesIncompleteDetails{Reason: incompleteReasonForStop(resp.StopReason)}
 	}
 	w := responsesResponseEnvelope(status, resp.ID, resp.Model, time.Now().Unix())
 	w.Usage = responsesUsageToWire(resp.Usage)
-	if details {
-		reason := json.RawMessage(`{"reason":"max_output_tokens"}`)
-		w.IncompleteDetails = &reason
-	}
+	w.IncompleteDetails = details
 	calls := 0
 	for _, p := range resp.Content {
 		switch pt := p.(type) {
@@ -734,24 +732,61 @@ type responsesWireUsage struct {
 // output/usage) is present on the wire; unknown-when-untracked members emit
 // their documented neutral values (null / auto / 1.0 / true) exactly like
 // the streaming snapshots.
+// responsesIncompleteDetails is the documented incomplete_details object;
+// reason is one of max_output_tokens, max_messages, content_filter, steered or
+// reasoning_deadline_exceeded (developers.openai.com/api/reference/resources/responses
+// schema, accessed 2026-12-28).
+type responsesIncompleteDetails struct {
+	Reason string `json:"reason"`
+}
+
+// incompleteStopReason maps the documented incomplete_details.reason onto the
+// IR: content_filter is the safety filter, steered is a safe-boundary pause
+// for a successor response; the output-bound reasons (and an absent detail)
+// read as max_tokens.
+func incompleteStopReason(d *responsesIncompleteDetails) ir.StopReason {
+	if d != nil {
+		switch d.Reason {
+		case "content_filter":
+			return ir.StopContentFilter
+		case "steered":
+			return ir.StopPauseTurn
+		}
+	}
+	return ir.StopMaxTokens
+}
+
+// incompleteReasonForStop is the inverse of incompleteStopReason for the
+// encode side.
+func incompleteReasonForStop(s ir.StopReason) string {
+	switch s {
+	case ir.StopContentFilter:
+		return "content_filter"
+	case ir.StopPauseTurn:
+		return "steered"
+	default:
+		return "max_output_tokens"
+	}
+}
+
 type responsesWireResponse struct {
-	ID                string               `json:"id"`
-	Object            string               `json:"object"`
-	CreatedAt         int64                `json:"created_at"`
-	Status            string               `json:"status"`
-	Error             *wireAPIError        `json:"error"`
-	IncompleteDetails *json.RawMessage     `json:"incomplete_details"`
-	Instructions      string               `json:"instructions"`
-	Tools             []json.RawMessage    `json:"tools"`
-	ParallelToolCalls bool                 `json:"parallel_tool_calls"`
-	Metadata          map[string]string    `json:"metadata"`
-	ToolChoice        *responsesToolChoice `json:"tool_choice"`
-	Temperature       *float64             `json:"temperature"`
-	TopP              *float64             `json:"top_p"`
-	AccessPrograms    *json.RawMessage     `json:"access_programs"`
-	Model             string               `json:"model"`
-	Output            []responsesWireItem  `json:"output"`
-	Usage             *responsesWireUsage  `json:"usage"`
+	ID                string                      `json:"id"`
+	Object            string                      `json:"object"`
+	CreatedAt         int64                       `json:"created_at"`
+	Status            string                      `json:"status"`
+	Error             *wireAPIError               `json:"error"`
+	IncompleteDetails *responsesIncompleteDetails `json:"incomplete_details"`
+	Instructions      string                      `json:"instructions"`
+	Tools             []json.RawMessage           `json:"tools"`
+	ParallelToolCalls bool                        `json:"parallel_tool_calls"`
+	Metadata          map[string]string           `json:"metadata"`
+	ToolChoice        *responsesToolChoice        `json:"tool_choice"`
+	Temperature       *float64                    `json:"temperature"`
+	TopP              *float64                    `json:"top_p"`
+	AccessPrograms    *json.RawMessage            `json:"access_programs"`
+	Model             string                      `json:"model"`
+	Output            []responsesWireItem         `json:"output"`
+	Usage             *responsesWireUsage         `json:"usage"`
 }
 
 // ---- conversions ----

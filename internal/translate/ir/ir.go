@@ -329,6 +329,22 @@ type ThinkingConfig struct {
 	Display string
 }
 
+// MinThinkingBudgetTokens is the minimum enabled thinking budget Anthropic
+// documents: budget_tokens must be >= 1024 and less than max_tokens, and
+// thinking tokens count toward max_tokens
+// (platform.claude.com/docs/en/build-with-claude/extended-thinking, accessed
+// 2026-12-28; anthropic-sdk-python ThinkingConfigEnabledParam).
+const MinThinkingBudgetTokens = 1024
+
+// VisibleOutputReserveTokens is the visible answer the proxy keeps when it
+// derives or clamps a reasoning budget against a request's max_tokens:
+// reasoning tokens count toward the output limit on every supported target
+// (Anthropic thinking tokens count toward max_tokens; OpenAI
+// max_output_tokens and max_completion_tokens include reasoning tokens —
+// developers.openai.com/api/reference/resources/responses, accessed
+// 2026-12-28).
+const VisibleOutputReserveTokens = 1024
+
 // EffortFromBudget maps a thinking budget_tokens to a reasoning-effort level.
 // Tiers follow the shared codec heuristic (high >= 8192, medium >= 4096,
 // low > 0); a zero budget has no effort mapping ("" — callers keep their
@@ -343,6 +359,26 @@ func EffortFromBudget(budget int) string {
 		return "low"
 	default:
 		return ""
+	}
+}
+
+// BudgetFromEffort maps a reasoning-effort level onto the documented thinking
+// budget tiering — the inverse of EffortFromBudget for the tiers the proxy
+// derives, extended to the minimal and max spellings.
+func BudgetFromEffort(effort string) int {
+	switch effort {
+	case "minimal":
+		return 1024
+	case "low":
+		return 2048
+	case "medium":
+		return 4096
+	case "high":
+		return 8192
+	case "max":
+		return 16384
+	default:
+		return 0
 	}
 }
 

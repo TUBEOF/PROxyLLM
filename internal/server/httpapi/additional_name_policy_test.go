@@ -100,7 +100,7 @@ func TestAdditionalName_AnthropicMessagesAppliesTheModelPolicy(t *testing.T) {
 	// tier); the strip default removes the thinking parameter entirely, so
 	// the effort the upstream sees distinguishes the policies.
 	status, body := e.postAnthropic(t, "/v1/messages",
-		`{"model":"ax/gpt-5","max_tokens":4096,"thinking":{"type":"enabled","budget_tokens":8192},"messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"ax/gpt-5","max_tokens":16384,"thinking":{"type":"enabled","budget_tokens":8192},"messages":[{"role":"user","content":"hi"}]}`)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", status, body)
 	}

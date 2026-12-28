@@ -444,9 +444,11 @@ func (e *responsesStreamEncoder) emitBlockStop(ev ir.StreamEvent) error {
 // emitCompleted maps a MessageDelta onto the terminal snapshot event: the
 // complete snapshot for a natural stop, and — per the streaming reference
 // (developers.openai.com/api/reference/resources/responses, accessed
-// 2026-12-06) — `response.incomplete` with `status:"incomplete"` and
-// `incomplete_details.reason:"max_output_tokens"` when the answer was cut
-// off. The non-streaming envelope (EncodeResponse) renders the same split.
+// 2026-12-06; incomplete_details.reason enum accessed 2026-12-28) —
+// `response.incomplete` with `status:"incomplete"` and the documented
+// incomplete_details.reason when the answer was cut off
+// (max_output_tokens/content_filter/steered). The non-streaming envelope
+// (EncodeResponse) renders the same split.
 func (e *responsesStreamEncoder) emitCompleted(ev ir.StreamEvent) error {
 	var md *ir.MessageDeltaPayload
 	if ev.MessageDelta != nil {
@@ -458,13 +460,15 @@ func (e *responsesStreamEncoder) emitCompleted(ev ir.StreamEvent) error {
 	}
 	name := "response.completed"
 	resp := e.baseSnapshot("completed")
-	if md != nil && md.StopReason == ir.StopMaxTokens {
-		// Truncated, not finished: the same terminal shape the codex backend
-		// sends — clients must know the answer was cut off.
-		name = "response.incomplete"
-		resp.Status = "incomplete"
-		reason := json.RawMessage(`{"reason":"max_output_tokens"}`)
-		resp.IncompleteDetails = &reason
+	if md != nil {
+		switch md.StopReason {
+		case ir.StopMaxTokens, ir.StopContentFilter, ir.StopPauseTurn:
+			// Cut off, not finished: the same terminal shape the codex
+			// backend sends — clients must know the answer was cut off.
+			name = "response.incomplete"
+			resp.Status = "incomplete"
+			resp.IncompleteDetails = &responsesIncompleteDetails{Reason: incompleteReasonForStop(md.StopReason)}
+		}
 	}
 	resp.Usage = &responsesWireUsage{
 		InputTokens:         u.InputTokens,
@@ -587,30 +591,30 @@ func (e *responsesStreamEncoder) baseSnapshot(status string) *respEncSnapshot {
 // (which tolerates absent fields), this struct reproduces the exact wire
 // shape the fixture carries.
 type respEncSnapshot struct {
-	ID                 string              `json:"id"`
-	Object             string              `json:"object"`
-	CreatedAt          int64               `json:"created_at"`
-	Status             string              `json:"status"`
-	Error              *wireAPIError       `json:"error"`
-	IncompleteDetails  *json.RawMessage    `json:"incomplete_details"`
-	Instructions       string              `json:"instructions"`
-	MaxOutputTokens    *int                `json:"max_output_tokens"`
-	AccessPrograms     *json.RawMessage    `json:"access_programs"`
-	Model              string              `json:"model"`
-	Output             []responsesWireItem `json:"output"`
-	ParallelToolCalls  bool                `json:"parallel_tool_calls"`
-	PreviousResponseID *string             `json:"previous_response_id"`
-	Reasoning          respEncReasoning    `json:"reasoning"`
-	Store              bool                `json:"store"`
-	Temperature        float64             `json:"temperature"`
-	Text               respEncText         `json:"text"`
-	ToolChoice         string              `json:"tool_choice"`
-	Tools              []json.RawMessage   `json:"tools"`
-	TopP               float64             `json:"top_p"`
-	Truncation         string              `json:"truncation"`
-	Usage              *responsesWireUsage `json:"usage"`
-	User               *string             `json:"user"`
-	Metadata           map[string]any      `json:"metadata"`
+	ID                 string                      `json:"id"`
+	Object             string                      `json:"object"`
+	CreatedAt          int64                       `json:"created_at"`
+	Status             string                      `json:"status"`
+	Error              *wireAPIError               `json:"error"`
+	IncompleteDetails  *responsesIncompleteDetails `json:"incomplete_details"`
+	Instructions       string                      `json:"instructions"`
+	MaxOutputTokens    *int                        `json:"max_output_tokens"`
+	AccessPrograms     *json.RawMessage            `json:"access_programs"`
+	Model              string                      `json:"model"`
+	Output             []responsesWireItem         `json:"output"`
+	ParallelToolCalls  bool                        `json:"parallel_tool_calls"`
+	PreviousResponseID *string                     `json:"previous_response_id"`
+	Reasoning          respEncReasoning            `json:"reasoning"`
+	Store              bool                        `json:"store"`
+	Temperature        float64                     `json:"temperature"`
+	Text               respEncText                 `json:"text"`
+	ToolChoice         string                      `json:"tool_choice"`
+	Tools              []json.RawMessage           `json:"tools"`
+	TopP               float64                     `json:"top_p"`
+	Truncation         string                      `json:"truncation"`
+	Usage              *responsesWireUsage         `json:"usage"`
+	User               *string                     `json:"user"`
+	Metadata           map[string]any              `json:"metadata"`
 }
 
 type respEncReasoning struct {

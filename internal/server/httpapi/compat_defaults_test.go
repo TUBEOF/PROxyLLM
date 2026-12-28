@@ -7,8 +7,9 @@ package httpapi
 //   - server-tool emulation → emulate-firecrawl for every target;
 //   - cache_control → "" (markers keep riding; only the target's own
 //     surface decides what they mean).
-// The stored compat blob contributes only the context window the model
-// sync detected; policy overrides have no writer.
+// The stored compat blob contributes the facts about the row — the context
+// window the model sync detected and the operator-supplied max_tokens_clamp;
+// other policy overrides have no writer.
 
 import (
 	"context"
@@ -252,6 +253,23 @@ func TestCompatFor_MissingRowTakesDerivedDefaults(t *testing.T) {
 	if c.ServerToolEmulation != routing.EmulationEmulateFirecrawl {
 		t.Fatalf("nil router: ServerToolEmulation = %q, want %q",
 			c.ServerToolEmulation, routing.EmulationEmulateFirecrawl)
+	}
+}
+
+// The row's compat blob carries the operator-supplied output clamp; compatFor
+// must wire it so a target with a lower output limit caps max_tokens (and
+// traces the clamp).
+func TestCompatFor_ReadsMaxTokensClamp(t *testing.T) {
+	caps := json.RawMessage(`{"streaming":true,"tools":true,"thinking":true}`)
+	st := seedCompatModel(t, "acc-ollama", "ollama-cloud/m", caps,
+		json.RawMessage(`{"context_window":200000,"max_tokens_clamp":8192}`))
+	a := &api{store: st}
+	c := a.compatFor(context.Background(), "ollama-cloud/m")
+	if c.MaxTokensClamp != 8192 {
+		t.Fatalf("MaxTokensClamp = %d, want 8192 from the landed row's compat blob", c.MaxTokensClamp)
+	}
+	if c.ContextWindow != 200000 {
+		t.Fatalf("ContextWindow = %d, want 200000", c.ContextWindow)
 	}
 }
 

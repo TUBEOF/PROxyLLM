@@ -176,10 +176,11 @@ func (a *api) liveWebToolFamilies() map[string]bool {
 // compatFor loads the compat policy of the model the request will LAND on.
 // The model row's capabilities drive the policy (there is no WebUI compat
 // editor — the defaults are internal policy, capability-aware); the stored
-// compat blob contributes only the context window the model sync detected.
-// The policy knobs themselves (thinking handling, emulation, clamp, cache
-// markers) derive from the row's capabilities — an operator override would
-// have no writer, so none is applied.
+// compat blob contributes the facts about the row: the context window the
+// model sync detected and the operator-supplied output limit
+// (max_tokens_clamp). The policy knobs themselves (thinking handling,
+// emulation, cache markers) derive from the row's capabilities — an operator
+// override would have no writer, so none is applied.
 //
 // The landed model is what the policy belongs to, so the lookup follows the
 // same two shifts the router applies before it routes: the Claude Code
@@ -213,6 +214,7 @@ func (a *api) compatFor(ctx context.Context, model string) routing.Compat {
 	c.ThinkingHandling = defaultThinkingFor(m.Capabilities)
 	c.ServerToolEmulation = routing.EmulationEmulateFirecrawl
 	c.ContextWindow = storage.ContextWindowFromCompat(m.Compat)
+	c.MaxTokensClamp = storage.MaxTokensClampFromCompat(m.Compat)
 	// The families an enabled web-tool account serves: the emulation policy
 	// adds one to a request that declares none, so a plain CLI still reaches
 	// the emulation loop.

@@ -218,8 +218,9 @@ these keys means the default.
 | `onboarding_state` | JSON wizard progress (`version`, `completed[]`, `dismissed`, timestamps); written through `PUT /api/admin/onboarding` | [Operating: first run](operating.md#first-run) |
 
 The per-model compatibility policy is stored on the model row, not in this
-store — the detected `context_window` rides the row's compat blob, the rest
-derives from the row's capabilities; see
+store — the row's compat blob carries facts (`context_window` detected by the
+sync, `max_tokens_clamp` supplied by the operator), the rest derives from the
+row's capabilities; see
 [model compatibility](reference/model-compat.md#the-settings).
 
 ## Master key

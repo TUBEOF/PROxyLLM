@@ -168,20 +168,44 @@ func (s *Store) DeleteModel(ctx context.Context, id string) error {
 }
 
 // rejectCompatPolicyKeys refuses a compat blob that tries to pin a policy
-// knob (thinking handling, emulation, clamps, cache markers). The compat
-// model carries facts the sync detects (the context window); policy comes
-// from the row's capabilities, never from a stored override with no writer.
+// knob (thinking handling, emulation, cache markers). The compat model
+// carries facts about the row — the detected context window and the
+// operator-supplied output limit (max_tokens_clamp, a non-negative integer);
+// policy comes from the row's capabilities, never from a stored override with
+// no writer.
 func rejectCompatPolicyKeys(compat json.RawMessage) error {
 	var blob map[string]json.RawMessage
 	if err := json.Unmarshal(compat, &blob); err != nil {
 		return fmt.Errorf("model compat: not a JSON object: %w: %w", ErrInvalid, err)
 	}
-	for k := range blob {
-		if k != "context_window" {
+	for k, raw := range blob {
+		switch k {
+		case "context_window":
+		case "max_tokens_clamp":
+			var v int
+			if err := json.Unmarshal(raw, &v); err != nil || v < 0 {
+				return fmt.Errorf("model compat: max_tokens_clamp must be a non-negative integer: %w", ErrInvalid)
+			}
+		default:
 			return fmt.Errorf("model compat: policy override %q has no writer — policy derives from the row's capabilities: %w", k, ErrInvalid)
 		}
 	}
 	return nil
+}
+
+// MaxTokensClampFromCompat extracts a positive max_tokens_clamp from a compat
+// blob; missing, malformed or non-positive values read as 0 (off).
+func MaxTokensClampFromCompat(compat json.RawMessage) int {
+	if len(compat) == 0 {
+		return 0
+	}
+	var blob struct {
+		MaxTokensClamp int `json:"max_tokens_clamp"`
+	}
+	if err := json.Unmarshal(compat, &blob); err != nil || blob.MaxTokensClamp < 0 {
+		return 0
+	}
+	return blob.MaxTokensClamp
 }
 
 // ContextWindowFromCompat extracts a non-zero context_window from a compat

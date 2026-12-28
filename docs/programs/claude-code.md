@@ -171,6 +171,17 @@ the streaming endpoint itself returned `404` [CC6] [CC4].
   redirects fails discovery silently [CC2].
 - **Inference redirects.** **unverified**: the official pages describe
   redirect handling for model discovery only, not for inference requests.
+- **Output limit and auto mode.** Auto mode is a permission mode; its
+  classifier requests are ordinary model requests, and the official pages
+  define no auto-mode-specific `max_tokens`/`stop_reason` contract [CC13].
+  When a response ends with `stop_reason: max_tokens` (the requested or model
+  maximum was reached), Claude Code re-issues the request with a synthetic
+  "Output token limit hit" turn and, after the retries, ends with the
+  generic `API Error: Claude's response exceeded the 32000 output token
+  maximum…` message [CC6] [CC4]. The proxy relays `max_tokens` unchanged —
+  it never hides a truncation — and fits reasoning/thinking budgets inside
+  `max_tokens` so a reasoning target does not spend the whole budget on
+  thinking (see [model compatibility](../reference/model-compat.md)).
 - **Open lists.** The gateway compatibility guide tells gateways to forward
   `anthropic-*` headers and request body fields as open lists rather than
   allowlisting the set they observe today [CC2].
@@ -196,3 +207,4 @@ capture, which used the 2.1.358 binary [CC12].
 | CC10 | `https://code.claude.com/docs/en/network-config` (streaming idle watchdogs) | unversioned documentation | 2026-12-27 |
 | CC11 | `https://code.claude.com/docs/en/claude-apps-gateway-deploy` (ping cadence on non-Anthropic upstreams) | unversioned documentation | 2026-12-27 |
 | CC12 | local `claude --version` capture against the PROxyLLM test instance (`--include-partial-messages`, `long_ttft` / `long_ttft_keepalive` / `silent_ttft`) | 2.1.358 | 2026-12-27 |
+| CC13 | `https://code.claude.com/docs/en/permission-modes` | unversioned documentation | 2026-12-28 |

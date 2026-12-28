@@ -180,7 +180,48 @@ func ApplyCompat(c Compat, req ir.Request) (ir.Request, *Trace, error) {
 			"preserved: the recorded output_config effort is the gateway's own knob")
 		req.ReasoningEffort = capturedEffort
 	}
+	// The output clamp ran above, so the fit sees the target's own limit.
+	req = fitReasoningBudget(req, trace)
 	return req, trace, nil
+}
+
+// effortTiers orders the effort levels the proxy derives budgets for, lowest
+// to highest.
+var effortTiers = []string{"minimal", "low", "medium", "high", "max"}
+
+// fitReasoningBudget keeps visible output when a request pins max_tokens:
+// reasoning tokens count toward the output limit on every supported target
+// (Anthropic thinking tokens count toward max_tokens; OpenAI
+// max_output_tokens/max_completion_tokens includes reasoning tokens). An
+// effort whose documented budget tier leaves less than the visible-output
+// reserve is lowered to the highest tier that fits; when no tier fits, the
+// effort is cleared so the target's own default applies instead of the proxy
+// spending the whole budget on reasoning. MaxTokens 0 means "provider
+// default" and leaves the effort alone. Every adjustment is traced.
+func fitReasoningBudget(req ir.Request, trace *Trace) ir.Request {
+	if req.MaxTokens <= 0 || req.ReasoningEffort == "" {
+		return req
+	}
+	budget := ir.BudgetFromEffort(req.ReasoningEffort)
+	limit := req.MaxTokens - ir.VisibleOutputReserveTokens
+	if budget == 0 || budget <= limit {
+		return req
+	}
+	fit := ""
+	for _, tier := range effortTiers {
+		if ir.BudgetFromEffort(tier) <= limit {
+			fit = tier
+		}
+	}
+	label := fit
+	if label == "" {
+		label = "target default"
+	}
+	trace.CompatPolicy("reasoning_effort", fit,
+		"effort "+req.ReasoningEffort+" (budget "+strconv.Itoa(budget)+") leaves no visible output within max_tokens "+
+			strconv.Itoa(req.MaxTokens)+"; lowered to "+label)
+	req.ReasoningEffort = fit
+	return req
 }
 
 // applyThinking enforces the thinking_handling policy. Requests without a

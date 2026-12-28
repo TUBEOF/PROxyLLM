@@ -131,3 +131,35 @@ func TestModel_RejectsUnknownProvider(t *testing.T) {
 		t.Error("model with unknown provider must fail (FK violation)")
 	}
 }
+
+// The compat blob carries facts about the row — the detected context window
+// and the operator-supplied output limit (max_tokens_clamp). Other keys are
+// policy overrides with no writer and stay refused; a malformed clamp is
+// refused at the write boundary.
+func TestModel_CompatFactsRoundTripAndOverridesRefused(t *testing.T) {
+	s := openTokenStore(t)
+	seedProvider(t, s, "p1")
+	ctx := context.Background()
+
+	blob := json.RawMessage(`{"context_window":200000,"max_tokens_clamp":8192}`)
+	if err := s.PutModel(ctx, Model{ID: "m1", ProviderID: "p1", Name: "m1", Compat: blob}); err != nil {
+		t.Fatalf("PutModel with facts: %v", err)
+	}
+	got, err := s.GetModel(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, c := ContextWindowFromCompat(got.Compat), MaxTokensClampFromCompat(got.Compat); w != 200000 || c != 8192 {
+		t.Errorf("facts = window %d clamp %d, want 200000/8192", w, c)
+	}
+
+	for _, bad := range []string{
+		`{"max_tokens_clamp":-1}`,
+		`{"max_tokens_clamp":"8192"}`,
+		`{"thinking_handling":"strip"}`,
+	} {
+		if err := s.PutModel(ctx, Model{ID: "m2", ProviderID: "p1", Name: "m2", Compat: json.RawMessage(bad)}); err == nil {
+			t.Errorf("PutModel accepted compat %s", bad)
+		}
+	}
+}

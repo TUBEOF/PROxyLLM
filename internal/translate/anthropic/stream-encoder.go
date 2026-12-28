@@ -348,7 +348,7 @@ func (e *streamEncoder) encode(ev ir.StreamEvent) ([]wireEvent, error) {
 		name, data, err := marshal(wireMessageDeltaEvent{
 			Type: "message_delta",
 			Delta: wireMessageDeltaDelta{
-				StopReason:   md.StopReason,
+				StopReason:   stopReasonToWire(md.StopReason),
 				StopSequence: seq,
 			},
 			Usage: usageToWire(md.Usage),

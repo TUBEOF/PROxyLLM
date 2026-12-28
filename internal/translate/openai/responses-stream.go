@@ -213,9 +213,9 @@ func (d *responsesStreamDecoder) mapEvent(w *responsesWireStreamEvent) {
 		}
 		if d.finish == "" {
 			// Status completed → end_turn unless the final output holds
-			// function calls.
+			// function calls; incomplete discriminates its documented reason.
 			if w.Response != nil && w.Response.Status == "incomplete" {
-				d.finish = ir.StopMaxTokens
+				d.finish = incompleteStopReason(w.Response.IncompleteDetails)
 			} else if d.hasTool {
 				d.finish = ir.StopToolUse
 			} else {
