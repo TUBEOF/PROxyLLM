@@ -194,10 +194,14 @@ var effortTiers = []string{"minimal", "low", "medium", "high", "max"}
 // (Anthropic thinking tokens count toward max_tokens; OpenAI
 // max_output_tokens/max_completion_tokens includes reasoning tokens). An
 // effort whose documented budget tier leaves less than the visible-output
-// reserve is lowered to the highest tier that fits; when no tier fits, the
-// effort is cleared so the target's own default applies instead of the proxy
-// spending the whole budget on reasoning. MaxTokens 0 means "provider
-// default" and leaves the effort alone. Every adjustment is traced.
+// reserve is lowered to the highest tier that fits; when no tier leaves the
+// full reserve but the minimal tier still leaves at least one visible token,
+// minimal is chosen; only when no positive budget leaves any visible token
+// (max_tokens <= the 1024-token minimum) is the effort cleared to the target's
+// default. Clearing leaves the target's own default reasoning in effect — a
+// model may still reason by default — because the effort vocabulary has no
+// portable disabled value. MaxTokens 0 means "provider default" and leaves the
+// effort alone. Every adjustment is traced.
 func fitReasoningBudget(req ir.Request, trace *Trace) ir.Request {
 	if req.MaxTokens <= 0 || req.ReasoningEffort == "" {
 		return req
@@ -209,7 +213,8 @@ func fitReasoningBudget(req ir.Request, trace *Trace) ir.Request {
 	}
 	fit := ""
 	for _, tier := range effortTiers {
-		if ir.BudgetFromEffort(tier) <= limit {
+		tierBudget := ir.BudgetFromEffort(tier)
+		if tierBudget <= limit || (tier == "minimal" && tierBudget < req.MaxTokens) {
 			fit = tier
 		}
 	}

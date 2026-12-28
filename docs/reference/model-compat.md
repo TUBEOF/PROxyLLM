@@ -98,17 +98,26 @@ count toward the request's output limit on every supported target
 (Anthropic `max_tokens` includes thinking; OpenAI `max_output_tokens` and
 `max_completion_tokens` include reasoning tokens). When a request carries a
 `max_tokens` limit and a reasoning effort whose documented budget tier
-(`minimal` 1024, `low` 2048, `medium` 4096, `high` 8192, `max` 16384) would
-leave less than the 1024-token visible-output reserve, the policy lowers the
-effort to the highest tier that fits and records `reasoning_effort` in the
-trace; when no tier fits, the effort is cleared so the target's own default
-applies. The Anthropic encoder applies the same rule to an enabled thinking
-budget — clamped to `max_tokens - 1024` and omitted when it cannot hold
-Anthropic's 1024-token minimum plus the reserve — so a reasoning target never
-spends the whole budget on thinking and returns a spurious `max_tokens` stop.
-`max_tokens: 0` (provider default) leaves the effort untouched. The
-`max_tokens_clamp` fact, when set, applies first and the effort fits into the
-clamped limit.
+(`minimal` 1024, `low` 2048, `medium` 4096, `high` 8192, `xhigh`/`max`
+16384) would leave less than the 1024-token visible-output reserve, the
+policy lowers the effort to the highest tier that fits; when no tier leaves
+the full reserve but `minimal` still leaves at least one visible token,
+`minimal` is chosen. Only when no positive budget leaves any visible token
+(`max_tokens` ≤ 1024) is the effort cleared to the target default, and the
+adjustment is recorded as `reasoning_effort` in the trace. Clearing leaves
+the target's own default reasoning in effect — a reasoning model may still
+reason by default, because the effort vocabulary has no portable disabled
+value and the proxy does not send an unverified `none` to arbitrary
+endpoints. The Anthropic encoder applies the same rule to an enabled
+thinking budget — clamped to `max_tokens - 1024` and omitted when it cannot
+hold Anthropic's 1024-token minimum plus the reserve — so the proxy never
+leaves the answer one token or sends a sub-1024 thinking budget. On the
+Anthropic wire the `minimal` tier has no `output_config.effort` value and maps
+to `low`, the lowest documented level; a fitted same-protocol
+`output_config.effort` is rewritten (or removed when cleared) instead of
+riding the raw passthrough. `max_tokens: 0` (provider default) leaves the
+effort untouched. The `max_tokens_clamp` fact, when set, applies first and
+the effort fits into the clamped limit.
 
 Emulation is therefore the default for **every** target, not a property a
 web-tool account has to be present for. Two things go wrong when a definition
@@ -157,7 +166,8 @@ stored blob, so an operator save cannot wipe these facts), and the write
 boundary refuses a blob that tries to pin a policy knob (`thinking_handling`,
 `server_tool_emulation`, `cache_control`): the policy derives from the row's
 capabilities, not from a stored override with no writer. A malformed
-`max_tokens_clamp` (negative or non-integer) is refused at the same boundary.
+`max_tokens_clamp` (negative, non-integer or `null`) is refused at the same
+boundary.
 
 ## Where the policy is applied
 

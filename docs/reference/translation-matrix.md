@@ -60,7 +60,7 @@ pair + IR), **degraded** (translated with a recorded loss), **emulated**
 | Images in tool results | translated for OpenAI/Anthropic clients; **degraded when the target is the Ollama-native wire** (catalog №1) | translated | translated |
 | Images with an Anthropic file source | degraded — the `file_id` decodes away (catalog №2) | degraded (catalog №2) | degraded (catalog №2) |
 | Server tools (`web_search` / `web_fetch`) | emulated (web-tool accounts, ADR-015); a replayed history's server-tool blocks reach the model as an assistant function call plus a `role:"tool"` message | emulated | translated (`server_tool_use` blocks) |
-| Stop reasons | translated | translated (`incomplete_details.reason` discriminates: `max_output_tokens` → max-tokens, `content_filter` → content-filter, `steered` → pause-turn; the remaining output-bound reasons read as max-tokens) | translated (`content_filter` encodes as the documented `refusal` stop reason) |
+| Stop reasons | translated | translated (`incomplete_details.reason` discriminates the pinned 2.3.0 enum: `max_output_tokens` → max-tokens, `content_filter` → content-filter, `steered`/`max_messages` → pause-turn; an absent, unknown or unpinned reason reads as max-tokens) | translated (`content_filter` encodes as the documented `refusal` stop reason; undocumented non-empty values ride verbatim) |
 | Usage | translated (per-flavour counters, catalog №11) | translated | translated (cache counters, `server_tool_use` counters) |
 | Cache markers | not supported (catalog №9) | not supported | forwarded verbatim |
 
@@ -177,14 +177,22 @@ fix lands with its fixture, matrix row, test and this entry's update.
 16. **Reasoning budget vs `max_tokens`** — thinking/reasoning tokens count
     toward the output limit on every supported target (Anthropic
     `max_tokens`, OpenAI `max_output_tokens`/`max_completion_tokens`). A
-    mapped reasoning effort whose documented budget tier cannot fit beside
-    the 1024-token visible-output reserve is lowered to the highest tier that
-    fits, or cleared to the target default when none fits, and the change is
-    traced as `compat_policy` `reasoning_effort`; an Anthropic enabled
+    mapped reasoning effort whose documented budget tier (`minimal` 1024,
+    `low` 2048, `medium` 4096, `high` 8192, `xhigh`/`max` 16384) cannot fit
+    beside the 1024-token visible-output reserve is lowered to the highest
+    tier that fits; when no tier leaves the full reserve but `minimal` still
+    leaves a visible token, `minimal` is chosen; only when no positive
+    budget leaves visible output (`max_tokens` ≤ 1024) is the effort cleared
+    to the target default, which may still reason by default. The change is
+    traced as `compat_policy` `reasoning_effort`. An Anthropic enabled
     thinking budget is clamped to `max_tokens - 1024` and omitted when it
-    cannot hold Anthropic's 1024-token minimum plus the reserve. A
-    configured `max_tokens_clamp` on the model row applies before the fit.
-    See [model compatibility](model-compat.md).
+    cannot hold Anthropic's 1024-token minimum plus the reserve; on the
+    Anthropic wire `minimal` maps to the lowest documented
+    `output_config.effort` value `low`, and a fitted same-protocol
+    `output_config.effort` is rewritten (or removed when cleared) rather
+    than replayed from passthrough. A configured `max_tokens_clamp` on the
+    model row applies before the fit. See
+    [model compatibility](model-compat.md).
 
 ## Request-side mapping
 
@@ -235,7 +243,7 @@ every supported upstream.
 | Text | `choices[0].message.content` | `output_text` parts of a message item; stream: item added → content part added → `output_text.delta`×N → `output_text.done` → `output_text.annotation.added`×N (one per citation the proxy resolved against the web sources it answered for the request; `url_citation` with `start_index`/`end_index` character offsets) → content part done → item done (streaming-events reference and openai-openapi 2.3.0 `ResponseOutputTextAnnotationAddedEvent`/`UrlCitationBody`, accessed 2026-12-15); the completed snapshot and the non-streaming `output_text` part carry the same `annotations` array | `text` block |
 | Tool call | `tool_calls[]`, with `finish_reason: tool_calls` | function-call item; stream: item added → `function_call_arguments.delta`×N → `function_call_arguments.done` (the assembled arguments string) → item done (streaming-events reference, accessed 2026-12-15) | `tool_use` block, with `stop_reason: tool_use` |
 | Thinking | `reasoning` / `reasoning_content` on the message, decoded into a thinking part; stream: leading `delta.reasoning` / `delta.reasoning_content` chunks map one `Delta(thinking)` each into one thinking block, closed before the text/tool block, while fragments arriving after content opened buffer and flush as their own thinking block once all open content/tool blocks close (interleaved traces are delivered at block boundaries, a documented limit; reasoning after the terminal `message_delta` is ignored) (Anthropic streaming reference: `thinking_delta` is incremental and blocks are sequential, accessed 2026-12-27; compat field per ollama/ollama#17911); the chat encoder has no thinking channel | reasoning item; stream: item added → `reasoning_summary_part.added` → `reasoning_summary_text.delta`×N → `reasoning_summary_text.done` → `reasoning_summary_part.done` → item done (streaming-events reference, accessed 2026-12-15) | thinking block with its opaque signature |
-| Stop reason | `finish_reason` | `status` on the terminal snapshot (`response.incomplete` with `incomplete_details.reason`: `max_output_tokens` for a max-tokens stop, `content_filter` for the content filter, `steered` for a paused turn — the official enum is `max_output_tokens`/`max_messages`/`content_filter`/`steered`/`reasoning_deadline_exceeded`; streaming reference accessed 2026-12-06, schema enum 2026-12-28) | `stop_reason`; `content_filter` has no Anthropic value and encodes as `refusal` ("when streaming classifiers intervene to handle potential policy violations", anthropic-sdk-python StopReason, accessed 2026-12-28) |
+| Stop reason | `finish_reason` | `status` on the terminal snapshot (`response.incomplete` with `incomplete_details.reason`: `max_output_tokens` for the token cut-off, `content_filter` for the safety filter, `steered` for a safe-boundary pause — the pinned 2.3.0 enum also carries `max_messages`, a message-limit cut-off decoded as pause-turn; `max_messages` is not a token limit and never becomes max-tokens. Current docs add `reasoning_deadline_exceeded`, unverified against the pinned schema and read as max-tokens like any unknown reason; streaming reference accessed 2026-12-06, pinned schema 2026-11-03) | `stop_reason`; `content_filter` has no Anthropic value and encodes as `refusal` ("when streaming classifiers intervene to handle potential policy violations", anthropic-sdk-python StopReason, accessed 2026-12-28); documented values and unknown non-empty reasons ride verbatim |
 | Usage | `prompt_tokens` / `completion_tokens` / `total_tokens` — always emitted (zeros explicit, like the streaming usage chunk; catalog №11) | usage on the terminal `response.completed` event, detail objects always present (`cached_tokens`+`cache_write_tokens`, `reasoning_tokens`) | `input_tokens` / `output_tokens`, plus the cache counters and the `server_tool_use` web-request counters, the `cache_creation` TTL breakdown, `output_tokens_details` and the serving metadata strings (catalog №11) |
 
 Thinking an upstream volunteers for a request that never enabled it is dropped

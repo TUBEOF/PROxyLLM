@@ -80,7 +80,10 @@ silent:
   operator configured one, and only then: the proxy never guesses a model's
   output limit. Enabled thinking budgets and mapped reasoning efforts are
   fitted inside `max_tokens` with a visible-output reserve, so a thinking
-  budget never leaves the answer one token (see
+  budget never leaves the answer one token; a fitted same-protocol
+  `output_config.effort` is rewritten to the effective value (or removed
+  when cleared), and the IR's `minimal` tier maps to the lowest documented
+  Anthropic effort `low` (see
   [model compatibility](../reference/model-compat.md)).
 - **Context window** — the model row's window feeds the capability filter
   and the token estimate; requests that would overflow fail over to a

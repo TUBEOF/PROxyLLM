@@ -364,7 +364,9 @@ func EffortFromBudget(budget int) string {
 
 // BudgetFromEffort maps a reasoning-effort level onto the documented thinking
 // budget tiering — the inverse of EffortFromBudget for the tiers the proxy
-// derives, extended to the minimal and max spellings.
+// derives, extended to the minimal and max spellings. xhigh (OpenAI's tier
+// above high, also documented by Anthropic's output_config.effort) is treated
+// as the top tier rather than exempted from budget fitting.
 func BudgetFromEffort(effort string) int {
 	switch effort {
 	case "minimal":
@@ -375,7 +377,7 @@ func BudgetFromEffort(effort string) int {
 		return 4096
 	case "high":
 		return 8192
-	case "max":
+	case "xhigh", "max":
 		return 16384
 	default:
 		return 0

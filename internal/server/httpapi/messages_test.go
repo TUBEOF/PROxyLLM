@@ -793,21 +793,30 @@ func TestMessages_CapturedAutoModeBudgetFit(t *testing.T) {
 		t.Fatalf("non-streaming status = %d, want 200 (%s)", status, body)
 	}
 
-	// A small max_tokens cannot hold high effort plus visible output.
+	// A small max_tokens cannot hold high effort plus the full reserve, so
+	// the effort drops to the lowest positive tier that still leaves visible
+	// output (minimal 1024 inside 1500); at 1024 even minimal leaves no
+	// visible token, so the effort is cleared.
 	small := strings.Replace(captured, `"max_tokens":32000`, `"max_tokens":1500`, 1)
 	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
 	if status, body := e.postAnthropic(t, "/v1/messages", small); status != http.StatusOK {
 		t.Fatalf("small-budget status = %d, want 200 (%s)", status, body)
 	}
+	tiny := strings.Replace(captured, `"max_tokens":32000`, `"max_tokens":1024`, 1)
+	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
+	if status, body := e.postAnthropic(t, "/v1/messages", tiny); status != http.StatusOK {
+		t.Fatalf("tiny-budget status = %d, want 200 (%s)", status, body)
+	}
 
 	reqs := e.mock.Requests()
-	if len(reqs) != 3 {
-		t.Fatalf("upstream saw %d requests, want 3", len(reqs))
+	if len(reqs) != 4 {
+		t.Fatalf("upstream saw %d requests, want 4", len(reqs))
 	}
 	for i, want := range []map[string]any{
 		{"max_completion_tokens": float64(8192), "reasoning_effort": "medium"},
 		{"max_completion_tokens": float64(8192), "reasoning_effort": "medium"},
-		{"max_completion_tokens": float64(1500)},
+		{"max_completion_tokens": float64(1500), "reasoning_effort": "minimal"},
+		{"max_completion_tokens": float64(1024)},
 	} {
 		var body map[string]any
 		if err := json.Unmarshal([]byte(reqs[i].Body), &body); err != nil {

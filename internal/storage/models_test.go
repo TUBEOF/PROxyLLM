@@ -156,6 +156,7 @@ func TestModel_CompatFactsRoundTripAndOverridesRefused(t *testing.T) {
 	for _, bad := range []string{
 		`{"max_tokens_clamp":-1}`,
 		`{"max_tokens_clamp":"8192"}`,
+		`{"max_tokens_clamp":null}`,
 		`{"thinking_handling":"strip"}`,
 	} {
 		if err := s.PutModel(ctx, Model{ID: "m2", ProviderID: "p1", Name: "m2", Compat: json.RawMessage(bad)}); err == nil {

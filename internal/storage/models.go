@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -182,8 +183,12 @@ func rejectCompatPolicyKeys(compat json.RawMessage) error {
 		switch k {
 		case "context_window":
 		case "max_tokens_clamp":
+			trimmed := bytes.TrimSpace(raw)
+			if string(trimmed) == "null" {
+				return fmt.Errorf("model compat: max_tokens_clamp must be a non-negative integer, not null: %w", ErrInvalid)
+			}
 			var v int
-			if err := json.Unmarshal(raw, &v); err != nil || v < 0 {
+			if err := json.Unmarshal(trimmed, &v); err != nil || v < 0 {
 				return fmt.Errorf("model compat: max_tokens_clamp must be a non-negative integer: %w", ErrInvalid)
 			}
 		default:

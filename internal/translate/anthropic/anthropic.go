@@ -195,7 +195,71 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: encode request: %w", err)
 	}
-	return ir.MergePassthrough(raw, ir.PassthroughFor(req, "anthropic"))
+	passthrough := adjustOutputConfigEffort(ir.PassthroughFor(req, "anthropic"), req.ReasoningEffort)
+	return ir.MergePassthrough(raw, passthrough)
+}
+
+// anthropicOutputEffort maps an IR effort onto the Anthropic
+// output_config.effort vocabulary (low, medium, high, xhigh, max —
+// anthropic-sdk-python OutputConfigParam, accessed 2026-12-28). The IR's
+// minimal tier has no Anthropic value and uses the lowest documented level.
+func anthropicOutputEffort(effort string) string {
+	if effort == "minimal" {
+		return "low"
+	}
+	return effort
+}
+
+// adjustOutputConfigEffort rewrites a same-protocol output_config.effort to
+// the effective (policy-fitted) effort so a lowered or cleared effort reaches
+// the upstream instead of the pre-fit value riding the raw passthrough. Other
+// output_config members (e.g. format) and non-object values ride verbatim; an
+// output_config left empty is dropped.
+func adjustOutputConfigEffort(passthrough map[string]json.RawMessage, effort string) map[string]json.RawMessage {
+	rawOC, ok := passthrough["output_config"]
+	if !ok {
+		return passthrough
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(rawOC, &obj); err != nil {
+		return passthrough
+	}
+	rawEffort, has := obj["effort"]
+	if !has {
+		return passthrough
+	}
+	var recorded string
+	parseErr := json.Unmarshal(rawEffort, &recorded)
+	want := ""
+	if effort != "" {
+		want = anthropicOutputEffort(effort)
+	}
+	if parseErr == nil && recorded == want {
+		return passthrough
+	}
+	out := make(map[string]json.RawMessage, len(passthrough))
+	for k, v := range passthrough {
+		out[k] = v
+	}
+	if want == "" {
+		delete(obj, "effort")
+	} else {
+		enc, err := json.Marshal(want)
+		if err != nil {
+			return passthrough
+		}
+		obj["effort"] = enc
+	}
+	if len(obj) == 0 {
+		delete(out, "output_config")
+		return out
+	}
+	enc, err := json.Marshal(obj)
+	if err != nil {
+		return passthrough
+	}
+	out["output_config"] = enc
+	return out
 }
 
 // DecodeResponse decodes an Anthropic Messages response body into the IR.
@@ -293,17 +357,17 @@ func (Codec) EncodeResponse(resp ir.Response) ([]byte, error) {
 // vocabulary. OpenAI's content_filter has no Anthropic value; the documented
 // closest is refusal ("when streaming classifiers intervene to handle
 // potential policy violations" — anthropic-sdk-python StopReason, accessed
-// 2026-12-28). end_turn is the documented natural-stop fallback for an
-// empty or unknown reason.
+// 2026-12-28). Documented Anthropic values and unknown non-empty values ride
+// verbatim; end_turn is the documented natural-stop fallback only for an
+// empty reason.
 func stopReasonToWire(s ir.StopReason) ir.StopReason {
 	switch s {
-	case ir.StopEndTurn, ir.StopToolUse, ir.StopMaxTokens, ir.StopStopSequence,
-		ir.StopPauseTurn, ir.StopRefusal, ir.StopContextWindow:
-		return s
 	case ir.StopContentFilter:
 		return ir.StopRefusal
-	default:
+	case "":
 		return ir.StopEndTurn
+	default:
+		return s
 	}
 }
 

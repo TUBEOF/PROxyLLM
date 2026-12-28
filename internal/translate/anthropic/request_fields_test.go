@@ -226,6 +226,144 @@ func TestContentFilterStopReasonEncodesAsRefusal(t *testing.T) {
 	}
 }
 
+// An unknown non-empty stop reason rides verbatim (only documented mappings
+// change it); the end_turn fallback applies to an empty reason only.
+func TestUnknownStopReasonPreservedVerbatim(t *testing.T) {
+	out, err := Codec{}.EncodeResponse(ir.Response{
+		ID: "msg_1", Model: "claude-sonnet-5", StopReason: ir.StopReason("schema_enforcement_failed"),
+	})
+	if err != nil {
+		t.Fatalf("encode response: %v", err)
+	}
+	var resp struct {
+		StopReason string `json:"stop_reason"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.StopReason != "schema_enforcement_failed" {
+		t.Errorf("non-streaming stop_reason = %q, want schema_enforcement_failed", resp.StopReason)
+	}
+
+	var buf strings.Builder
+	enc := NewStreamEncoder(&buf)
+	ctx := t.Context()
+	if err := enc.Write(ctx, ir.StreamEvent{Type: ir.Start, Response: &ir.Response{ID: "msg_1", Model: "claude-sonnet-5"}}); err != nil {
+		t.Fatalf("stream start: %v", err)
+	}
+	if err := enc.Write(ctx, ir.StreamEvent{Type: ir.MessageDelta,
+		MessageDelta: &ir.MessageDeltaPayload{StopReason: ir.StopReason("schema_enforcement_failed")}}); err != nil {
+		t.Fatalf("stream message_delta: %v", err)
+	}
+	if !strings.Contains(buf.String(), `"stop_reason":"schema_enforcement_failed"`) {
+		t.Errorf("stream wire changed an unknown stop reason: %s", buf.String())
+	}
+
+	empty, err := Codec{}.EncodeResponse(ir.Response{ID: "msg_1", Model: "claude-sonnet-5"})
+	if err != nil {
+		t.Fatalf("encode empty stop reason: %v", err)
+	}
+	if err := json.Unmarshal(empty, &resp); err != nil {
+		t.Fatalf("decode empty response: %v", err)
+	}
+	if resp.StopReason != "end_turn" {
+		t.Errorf("empty stop_reason = %q, want end_turn", resp.StopReason)
+	}
+}
+
+// Same-protocol Anthropic requests carry output_config in the raw passthrough;
+// the encoder must rewrite its effort to the policy-fitted value so a lowered
+// or cleared effort reaches the upstream instead of the pre-fit value.
+func TestOutputConfigEffortRewrittenOnPassthrough(t *testing.T) {
+	raw := `{
+		"model":"claude-sonnet-4-6",
+		"max_tokens":4096,
+		"output_config":{"effort":"high","format":{"type":"json_schema"}},
+		"messages":[{"role":"user","content":"hi"}]
+	}`
+	decode := func() ir.Request {
+		req, err := Codec{}.DecodeRequest([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return req
+	}
+
+	cases := []struct {
+		name       string
+		maxTokens  int
+		effort     string
+		wantEffort string
+		wantThink  int
+	}{
+		{name: "lowered effort reaches upstream", maxTokens: 4096, effort: "low", wantEffort: "low", wantThink: 2048},
+		{name: "cleared effort removed", maxTokens: 1500, effort: "", wantEffort: "", wantThink: 0},
+		{name: "minimal maps to Anthropic lowest effort", maxTokens: 1500, effort: "minimal", wantEffort: "low", wantThink: 0},
+		{name: "unchanged effort stays", maxTokens: 32000, effort: "high", wantEffort: "high", wantThink: 8192},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := decode()
+			req.MaxTokens = tc.maxTokens
+			req.ReasoningEffort = tc.effort
+			out, err := Codec{}.EncodeRequest(req)
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			var body struct {
+				OutputConfig map[string]json.RawMessage `json:"output_config"`
+				Thinking     *struct {
+					BudgetTokens int `json:"budget_tokens"`
+				} `json:"thinking"`
+			}
+			if err := json.Unmarshal(out, &body); err != nil {
+				t.Fatalf("decode body: %v (%s)", err, out)
+			}
+			gotEffort := ""
+			if rawEff, ok := body.OutputConfig["effort"]; ok {
+				if err := json.Unmarshal(rawEff, &gotEffort); err != nil {
+					t.Fatalf("effort not a string: %s", rawEff)
+				}
+			}
+			if gotEffort != tc.wantEffort {
+				t.Errorf("output_config.effort = %q, want %q (body %s)", gotEffort, tc.wantEffort, out)
+			}
+			if tc.wantEffort == "" {
+				if _, ok := body.OutputConfig["effort"]; ok {
+					t.Errorf("cleared effort still present: %s", out)
+				}
+			}
+			if _, ok := body.OutputConfig["format"]; !ok {
+				t.Errorf("output_config.format dropped by the rewrite: %s", out)
+			}
+			gotThink := 0
+			if body.Thinking != nil {
+				gotThink = body.Thinking.BudgetTokens
+			}
+			if gotThink != tc.wantThink {
+				t.Errorf("thinking budget = %d, want %d (body %s)", gotThink, tc.wantThink, out)
+			}
+		})
+	}
+
+	// When effort was the only output_config member, clearing it drops the
+	// whole key instead of emitting an empty object or a null effort.
+	rawSolo := strings.Replace(raw, `"output_config":{"effort":"high","format":{"type":"json_schema"}}`, `"output_config":{"effort":"high"}`, 1)
+	solo, err := Codec{}.DecodeRequest([]byte(rawSolo))
+	if err != nil {
+		t.Fatalf("decode solo: %v", err)
+	}
+	solo.MaxTokens = 1500
+	solo.ReasoningEffort = ""
+	out, err := Codec{}.EncodeRequest(solo)
+	if err != nil {
+		t.Fatalf("encode solo: %v", err)
+	}
+	if strings.Contains(string(out), `"output_config"`) {
+		t.Errorf("empty output_config not dropped: %s", out)
+	}
+}
+
 func jsonEqual(a, b any) bool {
 	ja, _ := json.Marshal(a)
 	jb, _ := json.Marshal(b)

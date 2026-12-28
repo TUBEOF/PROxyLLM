@@ -46,12 +46,13 @@ func TestResponsesStream_MaxTokensEndsIncomplete(t *testing.T) {
 	}
 }
 
-// incomplete_details.reason discriminates the stop cause (official enum:
-// max_output_tokens, max_messages, content_filter, steered,
-// reasoning_deadline_exceeded — developers.openai.com/api/reference/resources/responses
-// schema, accessed 2026-12-28). Only output-bound reasons become max_tokens;
-// content_filter maps to the IR content_filter and steered (a safe-boundary
-// pause for a successor response) to pause_turn. Non-streaming and streaming
+// incomplete_details.reason discriminates the stop cause (pinned schema
+// 2.3.0 enum: max_output_tokens, max_messages, content_filter, steered —
+// internal/e2e/testdata/schemas/openai_responses.meta.json). Only
+// max_output_tokens is a token cut-off; content_filter maps to the IR content
+// filter, and steered (safe-boundary WebSocket pause) and max_messages
+// (message-limit cut-off) are resumable pauses. An absent or unknown reason
+// keeps the conservative max_tokens default. Non-streaming and streaming
 // decode the same snapshot.
 func TestResponsesDecode_IncompleteReasonDiscriminates(t *testing.T) {
 	cases := []struct {
@@ -61,8 +62,8 @@ func TestResponsesDecode_IncompleteReasonDiscriminates(t *testing.T) {
 		{"max_output_tokens", ir.StopMaxTokens},
 		{"content_filter", ir.StopContentFilter},
 		{"steered", ir.StopPauseTurn},
-		{"max_messages", ir.StopMaxTokens},
-		{"reasoning_deadline_exceeded", ir.StopMaxTokens},
+		{"max_messages", ir.StopPauseTurn},
+		{"unknown_reason", ir.StopMaxTokens},
 	}
 	for _, tc := range cases {
 		t.Run(tc.reason, func(t *testing.T) {

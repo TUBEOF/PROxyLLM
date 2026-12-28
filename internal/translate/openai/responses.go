@@ -740,16 +740,22 @@ type responsesIncompleteDetails struct {
 	Reason string `json:"reason"`
 }
 
-// incompleteStopReason maps the documented incomplete_details.reason onto the
-// IR: content_filter is the safety filter, steered is a safe-boundary pause
-// for a successor response; the output-bound reasons (and an absent detail)
-// read as max_tokens.
+// incompleteStopReason maps the documented incomplete_details.reason (pinned
+// schema 2.3.0: max_output_tokens, max_messages, content_filter, steered —
+// openai-responses schema meta, accessed 2026-11-03) onto the IR:
+// max_output_tokens is the token cut-off; content_filter is the safety filter;
+// steered (safe-boundary WebSocket pause) and max_messages (message-limit
+// cut-off) are resumable pauses; an absent or unrecognized reason reads as
+// max_tokens so the client still sees the answer as incomplete. Reasons added
+// after the pinned schema (e.g. reasoning_deadline_exceeded in the 2026-12
+// persistent-reasoning guide) are unverified against the pinned schema and
+// take that conservative default.
 func incompleteStopReason(d *responsesIncompleteDetails) ir.StopReason {
 	if d != nil {
 		switch d.Reason {
 		case "content_filter":
 			return ir.StopContentFilter
-		case "steered":
+		case "steered", "max_messages":
 			return ir.StopPauseTurn
 		}
 	}

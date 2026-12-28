@@ -194,9 +194,12 @@ func TestCompat_ReasoningBudgetFitsMaxTokens(t *testing.T) {
 		{name: "high lowered to low at 4096", maxTokens: 4096, effort: "high", wantEffort: "low", wantTrace: true},
 		{name: "medium lowered at 5000", maxTokens: 5000, effort: "medium", wantEffort: "low", wantTrace: true},
 		{name: "minimal kept at 2048", maxTokens: 2048, effort: "minimal", wantEffort: "minimal"},
-		{name: "no room clears effort", maxTokens: 1500, effort: "high", wantEffort: "", wantTrace: true},
+		{name: "high lowered to minimal when minimal still leaves visible output", maxTokens: 1500, effort: "high", wantEffort: "minimal", wantTrace: true},
+		{name: "cleared when minimal leaves no visible token", maxTokens: 1024, effort: "high", wantEffort: "", wantTrace: true},
 		{name: "no max tokens leaves effort", maxTokens: 0, effort: "high", wantEffort: "high"},
 		{name: "none effort untouched", maxTokens: 1000, effort: "none", wantEffort: "none"},
+		{name: "xhigh fits 32000", maxTokens: 32000, effort: "xhigh", wantEffort: "xhigh"},
+		{name: "xhigh lowered at 8192", maxTokens: 8192, effort: "xhigh", wantEffort: "medium", wantTrace: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
