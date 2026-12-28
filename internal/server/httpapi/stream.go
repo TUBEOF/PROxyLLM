@@ -46,6 +46,16 @@ type streamOutcome struct {
 	committed bool
 	usage     *ir.Usage
 	streamErr *ir.UpstreamError
+
+	// Request-tracking metrics observed while relaying: time to the first
+	// content event, the terminal stop reason, the client tool-call count and
+	// whether any event was observed at all (a stream that never produced an
+	// event records nothing).
+	ttftMS          int64
+	ttftSet         bool
+	stopReason      ir.StopReason
+	toolCalls       int64
+	metricsRecorded bool
 }
 
 // streamPumpConfig configures one client stream.
@@ -57,6 +67,9 @@ type streamPumpConfig struct {
 	commit      func()
 	clientModel string
 	ew          errorWriter
+	// startedAt is the request start the latency measurement uses; the zero
+	// value falls back to runStream's entry time.
+	startedAt time.Time
 	// onEvent observes each non-terminal event before it is encoded (answer
 	// capture, block counts, history assembly).
 	onEvent func(ir.StreamEvent)
@@ -120,6 +133,10 @@ func streamErrorFields(ew errorWriter, err error) *ir.UpstreamError {
 // event. It owns the only writer to enc, so frames and keepalives never
 // interleave.
 func runStream(cfg streamPumpConfig) (out streamOutcome) {
+	startedAt := cfg.startedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
 	committed := false
 	var timer *time.Timer
 	var tick <-chan time.Time
@@ -216,7 +233,23 @@ func runStream(cfg streamPumpConfig) (out streamOutcome) {
 				}
 				return out
 			}
+			out.metricsRecorded = true
+			if !out.ttftSet && isFirstContentEvent(ev) {
+				t := time.Since(startedAt).Milliseconds()
+				if t < 0 {
+					t = 0
+				}
+				out.ttftMS, out.ttftSet = t, true
+			}
+			if ev.Type == ir.BlockStart {
+				if _, ok := ev.Part.(ir.ToolCallPart); ok {
+					out.toolCalls++
+				}
+			}
 			if ev.Type == ir.MessageDelta && ev.MessageDelta != nil {
+				if ev.MessageDelta.StopReason != "" {
+					out.stopReason = ev.MessageDelta.StopReason
+				}
 				u := ev.MessageDelta.Usage
 				out.usage = &u
 			}
@@ -232,4 +265,25 @@ func runStream(cfg streamPumpConfig) (out streamOutcome) {
 			reset()
 		}
 	}
+}
+
+// isFirstContentEvent reports whether ev carries the model's first output
+// token/content: a non-empty text/thinking/tool-input delta, or the start of
+// a tool-call block (which announces the call before any input delta).
+func isFirstContentEvent(ev ir.StreamEvent) bool {
+	switch ev.Type {
+	case ir.Delta:
+		switch ev.Delta.Kind {
+		case ir.DeltaText, ir.DeltaThinking:
+			return ev.Delta.Text != ""
+		case ir.DeltaToolInput:
+			return ev.Delta.PartialJSON != ""
+		}
+	case ir.BlockStart:
+		switch ev.Part.(type) {
+		case ir.ToolCallPart, ir.ServerToolUsePart:
+			return true
+		}
+	}
+	return false
 }

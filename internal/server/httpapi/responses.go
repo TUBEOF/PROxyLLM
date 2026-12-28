@@ -153,6 +153,7 @@ func (a *api) handleResponses(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(out)
 
 	usage := resp.Usage
+	applyResponseMetrics(ctx, resp)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
 		http.StatusOK, latency, &usage,
 		routeTrace(compatTrace, routerTrace, resolveTrace, execTrace), "")
@@ -183,6 +184,7 @@ func (a *api) streamResponses(w http.ResponseWriter, r *http.Request, keyID stri
 		commit:      streamCommit(w),
 		clientModel: req.Model,
 		ew:          ew,
+		startedAt:   start,
 		onEvent:     col.observe,
 	})
 	execTrace := out.trace
@@ -237,7 +239,9 @@ func (a *api) streamResponses(w http.ResponseWriter, r *http.Request, keyID stri
 		// breaker failure.
 		a.executor.ReportStreamOutcome(lastProvider(execTrace), out.streamErr)
 	}
+	latency := time.Since(start).Milliseconds()
+	applyStreamMetrics(ctx, out, latency)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-		status, time.Since(start).Milliseconds(), out.usage,
+		status, latency, out.usage,
 		routeTrace(append(traces, execTrace)...), errMsg)
 }

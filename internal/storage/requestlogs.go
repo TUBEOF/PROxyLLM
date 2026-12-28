@@ -31,12 +31,26 @@ type RequestLog struct {
 	ConvKey        string
 	Protocol       string
 	Features       json.RawMessage
+
+	// Complete request-tracking metrics (schema v11). Every field is a
+	// pointer: nil is "not recorded" (a pre-migration row, or a request
+	// that never produced the value), distinct from a recorded zero.
+	TTFTMS              *int64
+	GenerationMS        *int64
+	StopReason          *string
+	ServedModel         *string
+	CacheCreationTokens *int64
+	ReasoningTokens     *int64
+	WebSearchRequests   *int64
+	WebFetchRequests    *int64
+	ToolCalls           *int64
+	ErrorClass          *string
 }
 
 // requestLogCols is the column list shared by every request_logs lister —
 // the SELECT projection and the Scan target must stay in lockstep. ts is a
 // timestamptz column read back as the unix seconds the API speaks.
-const requestLogCols = `id, EXTRACT(EPOCH FROM ts)::bigint, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features`
+const requestLogCols = `id, EXTRACT(EPOCH FROM ts)::bigint, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features, ttft_ms, generation_ms, stop_reason, served_model, cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, tool_calls, error_class`
 
 // scanRequestLog scans one request_logs row in requestLogCols order.
 func scanRequestLog(rows *sql.Rows) (RequestLog, error) {
@@ -44,9 +58,13 @@ func scanRequestLog(rows *sql.Rows) (RequestLog, error) {
 	var clientKeyID, providerID, model, errorRedacted sql.NullString
 	var conversationID, convKey, protocol sql.NullString
 	var usage, trace, features string
+	var ttftMS, generationMS, cacheCreation, reasoning, webSearch, webFetch, toolCalls sql.NullInt64
+	var stopReason, servedModel, errorClass sql.NullString
 	if err := rows.Scan(&l.ID, &l.Timestamp, &clientKeyID, &providerID, &model,
 		&l.Status, &l.LatencyMS, &usage, &trace, &errorRedacted,
-		&conversationID, &convKey, &protocol, &features); err != nil {
+		&conversationID, &convKey, &protocol, &features,
+		&ttftMS, &generationMS, &stopReason, &servedModel,
+		&cacheCreation, &reasoning, &webSearch, &webFetch, &toolCalls, &errorClass); err != nil {
 		return RequestLog{}, err
 	}
 	l.ClientKeyID = clientKeyID.String
@@ -59,6 +77,16 @@ func scanRequestLog(rows *sql.Rows) (RequestLog, error) {
 	l.Usage = json.RawMessage(usage)
 	l.RouteTrace = json.RawMessage(trace)
 	l.Features = json.RawMessage(features)
+	l.TTFTMS = nullInt64Ptr(ttftMS)
+	l.GenerationMS = nullInt64Ptr(generationMS)
+	l.StopReason = nullStringPtr(stopReason)
+	l.ServedModel = nullStringPtr(servedModel)
+	l.CacheCreationTokens = nullInt64Ptr(cacheCreation)
+	l.ReasoningTokens = nullInt64Ptr(reasoning)
+	l.WebSearchRequests = nullInt64Ptr(webSearch)
+	l.WebFetchRequests = nullInt64Ptr(webFetch)
+	l.ToolCalls = nullInt64Ptr(toolCalls)
+	l.ErrorClass = nullStringPtr(errorClass)
 	return l, nil
 }
 
@@ -91,12 +119,17 @@ func (s *Store) InsertRequestLog(ctx context.Context, l RequestLog) (int64, erro
 	}
 	var id int64
 	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO request_logs (ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features)
-		VALUES (to_timestamp($1::bigint), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		INSERT INTO request_logs (ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features, ttft_ms, generation_ms, stop_reason, served_model, cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, tool_calls, error_class)
+		VALUES (to_timestamp($1::bigint), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
 		RETURNING id`,
 		l.Timestamp, l.ClientKeyID, l.ProviderID, l.Model, l.Status, l.LatencyMS,
 		string(l.Usage), string(l.RouteTrace), l.ErrorRedacted,
-		l.ConversationID, l.ConvKey, l.Protocol, string(l.Features)).Scan(&id)
+		l.ConversationID, l.ConvKey, l.Protocol, string(l.Features),
+		nullInt64Arg(l.TTFTMS), nullInt64Arg(l.GenerationMS),
+		nullStringArg(l.StopReason), nullStringArg(l.ServedModel),
+		nullInt64Arg(l.CacheCreationTokens), nullInt64Arg(l.ReasoningTokens),
+		nullInt64Arg(l.WebSearchRequests), nullInt64Arg(l.WebFetchRequests),
+		nullInt64Arg(l.ToolCalls), nullStringArg(l.ErrorClass)).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -125,11 +158,19 @@ func (s *Store) ListRequestLogs(ctx context.Context, limit int) ([]RequestLog, e
 // zero value matches everything; filters AND together. Status/…Since/Until
 // of 0 mean "no constraint" (timestamps are unix seconds).
 type RequestLogFilter struct {
-	Model      string
-	ProviderID string
-	Status     int
-	Since      int64
-	Until      int64
+	Model       string
+	ProviderID  string
+	ServedModel string
+	ClientKeyID string
+	Protocol    string
+	Status      int
+	// StatusClass is 0 (no constraint) or 1..5 for 1xx..5xx.
+	StatusClass int
+	// Tool filters on recorded tool activity: "client", "web_search",
+	// "web_fetch", "web" (either web tool) or "any" (client or web).
+	Tool  string
+	Since int64
+	Until int64
 }
 
 // ListRequestLogsAfter returns rows with id > after (the live-feed
@@ -228,8 +269,34 @@ func (f RequestLogFilter) whereClause() (string, []any) {
 	if f.ProviderID != "" {
 		add("provider_id = $%d", f.ProviderID)
 	}
+	if f.ServedModel != "" {
+		add("served_model = $%d", f.ServedModel)
+	}
+	if f.ClientKeyID != "" {
+		add("client_key_id = $%d", f.ClientKeyID)
+	}
+	if f.Protocol != "" {
+		add("protocol = $%d", f.Protocol)
+	}
 	if f.Status != 0 {
 		add("status = $%d", f.Status)
+	}
+	if f.StatusClass >= 1 && f.StatusClass <= 5 {
+		lo := f.StatusClass * 100
+		add("status >= $%d", lo)
+		add("status < $%d", lo+100)
+	}
+	switch f.Tool {
+	case "client":
+		conds = append(conds, "tool_calls > 0")
+	case "web_search":
+		conds = append(conds, "web_search_requests > 0")
+	case "web_fetch":
+		conds = append(conds, "web_fetch_requests > 0")
+	case "web":
+		conds = append(conds, "(web_search_requests > 0 OR web_fetch_requests > 0)")
+	case "any":
+		conds = append(conds, "(tool_calls > 0 OR web_search_requests > 0 OR web_fetch_requests > 0)")
 	}
 	if f.Since != 0 {
 		add("ts >= to_timestamp($%d::bigint)", f.Since)
@@ -241,4 +308,34 @@ func (f RequestLogFilter) whereClause() (string, []any) {
 		return "", nil
 	}
 	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+func nullInt64Ptr(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
+	return &n
+}
+
+func nullStringPtr(v sql.NullString) *string {
+	if !v.Valid {
+		return nil
+	}
+	s := v.String
+	return &s
+}
+
+func nullInt64Arg(p *int64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func nullStringArg(p *string) any {
+	if p == nil {
+		return nil
+	}
+	return *p
 }

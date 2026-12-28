@@ -205,7 +205,7 @@ func (a *api) serveWSResponse(ctx context.Context, wc *wsConn, r *http.Request, 
 
 	id := newResponseID()
 	enc := openai.NewResponsesStreamEncoderWithID(wc, id)
-	parts, text, terminalUsage, streamErr := relayWSStream(ctx, ch, enc, req.Model, true, a.executor.KeepaliveInterval())
+	parts, text, terminalUsage, streamErr, streamOut := relayWSStream(ctx, ch, enc, req.Model, true, a.executor.KeepaliveInterval(), start)
 
 	// Remember the full turn for the next previous_response_id.
 	hist.put(id, append(append([]ir.Message{}, req.Messages...),
@@ -222,8 +222,10 @@ func (a *api) serveWSResponse(ctx context.Context, wc *wsConn, r *http.Request, 
 	} else {
 		a.executor.ReportStreamOutcome(lastProvider(execTrace), streamErr)
 	}
+	latency := time.Since(start).Milliseconds()
+	applyStreamMetrics(ctx, streamOut, latency)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-		status, time.Since(start).Milliseconds(), terminalUsage,
+		status, latency, terminalUsage,
 		routeTrace(compatTrace, routerTrace, resolveTrace, execTrace), errMsg)
 }
 
@@ -328,7 +330,7 @@ func (c *responsesCollector) answer() string   { return c.text.String() }
 // for the terminal response.failed event after an error: the WebSocket
 // transport stays open and needs it, the SSE transport ends at EOF (and its
 // error event is already the last frame).
-func relayWSStream(ctx context.Context, ch <-chan ir.StreamEvent, enc openai.StreamEncoderWithID, clientModel string, closeTurn bool, keepalive time.Duration) ([]ir.Part, string, *ir.Usage, *ir.UpstreamError) {
+func relayWSStream(ctx context.Context, ch <-chan ir.StreamEvent, enc openai.StreamEncoderWithID, clientModel string, closeTurn bool, keepalive time.Duration, startedAt time.Time) ([]ir.Part, string, *ir.Usage, *ir.UpstreamError, streamOutcome) {
 	col := newResponsesCollector()
 	var after func(*ir.UpstreamError)
 	if closeTurn {
@@ -344,10 +346,11 @@ func relayWSStream(ctx context.Context, ch <-chan ir.StreamEvent, enc openai.Str
 		dispatch:    readyDispatch(ch, nil, nil),
 		commit:      func() {},
 		clientModel: clientModel,
+		startedAt:   startedAt,
 		onEvent:     col.observe,
 		afterError:  after,
 	})
-	return col.parts(), col.answer(), out.usage, out.streamErr
+	return col.parts(), col.answer(), out.usage, out.streamErr, out
 }
 
 func validToolInput(raw string) json.RawMessage {

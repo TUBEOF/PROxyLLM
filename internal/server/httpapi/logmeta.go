@@ -64,6 +64,13 @@ type logMeta struct {
 	// blocks is the streamed answer's block counter (features.blocks): the
 	// thinking/text counts the relay saw. nil without blocks streamed.
 	blocks *streamBlocks
+
+	// Request-tracking metrics captured from the answer (schema v11). nil
+	// means "not recorded" for that row, distinct from a recorded zero.
+	ttftMS       *int64
+	generationMS *int64
+	stopReason   *string
+	toolCalls    *int64
 }
 
 type logMetaCtxKey struct{}
@@ -145,4 +152,128 @@ func (a *api) finishInflight(meta *logMeta, row reqlog.LogRow) {
 		return
 	}
 	meta.finish(row)
+}
+
+// applyResponseMetrics records the non-streaming answer's stop reason and
+// client tool-call count on the request's log meta.
+func applyResponseMetrics(ctx context.Context, resp ir.Response) {
+	meta := metaFromCtx(ctx)
+	if meta == nil {
+		return
+	}
+	if resp.StopReason != "" {
+		s := string(resp.StopReason)
+		meta.stopReason = &s
+	}
+	n := countClientToolCalls(resp.Content)
+	meta.toolCalls = &n
+}
+
+func countClientToolCalls(parts []ir.Part) int64 {
+	var n int64
+	for _, p := range parts {
+		if _, ok := p.(ir.ToolCallPart); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// applyStreamMetrics records what the relay observed on a committed stream:
+// tool-call count, stop reason, and TTFT + generation duration (latency minus
+// TTFT when a first content event was seen). A pre-stream failure records
+// nothing.
+func applyStreamMetrics(ctx context.Context, out streamOutcome, latencyMS int64) {
+	meta := metaFromCtx(ctx)
+	if meta == nil || !out.metricsRecorded {
+		return
+	}
+	n := out.toolCalls
+	meta.toolCalls = &n
+	if out.stopReason != "" {
+		s := string(out.stopReason)
+		meta.stopReason = &s
+	}
+	if out.ttftSet {
+		t := out.ttftMS
+		if t < 0 {
+			t = 0
+		}
+		g := latencyMS - t
+		if g < 0 {
+			g = 0
+		}
+		meta.ttftMS = &t
+		meta.generationMS = &g
+	}
+}
+
+// servedModelFromTrace returns the wire model the routing identity resolved
+// to (route_trace model_resolved.To), or nil when no resolution was recorded.
+func servedModelFromTrace(trace json.RawMessage) *string {
+	if len(trace) == 0 {
+		return nil
+	}
+	var t chainTrace
+	if err := json.Unmarshal(trace, &t); err != nil {
+		return nil
+	}
+	var served string
+	for _, raw := range t.Events {
+		var ev routing.Event
+		if json.Unmarshal(raw, &ev) != nil {
+			continue
+		}
+		if ev.Type == routing.EventModelResolved && ev.To != "" {
+			served = ev.To
+		}
+	}
+	if served == "" {
+		return nil
+	}
+	return &served
+}
+
+// deriveErrorClass produces the request-level error class from the terminal
+// trace (the last failed attempt's class, including stream_error) or, when
+// the request never reached an attempt, from the HTTP status. A successful
+// request with no error text has no class (nil).
+func deriveErrorClass(status int, errMsg string, trace json.RawMessage) *string {
+	if status < 400 && errMsg == "" {
+		return nil
+	}
+	if len(trace) > 0 {
+		var t chainTrace
+		if err := json.Unmarshal(trace, &t); err == nil {
+			var last string
+			for _, raw := range t.Events {
+				var ev routing.Event
+				if json.Unmarshal(raw, &ev) != nil {
+					continue
+				}
+				if ev.Type == routing.EventFailed && ev.Class != "" {
+					last = string(ev.Class)
+				}
+			}
+			if last != "" {
+				return &last
+			}
+		}
+	}
+	var class string
+	switch {
+	case status == 499:
+		class = "client_abort"
+	case status == http.StatusTooManyRequests:
+		class = "rate_limit"
+	case status == http.StatusRequestTimeout || status >= 500:
+		class = "server_error"
+	case status >= 400 && status < 500:
+		class = "client_error"
+	case errMsg != "":
+		class = "stream_error"
+	default:
+		class = "server_error"
+	}
+	return &class
 }

@@ -141,6 +141,7 @@ func (a *api) runChat(w http.ResponseWriter, r *http.Request, raw []byte, req ir
 	_, _ = w.Write(out)
 
 	usage := resp.Usage
+	applyResponseMetrics(ctx, resp)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
 		http.StatusOK, latency, &usage,
 		routeTrace(compatTrace, routerTrace, resolveTrace, execTrace), "")
@@ -171,6 +172,7 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 		commit:      streamCommit(w),
 		clientModel: req.Model,
 		ew:          ew,
+		startedAt:   start,
 		onEvent: func(ev ir.StreamEvent) {
 			switch ev.Part.(type) {
 			case ir.ThinkingPart:
@@ -231,6 +233,7 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 	if out.usage != nil {
 		usageArg = out.usage
 	}
+	applyStreamMetrics(ctx, out, latency)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
 		status, latency, usageArg,
 		routeTrace(append(traces, execTrace)...), errMsg)

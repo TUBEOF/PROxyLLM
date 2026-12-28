@@ -251,6 +251,34 @@ The **live tail** streams new rows as they finish. It is a plain SSE
 connection, so it reconnects by itself; an open Logs tab also keeps the
 admin session warm.
 
+Each new row also records TTFT (first content event of a streamed answer),
+the generation duration after it, the stop reason, the served wire model
+when it differs from the routed name, the cache-creation/reasoning/web-tool
+token counters, the client tool-call count and an error class derived from
+the terminal trace failure (or the status when the request never reached an
+upstream). These columns are additive and nullable: a row written before
+they existed reads as not recorded (null), never as a zero.
+
+## Statistics and estimated cost
+
+The statistics API (`GET /api/admin/stats`) aggregates the request rows over
+a required time range, with optional provider, requested/served model, client
+key, protocol, status class/code and tool filters, hourly or daily UTC
+buckets, and breakdowns by model, provider account, key, protocol and error
+class. Missing data stays visible: a percentile or token total with no
+recorded sample is `null` with a `missing` count beside it, and empty time
+buckets are omitted rather than zero-filled. Throughput is reported as
+output tokens per second over recorded generation time.
+
+Cost is an **estimate** in USD computed from each row's recorded usage and
+the current editable price table (`GET`/`PUT`/`DELETE /api/admin/pricing`,
+seeded from the providers' official pricing pages and carrying that source in
+the row). Price changes apply retroactively to every aggregate (the estimate
+is computed at query time; no historical price is stored). Unknown models
+have no price and no invented cost; a row whose model has no price, whose
+non-zero token bucket has no published rate, or which has no usage object
+is counted separately instead of being silently priced at zero.
+
 ## Quota
 
 One card per account, grouped by provider type (chat before web tools, live
@@ -328,7 +356,9 @@ web-tool accounts have a Quota card, grouped by provider type.
 - **Rotate a provider credential** by editing the account; the old one is
   replaced in the encrypted store.
 - **Upgrade** by pulling the new image and restarting: migrations run on
-  open, and the master key must still be the same file.
+  open, and the master key must still be the same file. The request-tracking
+  columns and `model_pricing` table are additive; existing rows keep reading
+  their new metrics as not recorded.
 - **Capacity**: the proxy is a stateless front for one PostgreSQL database;
   the sizing numbers and the log-at-scale measurements are in
   [deployment](deployment.md).

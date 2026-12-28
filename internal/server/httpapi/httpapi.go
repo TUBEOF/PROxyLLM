@@ -481,11 +481,31 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 		RouteTrace:    trace,
 		ErrorRedacted: errMsg,
 		Usage:         usageRaw,
+		ServedModel:   servedModelFromTrace(trace),
+		ErrorClass:    deriveErrorClass(status, errMsg, trace),
+	}
+	if row.ServedModel == nil && providerID != "" && model != "" {
+		served := model
+		row.ServedModel = &served
+	}
+	if usage != nil {
+		cc := int64(usage.CacheCreationInputTokens)
+		rt := int64(usage.ReasoningTokens)
+		ws := int64(usage.WebSearchRequests)
+		wf := int64(usage.WebFetchRequests)
+		row.CacheCreationTokens = &cc
+		row.ReasoningTokens = &rt
+		row.WebSearchRequests = &ws
+		row.WebFetchRequests = &wf
 	}
 	if meta != nil {
 		row.Features = marshalFeatures(meta.Features, meta.blocks)
 		row.Protocol = meta.Protocol
 		row.ConvKey = meta.ConvKey
+		row.TTFTMS = meta.ttftMS
+		row.GenerationMS = meta.generationMS
+		row.StopReason = meta.stopReason
+		row.ToolCalls = meta.toolCalls
 		if meta.ConvKey != "" {
 			var prior string
 			if a.store != nil {
@@ -560,19 +580,29 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 	// directly. ALL requests stay observable either way.
 	if a.stream != nil {
 		liveRow := reqlog.LogRow{
-			ID:             rowID,
-			Timestamp:      row.Timestamp,
-			ClientKeyID:    row.ClientKeyID,
-			ProviderID:     row.ProviderID,
-			Model:          row.Model,
-			Status:         row.Status,
-			LatencyMS:      row.LatencyMS,
-			Usage:          row.Usage,
-			RouteTrace:     row.RouteTrace,
-			ConversationID: row.ConversationID,
-			Protocol:       row.Protocol,
-			Features:       row.Features,
-			ErrorRedacted:  row.ErrorRedacted,
+			ID:                  rowID,
+			Timestamp:           row.Timestamp,
+			ClientKeyID:         row.ClientKeyID,
+			ProviderID:          row.ProviderID,
+			Model:               row.Model,
+			Status:              row.Status,
+			LatencyMS:           row.LatencyMS,
+			Usage:               row.Usage,
+			RouteTrace:          row.RouteTrace,
+			ConversationID:      row.ConversationID,
+			Protocol:            row.Protocol,
+			Features:            row.Features,
+			ErrorRedacted:       row.ErrorRedacted,
+			TTFTMS:              row.TTFTMS,
+			GenerationMS:        row.GenerationMS,
+			StopReason:          row.StopReason,
+			ServedModel:         row.ServedModel,
+			CacheCreationTokens: row.CacheCreationTokens,
+			ReasoningTokens:     row.ReasoningTokens,
+			WebSearchRequests:   row.WebSearchRequests,
+			WebFetchRequests:    row.WebFetchRequests,
+			ToolCalls:           row.ToolCalls,
+			ErrorClass:          row.ErrorClass,
 		}
 		if meta != nil && meta.finish != nil {
 			a.finishInflight(meta, liveRow)
