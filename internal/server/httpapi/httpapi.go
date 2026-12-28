@@ -445,6 +445,7 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 	// below (the row, its sub-operations, the usage counter) is detached from the
 	// request's cancellation instead of being abandoned with it. The values on
 	// the context are still the caller's: the log meta arrives through it.
+	_, ctxAbandoned := abandonmentStatus(ctx)
 	ctx = context.WithoutCancel(ctx)
 
 	meta := metaFromCtx(ctx)
@@ -472,11 +473,8 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 	}
 
 	servedModel, traceEvents := parseTraceEvents(trace)
-	errorClass := terminalErrorClass(status, errMsg, traceEvents)
-	if meta != nil && meta.abandoned {
-		class := "client_abort"
-		errorClass = &class
-	}
+	abandoned := ctxAbandoned || (meta != nil && meta.abandoned)
+	errorClass := terminalErrorClass(status, errMsg, traceEvents, abandoned)
 	row := storage.RequestLog{
 		Timestamp:     time.Now().Unix(),
 		ClientKeyID:   keyID,
@@ -494,37 +492,32 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 		served := model
 		row.ServedModel = &served
 	}
-	providerType := ""
 	if usage != nil && providerID != "" && a.store != nil {
 		if provider, err := a.store.GetProvider(ctx, providerID); err == nil && provider != nil {
-			providerType = provider.Type
 			if scope, known := storage.InputCacheScopeForProvider(provider.Type); known {
 				row.UsageInputCacheScope = &scope
 			}
 		}
 	}
-	// Optional counters are recorded only when the upstream reported them;
-	// an omitted counter stays NULL ("not recorded") rather than a fabricated
-	// zero. The canonical IR usage omits reasoning/web counters when absent;
-	// cache creation is an explicit field only on the Anthropic and OpenAI
-	// Responses wires, so a zero on the Chat/Ollama wires is not a reported
-	// counter.
-	if len(usageRaw) > 0 {
-		var tracked struct {
-			CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
-			ReasoningTokens          *int64 `json:"reasoning_tokens"`
-			WebSearchRequests        *int64 `json:"web_search_requests"`
-			WebFetchRequests         *int64 `json:"web_fetch_requests"`
+	// Optional counters are stored from the IR's reported-presence flags:
+	// an explicit upstream zero is recorded as 0, an omitted counter stays
+	// NULL ("not recorded") rather than a fabricated zero.
+	if usage != nil {
+		if usage.CacheCreationReported {
+			v := int64(usage.CacheCreationInputTokens)
+			row.CacheCreationTokens = &v
 		}
-		if json.Unmarshal(usageRaw, &tracked) == nil {
-			cc := tracked.CacheCreationInputTokens
-			if cc != nil && *cc == 0 && !providerReportsCacheCreation(providerType) {
-				cc = nil
-			}
-			row.CacheCreationTokens = cc
-			row.ReasoningTokens = tracked.ReasoningTokens
-			row.WebSearchRequests = tracked.WebSearchRequests
-			row.WebFetchRequests = tracked.WebFetchRequests
+		if usage.ReasoningTokensReported {
+			v := int64(usage.ReasoningTokens)
+			row.ReasoningTokens = &v
+		}
+		if usage.WebSearchRequestsReported {
+			v := int64(usage.WebSearchRequests)
+			row.WebSearchRequests = &v
+		}
+		if usage.WebFetchRequestsReported {
+			v := int64(usage.WebFetchRequests)
+			row.WebFetchRequests = &v
 		}
 	}
 	if meta != nil {
@@ -738,17 +731,4 @@ func failureDelta(status int) int64 {
 		return 1
 	}
 	return 0
-}
-
-// providerReportsCacheCreation reports whether the provider's upstream wire
-// carries a cache-creation token counter (Anthropic's explicit usage field;
-// OpenAI Responses' cache_write_tokens). Chat/Ollama wires have no such
-// bucket, so a canonical-IR zero there is not a recorded counter.
-func providerReportsCacheCreation(providerType string) bool {
-	switch providerType {
-	case "anthropic", "anthropic-oauth", "codex-oauth":
-		return true
-	default:
-		return false
-	}
 }

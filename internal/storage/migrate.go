@@ -300,6 +300,13 @@ var migrations = []string{
 	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-5 and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); unverified for custom endpoints (list-price estimate; override per provider); cache write price not published (NULL)' WHERE provider = 'custom-openai' AND model = 'gpt-5';`,
 	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-6.2-sol and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); unverified for custom endpoints (list-price estimate; override per provider); cache_creation uses the 30-minute write rate (12-hour write costs $5/MTok)' WHERE provider = 'custom-openai' AND model = 'gpt-6.2-sol';`,
 	`UPDATE model_pricing SET source = 'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); verified standard rates, off-peak prices differ; cache creation not published (NULL)' WHERE provider = 'ollama-cloud';`,
+
+	// v13: per-row tracking-metrics version. New rows write 1 (their nullable
+	// tracking columns are authoritative, including NULL for counters the
+	// upstream omitted); pre-tracking rows stay 0 so statistics may read
+	// their legacy usage JSON as the fallback for cache-creation, reasoning
+	// and web-tool counters. Append-only: earlier statements are never edited.
+	`ALTER TABLE request_logs ADD COLUMN tracking_metrics_version SMALLINT NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate() error {

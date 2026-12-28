@@ -193,7 +193,7 @@ malformed one.
 | `status` | `0` | exact HTTP status |
 | `status_class` | `""` | `1xx`–`5xx` |
 | `tool` | `""` | `client` (client tool calls > 0), `web_search`, `web_fetch`, `web` (either web tool), `any` (client or web) — rows where the counter was not recorded do not match |
-| `limit` / `offset` | 100 / 0 | paginates each breakdown list; `limit` is capped at 500; negative values are `400` |
+| `limit` / `offset` | 100 / 0 | paginates each breakdown list; `limit` must be 1–500 (values above 500 are capped, 0 or negative is `400`); negative `offset` is `400` |
 
 The response carries `since`, `until`, `bucket`, `limit`, `offset`, and:
 
@@ -228,12 +228,16 @@ and `output_tokens` (an upstream usage object was reported); `usage_missing`
 counts the rest (including failed rows whose usage JSON is `{}`).
 
 `tokens` sums input/output/cache-read from the recorded `usage` object. The
-cache-creation, reasoning and web-tool counters read the tracking columns
-first and fall back to the row's recorded `usage` JSON for pre-v11 rows
+cache-creation, reasoning and web-tool counters read the tracking columns;
+only rows written before the tracking columns existed
+(`tracking_metrics_version = 0`) fall back to their recorded `usage` JSON
 (`cache_creation_input_tokens`, `reasoning_tokens`, `web_search_requests`,
-`web_fetch_requests`); a counter absent from both is `null` and counted in
-`*_missing`, never fabricated as zero. Optional counters an upstream omitted
-are stored as `NULL`, not `0`, on new rows too.
+`web_fetch_requests`) when the column is NULL. New rows
+(`tracking_metrics_version = 1`) are authoritative: an omitted counter is
+`NULL`/`null` and counted in `*_missing`, never resurrected from legacy usage
+JSON or fabricated as zero, while an explicit upstream zero (for example
+Anthropic's required zero detail objects) is stored and counted as a
+recorded `0`.
 
 `ttft_ms` is measured from stream setup immediately before upstream
 dispatch (after decoding and routing, not from surface receipt) to the first

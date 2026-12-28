@@ -640,6 +640,26 @@ type wireUsage struct {
 	// when present. With omitempty they never re-emit on a modern encode.
 	Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens,omitempty"`
 	Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens,omitempty"`
+
+	// cacheCreationSet records whether cache_creation_input_tokens was
+	// present on the decoded wire object (including an explicit zero).
+	cacheCreationSet bool
+}
+
+func (w *wireUsage) UnmarshalJSON(data []byte) error {
+	type wireUsageAlias wireUsage
+	var a wireUsageAlias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	_, set := keys["cache_creation_input_tokens"]
+	*w = wireUsage(a)
+	w.cacheCreationSet = set
+	return nil
 }
 
 // wireCacheCreation is the cache_creation TTL breakdown
@@ -652,12 +672,48 @@ type wireCacheCreation struct {
 // wireOutputTokensDetails is the output_tokens_details breakdown
 // (thinking_tokens, required).
 type wireOutputTokensDet struct {
-	ThinkingTokens int `json:"thinking_tokens"`
+	ThinkingTokens int  `json:"thinking_tokens"`
+	thinkingSet    bool // whether thinking_tokens was present (even zero)
+}
+
+func (d *wireOutputTokensDet) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ThinkingTokens *int `json:"thinking_tokens"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.ThinkingTokens != nil {
+		d.ThinkingTokens = *raw.ThinkingTokens
+		d.thinkingSet = true
+	}
+	return nil
 }
 
 type wireServerToolUse struct {
-	WebSearchRequests int `json:"web_search_requests"`
-	WebFetchRequests  int `json:"web_fetch_requests"`
+	WebSearchRequests int  `json:"web_search_requests"`
+	WebFetchRequests  int  `json:"web_fetch_requests"`
+	webSearchSet      bool // whether web_search_requests was present (even zero)
+	webFetchSet       bool // whether web_fetch_requests was present (even zero)
+}
+
+func (w *wireServerToolUse) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		WebSearchRequests *int `json:"web_search_requests"`
+		WebFetchRequests  *int `json:"web_fetch_requests"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.WebSearchRequests != nil {
+		w.WebSearchRequests = *raw.WebSearchRequests
+		w.webSearchSet = true
+	}
+	if raw.WebFetchRequests != nil {
+		w.WebFetchRequests = *raw.WebFetchRequests
+		w.webFetchSet = true
+	}
+	return nil
 }
 
 func (w wireUsage) toIR() ir.Usage {
@@ -679,12 +735,16 @@ func (w wireUsage) toIR() ir.Usage {
 		u.Ephemeral5mInputTokens = w.Ephemeral5mInputTokens
 		u.Ephemeral1hInputTokens = w.Ephemeral1hInputTokens
 	}
+	u.CacheCreationReported = w.cacheCreationSet
 	if w.OutputTokensDetails != nil {
 		u.ReasoningTokens = w.OutputTokensDetails.ThinkingTokens
+		u.ReasoningTokensReported = w.OutputTokensDetails.thinkingSet
 	}
 	if w.ServerToolUse != nil {
 		u.WebSearchRequests = w.ServerToolUse.WebSearchRequests
 		u.WebFetchRequests = w.ServerToolUse.WebFetchRequests
+		u.WebSearchRequestsReported = w.ServerToolUse.webSearchSet
+		u.WebFetchRequestsReported = w.ServerToolUse.webFetchSet
 	}
 	return u
 }

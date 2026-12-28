@@ -337,7 +337,20 @@ func TestComplete_RoundTrip(t *testing.T) {
 	}
 
 	want := foldEvents(t, testutil.LoadExpectedEvents(t, "openai/responses-stream.expected.json"))
-	if !reflect.DeepEqual(resp, want) {
+	// Reported-presence flags are internal tracking metadata that the
+	// wire-derived expected-event JSON does not carry (codec presence tests pin
+	// them); compare the response fields themselves.
+	gotCmp := resp
+	gotCmp.Usage.CacheCreationReported = false
+	gotCmp.Usage.ReasoningTokensReported = false
+	gotCmp.Usage.WebSearchRequestsReported = false
+	gotCmp.Usage.WebFetchRequestsReported = false
+	wantCmp := want
+	wantCmp.Usage.CacheCreationReported = false
+	wantCmp.Usage.ReasoningTokensReported = false
+	wantCmp.Usage.WebSearchRequestsReported = false
+	wantCmp.Usage.WebFetchRequestsReported = false
+	if !reflect.DeepEqual(gotCmp, wantCmp) {
 		t.Errorf("Complete response = %+v, want the fixture events folded to %+v", resp, want)
 	}
 	// The fixture's own values, spelled out: the fold above must not be able

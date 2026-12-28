@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	"github.com/tubeof/proxyllm/internal/auth"
 	"github.com/tubeof/proxyllm/internal/provider"
@@ -248,12 +247,11 @@ func parseTraceEvents(trace json.RawMessage) (*string, []routing.Event) {
 // client_abort; a mid-stream failure wins as stream_error; only a terminal
 // final failed event may contribute its routing class; otherwise the HTTP
 // status is the fallback. A successful request with no error text has nil.
-func terminalErrorClass(status int, errMsg string, events []routing.Event) *string {
+func terminalErrorClass(status int, errMsg string, events []routing.Event, abandoned bool) *string {
 	if status < 400 && errMsg == "" {
 		return nil
 	}
-	if status == statusClientClosedRequest ||
-		(status == http.StatusGatewayTimeout && (errMsg == "" || strings.Contains(errMsg, "time allowed for it"))) {
+	if abandoned || status == statusClientClosedRequest {
 		s := "client_abort"
 		return &s
 	}

@@ -10,12 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/tubeof/proxyllm/internal/provider"
+	provideranthropic "github.com/tubeof/proxyllm/internal/provider/anthropic"
 	"github.com/tubeof/proxyllm/internal/routing"
 	"github.com/tubeof/proxyllm/internal/storage"
 	"github.com/tubeof/proxyllm/internal/testutil/mockprovider"
@@ -527,30 +529,146 @@ func TestTracking_TerminalErrorClassPrecedence(t *testing.T) {
 		{Type: routing.EventAttempt, ProviderID: "b"},
 	}
 	// Abandonment wins over an earlier failover failure.
-	if c := terminalErrorClass(statusClientClosedRequest, "The client closed the request before an answer was complete.", events); c == nil || *c != "client_abort" {
+	if c := terminalErrorClass(statusClientClosedRequest, "The client closed the request before an answer was complete.", events, false); c == nil || *c != "client_abort" {
 		t.Errorf("499 class = %v, want client_abort", c)
 	}
-	if c := terminalErrorClass(http.StatusGatewayTimeout, "The request exceeded the time allowed for it.", events); c == nil || *c != "client_abort" {
+	if c := terminalErrorClass(http.StatusGatewayTimeout, "The request exceeded the time allowed for it.", events, true); c == nil || *c != "client_abort" {
 		t.Errorf("504 abandonment class = %v, want client_abort", c)
 	}
 	// A non-terminal earlier failed attempt must not leak through when the
 	// trace's last event is not a failed event.
-	if c := terminalErrorClass(http.StatusBadGateway, "gateway failed", events); c == nil || *c != "server_error" {
+	if c := terminalErrorClass(http.StatusBadGateway, "gateway failed", events, false); c == nil || *c != "server_error" {
 		t.Errorf("stale failure class = %v, want status fallback server_error", c)
 	}
 	// A terminal failed event supplies its class.
 	terminal := append(append([]routing.Event{}, events...),
 		routing.Event{Type: routing.EventFailed, ProviderID: "b", Class: routing.ClassRateLimit, FailurePosition: routing.PreStream})
-	if c := terminalErrorClass(http.StatusTooManyRequests, "rate limited", terminal); c == nil || *c != "rate_limit" {
+	if c := terminalErrorClass(http.StatusTooManyRequests, "rate limited", terminal, false); c == nil || *c != "rate_limit" {
 		t.Errorf("terminal failure class = %v, want rate_limit", c)
 	}
 	// A mid-stream failure wins as stream_error even after an earlier failover.
 	mid := append(append([]routing.Event{}, terminal...),
 		routing.Event{Type: routing.EventFailed, ProviderID: "b", Class: routing.ClassStreamError, FailurePosition: routing.MidStream})
-	if c := terminalErrorClass(http.StatusOK, "stream cut", mid); c == nil || *c != "stream_error" {
+	if c := terminalErrorClass(http.StatusOK, "stream cut", mid, false); c == nil || *c != "stream_error" {
 		t.Errorf("mid-stream class = %v, want stream_error", c)
 	}
-	if c := terminalErrorClass(http.StatusNotFound, "", nil); c == nil || *c != "client_error" {
+	if c := terminalErrorClass(http.StatusNotFound, "", nil, false); c == nil || *c != "client_error" {
 		t.Errorf("404 fallback class = %v, want client_error", c)
 	}
+	// A 504 without the abandonment marker is an upstream/gateway failure,
+	// not a client abort merely because its text mentions time.
+	if c := terminalErrorClass(http.StatusGatewayTimeout, "The request exceeded the time allowed for it.", nil, false); c == nil || *c != "server_error" {
+		t.Errorf("non-abandoned 504 class = %v, want server_error", c)
+	}
+}
+
+func chatResponseWithoutDetails(t *testing.T) string {
+	t.Helper()
+	var obj map[string]any
+	if err := json.Unmarshal(golden(t, "openai/chat-response.json"), &obj); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	usage, _ := obj["usage"].(map[string]any)
+	delete(usage, "completion_tokens_details")
+	delete(usage, "prompt_tokens_details")
+	out, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestTracking_OptionalCounterPresenceAcrossSurfaces(t *testing.T) {
+	t.Run("chat explicit zero reasoning", func(t *testing.T) {
+		e := newEnv(t)
+		e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
+		if status, body := e.post(t, "/v1/chat/completions", string(golden(t, "openai/chat-request.json"))); status != http.StatusOK {
+			t.Fatalf("status = %d (%s)", status, body)
+		}
+		l := e.requestLogs(t)[0]
+		// The fixture carries completion_tokens_details.reasoning_tokens: 0.
+		if l.ReasoningTokens == nil || *l.ReasoningTokens != 0 {
+			t.Errorf("reasoning_tokens = %v, want recorded 0", l.ReasoningTokens)
+		}
+		if l.CacheCreationTokens != nil || l.WebSearchRequests != nil || l.WebFetchRequests != nil {
+			t.Errorf("chat wire must leave unreported cache/web counters nil: %+v", l)
+		}
+	})
+	t.Run("chat omitted optional counters", func(t *testing.T) {
+		e := newEnv(t)
+		e.mock.Enqueue(mockJSON(t, http.StatusOK, chatResponseWithoutDetails(t)))
+		if status, body := e.post(t, "/v1/chat/completions", string(golden(t, "openai/chat-request.json"))); status != http.StatusOK {
+			t.Fatalf("status = %d (%s)", status, body)
+		}
+		l := e.requestLogs(t)[0]
+		if l.ReasoningTokens != nil || l.CacheCreationTokens != nil ||
+			l.WebSearchRequests != nil || l.WebFetchRequests != nil {
+			t.Errorf("omitted chat counters must be nil: reasoning=%v cc=%v web=%v/%v",
+				l.ReasoningTokens, l.CacheCreationTokens, l.WebSearchRequests, l.WebFetchRequests)
+		}
+	})
+	t.Run("ollama omitted optional counters", func(t *testing.T) {
+		e := newEnv(t)
+		e.mock.Enqueue(mockJSON(t, http.StatusOK, chatResponseWithoutDetails(t)))
+		if status, body := e.post(t, "/api/chat", `{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"stream":false}`); status != http.StatusOK {
+			t.Fatalf("status = %d (%s)", status, body)
+		}
+		l := e.requestLogs(t)[0]
+		if l.ReasoningTokens != nil || l.CacheCreationTokens != nil ||
+			l.WebSearchRequests != nil || l.WebFetchRequests != nil {
+			t.Errorf("omitted ollama counters must be nil: reasoning=%v cc=%v web=%v/%v",
+				l.ReasoningTokens, l.CacheCreationTokens, l.WebSearchRequests, l.WebFetchRequests)
+		}
+	})
+	runAnthropicWire := func(t *testing.T, upstreamBody string) storage.RequestLog {
+		t.Helper()
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(upstreamBody))
+		}))
+		t.Cleanup(upstream.Close)
+		e := newEnvFull(t, nil, 0, []provider.Provider{
+			provideranthropic.New("acc-anth-wire", upstream.URL, "sim-key", provider.Capabilities{
+				Streaming: true, Tools: true, Thinking: true,
+			}),
+		}, routing.Rule{MatchModel: "claude-sonnet-4-6", Chain: []string{"acc-anth-wire"}, Priority: 100, Enabled: true})
+		if err := e.store.EnsureProvider(context.Background(), "acc-anth-wire", "anthropic", "Anthropic Wire"); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"model":"claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+		status, resp := e.postAnthropic(t, "/v1/messages", body)
+		if status != http.StatusOK {
+			t.Fatalf("status = %d (%s)", status, resp)
+		}
+		return waitForRequestLog(t, e)
+	}
+	t.Run("anthropic explicit zero details", func(t *testing.T) {
+		l := runAnthropicWire(t, `{"id":"m","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],
+			"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1,
+			"cache_creation_input_tokens":0,"cache_read_input_tokens":0,
+			"output_tokens_details":{"thinking_tokens":0},
+			"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0}}}`)
+		if l.CacheCreationTokens == nil || *l.CacheCreationTokens != 0 {
+			t.Errorf("cache_creation_tokens = %v, want recorded 0", l.CacheCreationTokens)
+		}
+		if l.ReasoningTokens == nil || *l.ReasoningTokens != 0 {
+			t.Errorf("reasoning_tokens = %v, want recorded 0", l.ReasoningTokens)
+		}
+		if l.WebSearchRequests == nil || *l.WebSearchRequests != 0 ||
+			l.WebFetchRequests == nil || *l.WebFetchRequests != 0 {
+			t.Errorf("web counters = %v/%v, want recorded 0/0", l.WebSearchRequests, l.WebFetchRequests)
+		}
+		if l.UsageInputCacheScope == nil || *l.UsageInputCacheScope != storage.InputCacheExclusive {
+			t.Errorf("scope = %v, want exclusive", l.UsageInputCacheScope)
+		}
+	})
+	t.Run("anthropic omitted optional counters", func(t *testing.T) {
+		l := runAnthropicWire(t, `{"id":"m","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],
+			"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+		if l.CacheCreationTokens != nil || l.ReasoningTokens != nil ||
+			l.WebSearchRequests != nil || l.WebFetchRequests != nil {
+			t.Errorf("omitted anthropic counters must be nil: cc=%v reasoning=%v web=%v/%v",
+				l.CacheCreationTokens, l.ReasoningTokens, l.WebSearchRequests, l.WebFetchRequests)
+		}
+	})
 }

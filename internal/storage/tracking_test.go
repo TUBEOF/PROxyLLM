@@ -77,6 +77,9 @@ func TestRequestLog_TrackingMetricsRoundTrip(t *testing.T) {
 	if partial.TTFTMS != nil || partial.StopReason != nil || partial.ErrorClass != nil {
 		t.Errorf("unrecorded metrics must stay nil: %+v", partial)
 	}
+	if full.TrackingMetricsVersion != TrackingMetricsVersionCurrent || partial.TrackingMetricsVersion != TrackingMetricsVersionCurrent {
+		t.Errorf("new row tracking versions = %d/%d, want %d", full.TrackingMetricsVersion, partial.TrackingMetricsVersion, TrackingMetricsVersionCurrent)
+	}
 }
 
 // A pre-v11 row inserted with only the old columns reads every new metric as
@@ -102,8 +105,9 @@ func TestRequestLog_OldRowReadsNotRecorded(t *testing.T) {
 	if l.TTFTMS != nil || l.GenerationMS != nil || l.StopReason != nil || l.ServedModel != nil ||
 		l.CacheCreationTokens != nil || l.ReasoningTokens != nil ||
 		l.WebSearchRequests != nil || l.WebFetchRequests != nil ||
-		l.ToolCalls != nil || l.ErrorClass != nil || l.UsageInputCacheScope != nil {
-		t.Errorf("old row must read all new metrics as nil: %+v", l)
+		l.ToolCalls != nil || l.ErrorClass != nil || l.UsageInputCacheScope != nil ||
+		l.TrackingMetricsVersion != 0 {
+		t.Errorf("old row must read all new metrics as nil and version 0: %+v", l)
 	}
 	if string(l.Usage) == "{}" || len(l.Usage) == 0 {
 		t.Errorf("old usage JSON must stay readable: %s", l.Usage)

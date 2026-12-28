@@ -233,7 +233,8 @@ func statsCTE(where string) string {
 		l.reasoning_tokens AS col_reasoning,
 		l.web_search_requests AS col_web_search,
 		l.web_fetch_requests AS col_web_fetch,
-		l.usage_input_cache_scope AS col_input_cache_scope
+		l.usage_input_cache_scope AS col_input_cache_scope,
+		l.tracking_metrics_version AS tracking_version
 	FROM request_logs l
 	LEFT JOIN providers p ON p.id = l.provider_id` + where + `
 ),
@@ -271,10 +272,10 @@ norm AS (
 		CASE WHEN usage_recorded THEN COALESCE(` + usageNumber("input_tokens") + `, 0) END AS input_tokens,
 		CASE WHEN usage_recorded THEN COALESCE(` + usageNumber("output_tokens") + `, 0) END AS output_tokens,
 		CASE WHEN usage_recorded THEN COALESCE(` + usageNumber("cache_read_input_tokens") + `, 0) END AS cache_read_tokens,
-		COALESCE(col_cache_creation, ` + usageNumber("cache_creation_input_tokens") + `) AS cache_creation_tokens,
-		COALESCE(col_reasoning, ` + usageNumber("reasoning_tokens") + `) AS reasoning_tokens,
-		COALESCE(col_web_search, ` + usageNumber("web_search_requests") + `) AS web_search_requests,
-		COALESCE(col_web_fetch, ` + usageNumber("web_fetch_requests") + `) AS web_fetch_requests,
+		CASE WHEN tracking_version = 0 THEN COALESCE(col_cache_creation, ` + usageNumber("cache_creation_input_tokens") + `) ELSE col_cache_creation END AS cache_creation_tokens,
+		CASE WHEN tracking_version = 0 THEN COALESCE(col_reasoning, ` + usageNumber("reasoning_tokens") + `) ELSE col_reasoning END AS reasoning_tokens,
+		CASE WHEN tracking_version = 0 THEN COALESCE(col_web_search, ` + usageNumber("web_search_requests") + `) ELSE col_web_search END AS web_search_requests,
+		CASE WHEN tracking_version = 0 THEN COALESCE(col_web_fetch, ` + usageNumber("web_fetch_requests") + `) ELSE col_web_fetch END AS web_fetch_requests,
 		COALESCE(col_input_cache_scope, ` + inputCacheScopeSQL("base.provider_type") + `) AS input_cache_scope
 	FROM base
 	LEFT JOIN prices ON prices.provider_type = base.provider_type

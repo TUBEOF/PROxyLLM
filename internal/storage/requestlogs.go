@@ -49,12 +49,20 @@ type RequestLog struct {
 	// counter includes (InputCacheExclusive/InclusiveRead/InclusiveReadWrite)
 	// for cost normalization. NULL = not recorded (pre-v12 or unknown wire).
 	UsageInputCacheScope *string
+	// TrackingMetricsVersion is 0 for rows written before the tracking
+	// columns existed and 1 for new rows (whose nullable columns are
+	// authoritative, including NULL for omitted counters).
+	TrackingMetricsVersion int
 }
+
+// TrackingMetricsVersionCurrent is the version stored on every new request
+// row. Legacy rows keep 0 so stats can gate the usage-JSON fallback.
+const TrackingMetricsVersionCurrent = 1
 
 // requestLogCols is the column list shared by every request_logs lister —
 // the SELECT projection and the Scan target must stay in lockstep. ts is a
 // timestamptz column read back as the unix seconds the API speaks.
-const requestLogCols = `id, EXTRACT(EPOCH FROM ts)::bigint, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features, ttft_ms, generation_ms, stop_reason, served_model, cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, tool_calls, error_class, usage_input_cache_scope`
+const requestLogCols = `id, EXTRACT(EPOCH FROM ts)::bigint, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features, ttft_ms, generation_ms, stop_reason, served_model, cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, tool_calls, error_class, usage_input_cache_scope, tracking_metrics_version`
 
 // scanRequestLog scans one request_logs row in requestLogCols order.
 func scanRequestLog(rows *sql.Rows) (RequestLog, error) {
@@ -65,12 +73,13 @@ func scanRequestLog(rows *sql.Rows) (RequestLog, error) {
 	var ttftMS, generationMS, cacheCreation, reasoning, webSearch, webFetch, toolCalls sql.NullInt64
 	var stopReason, servedModel, errorClass sql.NullString
 	var inputCacheScope sql.NullString
+	var trackingVersion int
 	if err := rows.Scan(&l.ID, &l.Timestamp, &clientKeyID, &providerID, &model,
 		&l.Status, &l.LatencyMS, &usage, &trace, &errorRedacted,
 		&conversationID, &convKey, &protocol, &features,
 		&ttftMS, &generationMS, &stopReason, &servedModel,
 		&cacheCreation, &reasoning, &webSearch, &webFetch, &toolCalls, &errorClass,
-		&inputCacheScope); err != nil {
+		&inputCacheScope, &trackingVersion); err != nil {
 		return RequestLog{}, err
 	}
 	l.ClientKeyID = clientKeyID.String
@@ -94,6 +103,7 @@ func scanRequestLog(rows *sql.Rows) (RequestLog, error) {
 	l.ToolCalls = nullInt64Ptr(toolCalls)
 	l.ErrorClass = nullStringPtr(errorClass)
 	l.UsageInputCacheScope = nullStringPtr(inputCacheScope)
+	l.TrackingMetricsVersion = trackingVersion
 	return l, nil
 }
 
@@ -126,8 +136,8 @@ func (s *Store) InsertRequestLog(ctx context.Context, l RequestLog) (int64, erro
 	}
 	var id int64
 	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO request_logs (ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features, ttft_ms, generation_ms, stop_reason, served_model, cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, tool_calls, error_class, usage_input_cache_scope)
-		VALUES (to_timestamp($1::bigint), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+		INSERT INTO request_logs (ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted, conversation_id, conv_key, protocol, features, ttft_ms, generation_ms, stop_reason, served_model, cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, tool_calls, error_class, usage_input_cache_scope, tracking_metrics_version)
+		VALUES (to_timestamp($1::bigint), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		RETURNING id`,
 		l.Timestamp, l.ClientKeyID, l.ProviderID, l.Model, l.Status, l.LatencyMS,
 		string(l.Usage), string(l.RouteTrace), l.ErrorRedacted,
@@ -137,7 +147,7 @@ func (s *Store) InsertRequestLog(ctx context.Context, l RequestLog) (int64, erro
 		nullInt64Arg(l.CacheCreationTokens), nullInt64Arg(l.ReasoningTokens),
 		nullInt64Arg(l.WebSearchRequests), nullInt64Arg(l.WebFetchRequests),
 		nullInt64Arg(l.ToolCalls), nullStringArg(l.ErrorClass),
-		nullStringArg(l.UsageInputCacheScope)).Scan(&id)
+		nullStringArg(l.UsageInputCacheScope), TrackingMetricsVersionCurrent).Scan(&id)
 	if err != nil {
 		return 0, err
 	}

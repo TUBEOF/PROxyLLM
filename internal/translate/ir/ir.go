@@ -536,6 +536,16 @@ type Usage struct {
 
 	// Estimated marks heuristic counts (count_tokens fallback).
 	Estimated bool `json:"-"`
+
+	// Reported presence for the optional counters: true when the upstream
+	// wire explicitly carried the counter (including an explicit zero),
+	// false when the wire omitted it. json:"-" keeps them out of serialized
+	// usage while request tracking stores an explicit zero as 0 and an
+	// omitted counter as NULL.
+	CacheCreationReported     bool `json:"-"`
+	ReasoningTokensReported   bool `json:"-"`
+	WebSearchRequestsReported bool `json:"-"`
+	WebFetchRequestsReported  bool `json:"-"`
 }
 
 // UpstreamError is a normalized upstream/API error.

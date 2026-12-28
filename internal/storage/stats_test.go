@@ -655,7 +655,8 @@ func TestQueryStats_RangeBoundAndPerformance(t *testing.T) {
 		INSERT INTO request_logs
 			(ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted,
 			 protocol, ttft_ms, generation_ms, tool_calls, usage_input_cache_scope,
-			 cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, error_class)
+			 cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, error_class,
+			 tracking_metrics_version)
 		SELECT to_timestamp($1::bigint + (g::bigint * 86400 / 20000)),
 		       'key-' || (g % 10), 'acc-anth', 'claude-sonnet-5',
 		       CASE WHEN g % 10 = 0 THEN 500 ELSE 200 END,
@@ -663,7 +664,8 @@ func TestQueryStats_RangeBoundAndPerformance(t *testing.T) {
 		       '{"input_tokens":1000,"output_tokens":200,"cache_read_input_tokens":100,"cache_creation_input_tokens":0}'::jsonb,
 		       '{}'::jsonb, CASE WHEN g % 10 = 0 THEN 'err' ELSE '' END,
 		       'anthropic', 50, 400, 0, 'exclusive', 0, 0, 0, 0,
-		       CASE WHEN g % 20 = 0 THEN 'server_error' WHEN g % 10 = 0 THEN 'rate_limit' ELSE NULL END
+		       CASE WHEN g % 20 = 0 THEN 'server_error' WHEN g % 10 = 0 THEN 'rate_limit' ELSE NULL END,
+		       1
 		FROM generate_series(0, 19999) g`, day); err != nil {
 		t.Fatalf("seed rows: %v", err)
 	}
@@ -695,5 +697,61 @@ func TestQueryStats_RangeBoundAndPerformance(t *testing.T) {
 		Since: day, Until: day + 30*86400,
 	}, StatsBucketDay, 10, 0); err != nil {
 		t.Errorf("30-day daily range rejected: %v", err)
+	}
+}
+
+func TestQueryStats_NewRowsDoNotResurrectOmittedCounters(t *testing.T) {
+	s := openTokenStore(t)
+	ctx := context.Background()
+	if err := s.EnsureProvider(ctx, "acc-anth", "anthropic", "Anthropic"); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 28, 13, 0, 0, 0, time.UTC).Unix()
+	// New row (version 1) whose upstream omitted reasoning/web and whose
+	// cache-creation counter was not reported: the usage JSON still carries
+	// cache_creation_input_tokens: 0 (the canonical IR serializes it), but the
+	// tracking columns are NULL and must NOT fall back to that JSON.
+	if _, err := s.InsertRequestLog(ctx, RequestLog{
+		Timestamp: base, ProviderID: "acc-anth", Model: "claude-sonnet-5",
+		Status: 200, LatencyMS: 10, ToolCalls: i64(0),
+		Usage: json.RawMessage(`{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// New row with explicit zero optional counters: recorded zeros.
+	if _, err := s.InsertRequestLog(ctx, RequestLog{
+		Timestamp: base + 1, ProviderID: "acc-anth", Model: "claude-sonnet-5",
+		Status: 200, LatencyMS: 10, ToolCalls: i64(0),
+		Usage:               json.RawMessage(`{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}`),
+		CacheCreationTokens: i64(0), ReasoningTokens: i64(0),
+		WebSearchRequests: i64(0), WebFetchRequests: i64(0),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy row (version 0, raw pre-tracking insert): usage JSON fallback.
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO request_logs (ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted)
+		VALUES (to_timestamp($1::bigint), 'key-old', 'acc-anth', 'claude-sonnet-5', 200, 10,
+		        '{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":7,"web_search_requests":2,"web_fetch_requests":1}',
+		        '{}', '')`, base+2); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.QueryStats(ctx, RequestLogFilter{Since: base - 10, Until: base + 10}, StatsBucketHour, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := res.Totals.Tokens
+	if tok.CacheCreationTokens == nil || *tok.CacheCreationTokens != 0 ||
+		tok.CacheCreationRecorded != 2 || tok.CacheCreationMissing != 1 {
+		t.Errorf("cache creation = %v rec %d miss %d, want 0 recorded 2 missing 1 (legacy fallback + explicit zero, omitted row NULL)",
+			tok.CacheCreationTokens, tok.CacheCreationRecorded, tok.CacheCreationMissing)
+	}
+	if tok.ReasoningTokens == nil || *tok.ReasoningTokens != 7 ||
+		tok.ReasoningRecorded != 2 || tok.ReasoningMissing != 1 {
+		t.Errorf("reasoning = %v rec %d miss %d, want 7 recorded 2 missing 1", tok.ReasoningTokens, tok.ReasoningRecorded, tok.ReasoningMissing)
+	}
+	if tok.WebSearchRequests == nil || *tok.WebSearchRequests != 2 ||
+		tok.WebSearchRecorded != 2 || tok.WebSearchMissing != 1 {
+		t.Errorf("web search = %v rec %d miss %d, want 2 recorded 2 missing 1", tok.WebSearchRequests, tok.WebSearchRecorded, tok.WebSearchMissing)
 	}
 }

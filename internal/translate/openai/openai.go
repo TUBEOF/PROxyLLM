@@ -596,8 +596,27 @@ type wireStreamOptions struct {
 }
 
 type wireUsageDetails struct {
-	CachedTokens    int `json:"cached_tokens,omitempty"`
-	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+	CachedTokens    int  `json:"cached_tokens,omitempty"`
+	ReasoningTokens int  `json:"reasoning_tokens,omitempty"`
+	reasoningSet    bool // whether reasoning_tokens was present (even zero)
+}
+
+func (d *wireUsageDetails) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		CachedTokens    *int `json:"cached_tokens"`
+		ReasoningTokens *int `json:"reasoning_tokens"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.CachedTokens != nil {
+		d.CachedTokens = *raw.CachedTokens
+	}
+	if raw.ReasoningTokens != nil {
+		d.ReasoningTokens = *raw.ReasoningTokens
+		d.reasoningSet = true
+	}
+	return nil
 }
 
 type wireUsage struct {
@@ -817,6 +836,7 @@ func usageFromWire(w wireUsage) ir.Usage {
 	}
 	if w.CompletionTokensDetails != nil {
 		u.ReasoningTokens = w.CompletionTokensDetails.ReasoningTokens
+		u.ReasoningTokensReported = w.CompletionTokensDetails.reasoningSet
 	}
 	return u
 }
