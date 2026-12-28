@@ -268,9 +268,8 @@ Claude Code keeps only ids containing `claude` or `anthropic`
 (case-insensitive). That filter is the client's; the proxy never renames a
 model row's native id. Its discovery request carries
 `User-Agent: claude-code/2.1.358` (Claude Code 2.1.358), and the proxy uses
-that signal — with the `anthropic-version` header as the documented fallback
-when a client sends no `User-Agent` — to select the **Claude Code view** of
-`/v1/models`:
+that `User-Agent` prefix as the only signal for the **Claude Code view** (and
+for answering the Anthropic shape even without `anthropic-version`):
 
 - the native catalog (all model rows),
 - the operator's configured exact aliases whose key contains `claude` or
@@ -282,15 +281,19 @@ when a client sends no `User-Agent` — to select the **Claude Code view** of
   `-<first 8 hex of SHA-256(model id)>`; the exact rule is in
   [ADR-023](adr/ADR-023-dynamic-model-discovery.md).
 
-Explicit exact aliases win over generated aliases, and generated aliases win
-over wildcard patterns; every generated alias routes through the normal alias
-path to its target model. An alias whose target row does not exist, or a
+Explicit exact aliases win over generated aliases, and generated exact
+aliases win over wildcard patterns (a `claude-*` pattern never redirects a
+generated alias away from its model); every generated alias routes through
+the normal alias path to its target model. Key-scope patterns are checked
+against the name the client typed, so a client key scoped to `claude-*`
+matches the generated aliases. An alias whose target row does not exist, or a
 generated alias for a model that cannot route, is not advertised. Other
-clients see the native catalog unchanged. To list the configured and
-generated aliases for every client as extra entries alongside the native
-names, turn on **show Claude aliases to all clients** in the console's
-Routing page (`claude_aliases_all_clients = 1` in the settings KV); it is off
-by default.
+clients, including Anthropic clients that send `anthropic-version` without the
+`claude-code/` `User-Agent`, see the native catalog unchanged. To list the
+configured and generated aliases for every client as extra entries alongside
+the native names, turn on **show Claude aliases to all clients** in the
+console's Routing page (`claude_aliases_all_clients = 1` in the settings KV);
+it is off by default.
 
 `ANTHROPIC_DEFAULT_HAIKU_MODEL` answers background requests; point it at a
 small, fast model. The installer writes this environment block, the alias

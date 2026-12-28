@@ -31,15 +31,12 @@ func (a *api) claudeAliasesAllClients(ctx context.Context) bool {
 }
 
 // isClaudeCodeRequest detects the Claude Code view from the captured
-// discovery client signal: User-Agent claude-code/<version>. When a client
-// sends no User-Agent, the anthropic-version header is the documented header
-// fallback.
+// discovery client signal: User-Agent claude-code/<version>. Other clients,
+// including Anthropic clients that send no User-Agent, keep the native
+// catalog unless the operator turns claude_aliases_all_clients on.
 func isClaudeCodeRequest(r *http.Request) bool {
 	ua := strings.TrimSpace(r.Header.Get("User-Agent"))
-	if ua != "" {
-		return strings.HasPrefix(strings.ToLower(ua), "claude-code/")
-	}
-	return r.Header.Get(anthropicVersionHeader) != ""
+	return strings.HasPrefix(strings.ToLower(ua), "claude-code/")
 }
 
 type catalogEntry struct {

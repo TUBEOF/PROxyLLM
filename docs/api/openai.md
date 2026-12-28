@@ -97,9 +97,11 @@ never `null`; an empty store answers an empty array.
 ```
 
 **One path, two shapes:** when the request carries an `anthropic-version`
-header, this same path answers the Anthropic discovery shape instead — see
+header or the Claude Code view `User-Agent` (`claude-code/<version>`), this
+same path answers the Anthropic discovery shape instead — see
 [the Anthropic page](anthropic.md#get-v1models). A client that sets that
-header by habit (some SDK configurations do) gets the other shape.
+header by habit (some SDK configurations do) gets the other shape but, without
+the Claude Code `User-Agent`, still receives the native entries.
 
 A model that is not in this list can still route: a model row is what makes
 a name known, and rows are created by the model sync or by hand in the

@@ -121,8 +121,9 @@ surface policy.
 
 ## `GET /v1/models`
 
-With an `anthropic-version` header this path answers the Anthropic
-discovery shape:
+With an `anthropic-version` header (or a Claude Code view `User-Agent`, which
+also selects the Anthropic shape) this path answers the Anthropic discovery
+shape:
 
 ```json
 {"data":[{"id":"claudecode/sonnet","type":"model","display_name":"sonnet",
@@ -133,13 +134,13 @@ discovery shape:
 `display_name` is the model row's name (the id when empty) and
 `description` names the serving provider; both are additive fields of the
 Claude Code gateway discovery shape (ADR-023). Entries are ordered by model
-ID ascending, which is what fixes `first_id` / `last_id`. Without the header,
-the same path answers the [OpenAI list shape](openai.md#get-v1models).
+ID ascending, which is what fixes `first_id` / `last_id`. Without the header
+and outside the Claude Code view, the same path answers the
+[OpenAI list shape](openai.md#get-v1models).
 
 For the **Claude Code view** — a request whose `User-Agent` starts with
-`claude-code/` (the captured discovery signal from Claude Code 2.1.358), or
-a request with no `User-Agent` carrying `anthropic-version` — the list also
-answers:
+`claude-code/` (the captured discovery signal from Claude Code 2.1.358) — the
+list also answers:
 
 - the operator's configured exact aliases whose key contains `claude` or
   `anthropic` and whose target row is routable;
@@ -151,7 +152,9 @@ answers:
   `display_name` is the target row's name with the alias in parentheses and
   its `description` names the target model, provider and alias.
 
-Other clients keep the native catalog unchanged. Setting
+Other clients, including Anthropic clients that send `anthropic-version`
+without the `claude-code/` `User-Agent`, keep the native catalog unchanged.
+Setting
 `claude_aliases_all_clients=1` ([configuration](../configuration.md#database-overrides-layer-4))
 adds those alias entries to every client's `/v1/models` and to
 [Codex `GET /v1/model_catalog`](openai.md#get-v1model_catalog), alongside

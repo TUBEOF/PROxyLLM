@@ -1,8 +1,9 @@
 package httpapi
 
 // GET /v1/models: one path, two shapes.
-// Without the anthropic-version header the OpenAI list shape answers
-// ({"object":"list","data":[...]}); with it, the Anthropic discovery shape
+// Without the anthropic-version header (and outside the Claude Code view) the
+// OpenAI list shape answers ({"object":"list","data":[...]}); with the header
+// or the Claude Code User-Agent, the Anthropic discovery shape
 // ({"data":[...],"first_id":..,"has_more":false,"last_id":..}) — the
 // gateway model discovery Claude Code opts into. Entries are ordered by id
 // ASC, which fixes first_id/last_id.

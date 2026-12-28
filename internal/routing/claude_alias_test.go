@@ -31,6 +31,15 @@ func (s *claudeStubProvider) Stream(context.Context, ir.Request) (<-chan ir.Stre
 	return nil, func() {}, errors.New("stub")
 }
 
+type claudeTypedCredStub struct {
+	claudeStubProvider
+	typ          string
+	credentialed bool
+}
+
+func (s *claudeTypedCredStub) Type() string        { return s.typ }
+func (s *claudeTypedCredStub) HasCredential() bool { return s.credentialed }
+
 func TestGeneratedClaudeAliases_SchemeAndDeterminism(t *testing.T) {
 	models := []string{"ollamacloud/glm-5.3", "sim/short", "vision model"}
 	got := GeneratedClaudeAliases(models, nil)
@@ -208,8 +217,17 @@ func TestRouter_SetAliasesAndModelsLive(t *testing.T) {
 func TestRouter_ModelRoutable(t *testing.T) {
 	reg := provider.NewRegistry()
 	reg.Register(&claudeStubProvider{id: "mock-main"})
+	reg.Register(&claudeTypedCredStub{claudeStubProvider: claudeStubProvider{id: "draft"}, typ: "oauth", credentialed: false})
+	reg.Register(&claudeTypedCredStub{claudeStubProvider: claudeStubProvider{id: "live"}, typ: "ollama-cloud", credentialed: true})
+	reg.Register(&claudeTypedCredStub{claudeStubProvider: claudeStubProvider{id: "draft2"}, typ: "drafttype", credentialed: false})
 	r := NewRouter(Config{
-		Rules: []Rule{{MatchModel: "ruled", Chain: []string{"mock-main"}, Priority: 1, Enabled: true}},
+		Rules: []Rule{
+			{MatchModel: "ruled", Chain: []string{"mock-main"}, Priority: 1, Enabled: true},
+			{MatchModel: "overridden", Chain: []string{"missing"}, Priority: 1, Enabled: true},
+			{MatchModel: "draft-rule", Chain: []string{"draft"}, Priority: 1, Enabled: true},
+			{MatchModel: "type-rule", Chain: []string{"ollama-cloud"}, Priority: 1, Enabled: true},
+			{MatchModel: "draft-type-rule", Chain: []string{"drafttype"}, Priority: 1, Enabled: true},
+		},
 	}, WithRegistry(reg))
 	if !r.ModelRoutable("any", "mock-main") {
 		t.Error("row on a registered provider should be routable")
@@ -217,7 +235,48 @@ func TestRouter_ModelRoutable(t *testing.T) {
 	if !r.ModelRoutable("ruled", "unregistered") {
 		t.Error("model with an enabled matching rule should be routable")
 	}
+	// A matching rule wins over the row's own provider: the rule's broken
+	// chain is what the resolver would attempt, even though the row provider
+	// is registered.
+	if r.ModelRoutable("overridden", "mock-main") {
+		t.Error("row provider leaked through a matching rule with an unregistered chain")
+	}
+	// Credentialless exact accounts and credentialless type expansions fail,
+	// while a type with a credentialed account succeeds.
+	if r.ModelRoutable("draft-rule", "mock-main") {
+		t.Error("rule naming a credentialless account must not be routable")
+	}
+	if r.ModelRoutable("draft2-row", "draft") {
+		t.Error("implicit row provider without a credential must not be routable")
+	}
+	if !r.ModelRoutable("type-rule", "") {
+		t.Error("rule naming a type with a credentialed account should be routable")
+	}
+	if r.ModelRoutable("draft-type-rule", "mock-main") {
+		t.Error("rule naming a type with only credentialless accounts must not be routable")
+	}
 	if r.ModelRoutable("ghost", "unregistered") {
 		t.Error("model without a registered provider or matching rule must not be routable")
+	}
+}
+
+func TestRouter_GeneratedAliasKeyScope(t *testing.T) {
+	reg := provider.NewRegistry()
+	reg.Register(&claudeStubProvider{id: "p1"})
+	r := NewRouter(Config{
+		Rules: []Rule{{MatchModel: "sim/short", Chain: []string{"p1"}, Priority: 1, Enabled: true}},
+		KeyScopes: map[string][]string{
+			"claude-key": {"claude-*"},
+			"other-key":  {"other-*"},
+		},
+	}, WithRegistry(reg))
+	r.SetClaudeModels([]string{"sim/short"})
+
+	entries, _, err := r.ResolveChainFor("claude-sim-short", provider.Capabilities{}, WithKeyID("claude-key"))
+	if err != nil || len(entries) != 1 || entries[0].Model != "sim/short" {
+		t.Fatalf("key scoped to claude-* should route the generated alias: entries=%+v err=%v", entries, err)
+	}
+	if _, _, err := r.ResolveChainFor("claude-sim-short", provider.Capabilities{}, WithKeyID("other-key")); err == nil {
+		t.Fatal("key scoped to other-* must not match a generated claude-* alias")
 	}
 }

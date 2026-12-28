@@ -241,37 +241,41 @@ func (r *Router) GeneratedClaudeAliases() map[string]string {
 	return out
 }
 
-// ModelRoutable reports whether a model row is statically routable: its
-// provider account is registered, or an enabled routing rule matches the model
-// and names at least one registered account or type. The catalog uses it to
-// skip advertising aliases whose target can never route (ADR-023).
+// ModelRoutable reports whether a model row is statically routable under the
+// same gates the resolver applies: an enabled matching rule wins over the
+// implicit row provider; a rule's chain expands exactly like expandChain
+// (credentialed exact account or credentialed accounts of a chain type); and
+// without a matching rule the row routes implicitly through its own provider
+// account. Credentialless accounts (abandoned OAuth drafts) are skipped, just
+// as the resolver skips them. The catalog uses it to skip advertising aliases
+// whose target can never route (ADR-023).
 func (r *Router) ModelRoutable(modelID, providerID string) bool {
 	if r == nil {
 		return false
 	}
-	if providerID != "" {
-		if _, ok := r.lookup(providerID); ok {
-			return true
-		}
-	}
 	rules, err := r.matchingRules(modelID)
-	if err != nil || len(rules) == 0 {
+	if err == nil && len(rules) > 0 {
+		r.mu.RLock()
+		chain := append([]string(nil), rules[0].Chain...)
+		r.mu.RUnlock()
+		return r.chainRoutable(chain)
+	}
+	if providerID == "" {
 		return false
 	}
-	r.mu.RLock()
-	chain := append([]string(nil), rules[0].Chain...)
-	r.mu.RUnlock()
+	return r.chainRoutable([]string{providerID})
+}
+
+func (r *Router) chainRoutable(chain []string) bool {
 	for _, entry := range chain {
-		if _, ok := r.lookup(entry); ok {
+		if p, ok := r.lookup(entry); ok {
+			if cp, credentialed := p.(provider.CredentialedProvider); credentialed && !cp.HasCredential() {
+				continue
+			}
 			return true
 		}
-		if r.reg == nil {
-			continue
-		}
-		for _, p := range r.reg.List() {
-			if tp, ok := p.(provider.TypedProvider); ok && tp.Type() == entry {
-				return true
-			}
+		if accounts, _ := r.accountsOfType(entry); len(accounts) > 0 {
+			return true
 		}
 	}
 	return false

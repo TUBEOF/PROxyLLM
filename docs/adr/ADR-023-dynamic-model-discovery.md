@@ -30,10 +30,10 @@ before the first request. Each supported CLI has its own discovery mechanism:
   `opencode.json` (key = OpenCode id, `modelID` = upstream id). A community
   discovery plugin exists but is not required.
 
-The stored `model_aliases` map lets the operator route names Claude Code
-sends, but it is never enumerated by `/v1/models`; a model whose native ID
-carries neither `claude` nor `anthropic` therefore stays out of Claude Code's
-picker unless the operator adds a Claude-compatible alias by hand.
+A model row whose native ID carries neither `claude` nor `anthropic` is
+filtered out by Claude Code's client-side rule even when the proxy lists it.
+The catalog therefore needs Claude-compatible IDs for routable models without
+requiring the operator to hand-write an alias for every row.
 
 ## Criteria
 
@@ -58,11 +58,14 @@ picker unless the operator adds a Claude-compatible alias by hand.
 
 1. **Anthropic `GET /v1/models`** is the Claude Code discovery source. It
    carries `id`, `type`, `display_name` and `description`; the Anthropic
-   discovery shape is selected by the `anthropic-version` header.
-   - **Claude Code view.** A request is in the Claude Code view when its
+   discovery shape is selected by the `anthropic-version` header or by the
+   Claude Code view's `User-Agent`.
+   - **Claude Code view.** A request is in the Claude Code view only when its
      `User-Agent` starts with `claude-code/` (the captured discovery client
-     signal). A client that sends no `User-Agent` falls back to the documented
-     `anthropic-version` header. In this view the response lists the native
+     signal). No other header selects this view; a request without that
+     `User-Agent` — including an Anthropic client that sends
+     `anthropic-version` without it — keeps the native catalog unless the
+     global switch below is on. In this view the response lists the native
      model rows plus the operator's configured Claude-compatible exact aliases
      and the generated aliases below.
    - **Other clients** keep the native catalog unchanged: one entry per model
@@ -92,8 +95,11 @@ picker unless the operator adds a Claude-compatible alias by hand.
      alias beats a wildcard pattern so an operator's `claude-*` pattern cannot
      redirect a model's generated name away from its model.
    - An alias whose target is not an existing model row, and a generated alias
-     for a row that cannot route (no registered provider account and no
-     enabled matching rule with a registered chain entry), is not advertised.
+     for a row that cannot route (the resolver's rule-over-row, chain
+     expansion and credential gates leave no credentialed candidate), is not
+     advertised.
+   - Key-scope patterns are checked against the name the client typed, as
+     before, so a key scoped to `claude-*` matches generated aliases.
    - Additional provider names (`tag_aliases`) stay routing spellings and are
      never enumerated.
 3. **Operator visibility switch.** The `claude_aliases_all_clients` settings

@@ -11,6 +11,8 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -212,7 +214,7 @@ func TestClaudeCatalog_NonClaudeClientsUnchangedByDefault(t *testing.T) {
 	}
 }
 
-func TestClaudeCatalog_HeaderFallbackWhenUserAgentAbsent(t *testing.T) {
+func TestClaudeCatalog_NoUserAgentAnthropicClientStaysNative(t *testing.T) {
 	e := setupClaudeCatalogEnv(t)
 	status, body := e.getCatalog(t, "/v1/models", map[string]string{
 		"User-Agent":        "",
@@ -222,8 +224,37 @@ func TestClaudeCatalog_HeaderFallbackWhenUserAgentAbsent(t *testing.T) {
 		t.Fatalf("status = %d (%s)", status, body)
 	}
 	ids := catalogIDs(parseAnthropicCatalog(t, body))
+	if len(ids) != 2 {
+		t.Fatalf("no-UA Anthropic client catalog = %v, want the two native rows only", ids)
+	}
+	for _, id := range []string{"claude-sim-short", "claude-sonnet-4-6"} {
+		if _, ok := ids[id]; ok {
+			t.Errorf("no-UA Anthropic client received alias %q by default", id)
+		}
+	}
+}
+
+func TestClaudeCatalog_ClaudeCodeWithoutAnthropicVersionGetsAnthropicShape(t *testing.T) {
+	e := setupClaudeCatalogEnv(t)
+	status, body := e.getCatalog(t, "/v1/models", map[string]string{
+		"User-Agent": "claude-code/2.1.358",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("status = %d (%s)", status, body)
+	}
+	var doc struct {
+		Data    []map[string]any `json:"data"`
+		FirstID string           `json:"first_id"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("Claude Code UA without anthropic-version did not answer the Anthropic shape: %v (%s)", err, body)
+	}
+	ids := catalogIDs(parseAnthropicCatalog(t, body))
 	if _, ok := ids["claude-sim-short"]; !ok {
-		t.Errorf("documented anthropic-version fallback did not select the Claude Code view: %v", ids)
+		t.Errorf("Claude Code view without anthropic-version missing generated alias: %v", ids)
+	}
+	if _, ok := ids["claude-sonnet-4-6"]; !ok {
+		t.Errorf("Claude Code view without anthropic-version missing configured alias: %v", ids)
 	}
 }
 
@@ -400,6 +431,35 @@ func TestClaudeCatalog_GeneratedAliasRoutesToTarget(t *testing.T) {
 	// A wildcard-only name still resolves through the wildcard.
 	if got, ok := e.router.AliasTarget("claude-sonnet-4-6"); !ok || got != "sim/other" {
 		t.Errorf("wildcard alias = %q %v, want sim/other", got, ok)
+	}
+}
+
+func TestClaudeCatalog_CollisionSuffixedAliasRoutesToTarget(t *testing.T) {
+	e := newEnv(t)
+	e.seedNamedModel(t, "claude-real", "claude-real", "mock-main")
+	e.seedNamedModel(t, "real", "real", "mock-main")
+	e.syncClaudeCatalog(t)
+
+	sum := sha256.Sum256([]byte("real"))
+	alias := "claude-real-" + hex.EncodeToString(sum[:])[:8]
+	if got := e.router.GeneratedClaudeAliases()[alias]; got != "real" {
+		t.Fatalf("collision-suffixed generated alias %q -> %q, want real (map %v)", alias, got, e.router.GeneratedClaudeAliases())
+	}
+
+	e.mock.Enqueue(mockprovider.NewScript().JSONResponse(http.StatusOK,
+		`{"id":"cc","object":"chat.completion","model":"real","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, nil))
+	status, body := e.post(t, "/v1/chat/completions", `{"model":"`+alias+`","messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("chat with collision-suffixed alias: status %d, body %s", status, body)
+	}
+	saw := false
+	for _, r := range e.mock.Requests() {
+		if strings.Contains(string(r.Body), `"model":"real"`) {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Error("upstream did not receive the collision-suffixed alias target model")
 	}
 }
 

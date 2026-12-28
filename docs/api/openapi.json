@@ -84,11 +84,11 @@
       "get": {
         "tags": ["OpenAI-compatible", "Anthropic-compatible"],
         "summary": "List model rows (two shapes, selected by the anthropic-version header; Claude Code view adds aliases)",
-        "description": "Without an `anthropic-version` header the response is the OpenAI list shape. With it, the Anthropic discovery shape (data with id/type/display_name/description plus first_id/last_id/has_more, ordered by id ascending). A request whose `User-Agent` starts with `claude-code/` (or a request with no `User-Agent` carrying `anthropic-version`) is in the Claude Code view and also receives configured Claude-compatible exact aliases and generated `claude-<model>` aliases for routable models. Setting `claude_aliases_all_clients=1` adds those alias entries to every client's response as well; the default off keeps other clients' native catalog unchanged.",
+        "description": "Without an `anthropic-version` header (and outside the Claude Code view) the response is the OpenAI list shape. With that header or a `claude-code/<version>` `User-Agent`, the Anthropic discovery shape answers (data with id/type/display_name/description plus first_id/last_id/has_more, ordered by id ascending). A request whose `User-Agent` starts with `claude-code/` is in the Claude Code view and also receives configured Claude-compatible exact aliases and generated `claude-<model>` aliases for routable models; no other header selects that view. Setting `claude_aliases_all_clients=1` adds those alias entries to every client's response as well; the default off keeps other clients' native catalog unchanged.",
         "operationId": "listModels",
         "parameters": [
-          { "name": "anthropic-version", "in": "header", "required": false, "schema": { "type": "string" }, "description": "Present selects the Anthropic discovery shape; with no User-Agent it also selects the Claude Code view." },
-          { "name": "User-Agent", "in": "header", "required": false, "schema": { "type": "string" }, "description": "`claude-code/<version>` selects the Claude Code view (the captured Claude Code discovery signal)." }
+          { "name": "anthropic-version", "in": "header", "required": false, "schema": { "type": "string" }, "description": "Present selects the Anthropic discovery shape." },
+          { "name": "User-Agent", "in": "header", "required": false, "schema": { "type": "string" }, "description": "`claude-code/<version>` selects the Claude Code view (the captured Claude Code discovery signal) and the Anthropic shape." }
         ],
         "responses": {
           "200": {
