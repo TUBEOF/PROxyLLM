@@ -105,6 +105,14 @@ A model that is not in this list can still route: a model row is what makes
 a name known, and rows are created by the model sync or by hand in the
 console.
 
+By default this list stays native: the Claude Code view (its
+`claude-code/<version>` `User-Agent`) and the configured/generated
+Claude-compatible aliases are only added to `/v1/models` for Claude Code.
+With `claude_aliases_all_clients=1`
+([configuration](../configuration.md#database-overrides-layer-4)) every
+client receives those alias entries as additional `data[]` entries alongside
+the native names, and `/v1/model_catalog` gains them too; off is the default.
+
 ## `GET /v1/model_catalog`
 
 The **Codex-native catalog** (ADR-023), not the OpenAI list shape: a
@@ -144,3 +152,9 @@ Point Codex at it with `model_catalog_url` in the provider block **and**
 `client_version` query parameter. The installer writes both. The field set is
 recorded with its codex-rs source in
 [the research note](../research/codex-model-catalog.md).
+
+The catalog lists the native model rows by default. With
+`claude_aliases_all_clients=1` it also carries the configured
+Claude-compatible aliases and generated Claude aliases as additional entries
+(duplicates of their target row's fields, with `slug` set to the alias and
+`display_name`/`description` naming the alias), ordered by slug ascending.

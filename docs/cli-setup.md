@@ -99,6 +99,8 @@ PROXYLLM_CLIS=claude,codex bash install.sh --yes
 
 Start each CLI and check its first request in the console's **Logs** page.
 Claude Code's `/model` picker shows gateway models only for ids containing
-`claude` or `anthropic`; that filter is the client's, so use a routing alias
-such as `anthropic/glm-5.3` when a model must appear there (see
+`claude` or `anthropic`; that filter is the client's. The proxy answers
+Claude Code's discovery view with a generated `claude-<model>` alias for
+every routable model without a Claude-compatible explicit alias, and an
+explicit exact alias still wins (see
 [dynamic model discovery](adr/ADR-023-dynamic-model-discovery.md)).

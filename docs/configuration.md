@@ -195,6 +195,7 @@ these keys means the default.
 | Key | Value | Meaning documented in |
 |---|---|---|
 | `model_aliases` | JSON object, alias → model ID | [Routing and fallbacks](routing-and-fallbacks.md#model-identity) |
+| `claude_aliases_all_clients` | `1` lists the configured Claude-compatible aliases and generated Claude aliases in `/v1/models` and `/v1/model_catalog` for every client (default `0`: only the Claude Code view sees them) | [Claude Code discovery](cli-claude-code.md#gateway-model-discovery) |
 | `client_web_tools` | JSON object, client tool name → web-tool family, claimed on every surface (default: Claude Code's `WebFetch`/`WebSearch`; `{}` turns the claim off) | [Claude Code](cli-claude-code.md#web-tools-webfetch-and-websearch) |
 | `routing_strategy` | `round_robin` (default) / `fill_first` | [Routing and fallbacks](routing-and-fallbacks.md#rule-model-evaluation-order) |
 | `vision_fallback` | JSON array of model IDs | [Routing and fallbacks](routing-and-fallbacks.md#capability-fallback-lists) |

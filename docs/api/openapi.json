@@ -83,11 +83,12 @@
     "/v1/models": {
       "get": {
         "tags": ["OpenAI-compatible", "Anthropic-compatible"],
-        "summary": "List model rows (two shapes, selected by the anthropic-version header)",
-        "description": "Without an `anthropic-version` header the response is the OpenAI list shape. With it, the Anthropic discovery shape (data with type/display_name plus first_id/last_id/has_more, ordered by id ascending).",
+        "summary": "List model rows (two shapes, selected by the anthropic-version header; Claude Code view adds aliases)",
+        "description": "Without an `anthropic-version` header the response is the OpenAI list shape. With it, the Anthropic discovery shape (data with id/type/display_name/description plus first_id/last_id/has_more, ordered by id ascending). A request whose `User-Agent` starts with `claude-code/` (or a request with no `User-Agent` carrying `anthropic-version`) is in the Claude Code view and also receives configured Claude-compatible exact aliases and generated `claude-<model>` aliases for routable models. Setting `claude_aliases_all_clients=1` adds those alias entries to every client's response as well; the default off keeps other clients' native catalog unchanged.",
         "operationId": "listModels",
         "parameters": [
-          { "name": "anthropic-version", "in": "header", "required": false, "schema": { "type": "string" }, "description": "Present selects the Anthropic discovery shape." }
+          { "name": "anthropic-version", "in": "header", "required": false, "schema": { "type": "string" }, "description": "Present selects the Anthropic discovery shape; with no User-Agent it also selects the Claude Code view." },
+          { "name": "User-Agent", "in": "header", "required": false, "schema": { "type": "string" }, "description": "`claude-code/<version>` selects the Claude Code view (the captured Claude Code discovery signal)." }
         ],
         "responses": {
           "200": {
@@ -215,7 +216,7 @@
       "get": {
         "tags": ["OpenAI-compatible"],
         "summary": "Codex-native model catalog",
-        "description": "The top-level models array Codex reads through model_providers.<id>.model_catalog_url with [features] api_key_model_discovery. Not the OpenAI list shape.",
+        "description": "The top-level models array Codex reads through model_providers.<id>.model_catalog_url with [features] api_key_model_discovery. Not the OpenAI list shape. Native model rows by default; with `claude_aliases_all_clients=1` it also carries configured Claude-compatible aliases and generated `claude-<model>` aliases as additional entries ordered by slug.",
         "operationId": "modelCatalog",
         "responses": {
           "200": {
@@ -396,7 +397,8 @@
               "properties": {
                 "id": { "type": "string" },
                 "type": { "type": "string", "const": "model" },
-                "display_name": { "type": "string" }
+                "display_name": { "type": "string" },
+                "description": { "type": "string", "description": "Model row or alias description; additive Claude Code discovery field." }
               }
             }
           },

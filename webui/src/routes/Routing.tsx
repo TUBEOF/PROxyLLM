@@ -20,6 +20,9 @@ import { IconPlus } from '../icons';
 // The model alias map's settings key (the KV the router loads; the
 // interactive editor writes the same JSON object the old textarea did).
 const ALIASES_KEY = 'model_aliases';
+// Show the Claude-compatible aliases (configured + generated) to every client
+// as extra catalog entries; off keeps them in the Claude Code view only.
+const CLAUDE_ALIASES_ALL_CLIENTS_KEY = 'claude_aliases_all_clients';
 
 // Routing (plan §9 + ADR-009 + ADR-010): the global strategy (Round Robin
 // default / Fill-First), rules with per-rule strategy overrides, the
@@ -616,6 +619,24 @@ function AliasCard() {
   const [aliases, setAliases] = useState<Record<string, string> | null>(null);
   const [seeded, setSeeded] = useState(false);
   const save = useMutation();
+  const saveVisibility = useMutation();
+  const showClaudeAliasesToAll = useMemo(
+    () =>
+      (settingsData?.entries.find((e) => e.key === CLAUDE_ALIASES_ALL_CLIENTS_KEY)?.value ?? '').trim() === '1',
+    [settingsData],
+  );
+  const toggleClaudeAliasesToAll = useCallback(
+    async (enabled: boolean) => {
+      const ok = await saveVisibility.run(() =>
+        apiCall('PUT', '/api/admin/settings', {
+          key: CLAUDE_ALIASES_ALL_CLIENTS_KEY,
+          value: enabled ? '1' : '0',
+        }),
+      );
+      if (ok !== null) reloadSettings();
+    },
+    [saveVisibility, reloadSettings],
+  );
 
   useEffect(() => {
     if (seeded || settingsData === null) return;
@@ -699,6 +720,28 @@ function AliasCard() {
             </div>
           </>
         )}
+        <div style={{ marginTop: 'var(--space-4)' }}>
+          <label
+            className="toggle"
+            title="List configured Claude-compatible aliases and generated claude-* aliases as extra catalog entries for every client."
+          >
+            <input
+              type="checkbox"
+              checked={showClaudeAliasesToAll}
+              onChange={(e) => void toggleClaudeAliasesToAll(e.target.checked)}
+              disabled={saveVisibility.pending}
+            />
+            <span className="tswitch" />
+            show Claude aliases to all clients
+          </label>
+          <span className="hint" style={{ marginTop: 'var(--space-3)', display: 'block' }}>
+            Off by default: the extra alias entries appear only in Claude Code&apos;s model discovery.
+            On, /v1/models and the Codex catalog list them for every client alongside the native names.
+          </span>
+          {saveVisibility.error !== null && (
+            <p role="alert" className="form-note">{saveVisibility.error}</p>
+          )}
+        </div>
       </fieldset>
     </div>
   );

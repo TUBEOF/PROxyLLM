@@ -31,16 +31,14 @@ func (a *api) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		models = nil
 	}
-	entries := make([]catalogModel, 0, len(models))
-	for i, m := range models {
-		display := m.Name
-		if display == "" {
-			display = m.ID
-		}
+	catalog := a.catalogEntries(models, a.claudeAliasesAllClients(r.Context()))
+	entries := make([]catalogModel, 0, len(catalog))
+	for i, e := range catalog {
+		m := e.Model
 		entry := catalogModel{
-			Slug:                       m.ID,
-			DisplayName:                display,
-			Description:                "Model " + m.ID + " on provider " + m.ProviderID,
+			Slug:                       e.ID,
+			DisplayName:                e.DisplayName,
+			Description:                e.Description,
 			SupportedInAPI:             true,
 			Visibility:                 "list",
 			Priority:                   i,

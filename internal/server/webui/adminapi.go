@@ -62,6 +62,9 @@ type AdminParams struct {
 	// router after every successful write (same live-swap contract as the
 	// other reload hooks).
 	ReloadModelFallbacks func()
+	// ReloadModels refreshes the model-ID set the router derives generated
+	// Claude-compatible aliases from after a model row write (ADR-023).
+	ReloadModels func()
 	// SyncNow runs one model-sync pass synchronously (ADR-010 WebUI "Sync
 	// now" button). nil when the sync is not wired (no master key).
 	SyncNow func(ctx context.Context) (storage.ModelSyncState, error)
@@ -115,6 +118,7 @@ type AdminAPI struct {
 	// reloadModelFallbacks pushes the stored per-model fallback lists into
 	// the live router.
 	reloadModelFallbacks func()
+	reloadModels         func()
 	syncNow              func(ctx context.Context) (storage.ModelSyncState, error)
 	testModel            func(ctx context.Context, modelID string) (TestModelResult, error)
 	sessions             *auth.SessionManager
@@ -158,6 +162,7 @@ func NewAdminAPI(p AdminParams) *AdminAPI {
 		reloadStrategy:       p.ReloadStrategy,
 		reloadFallbacks:      p.ReloadFallbacks,
 		reloadModelFallbacks: p.ReloadModelFallbacks,
+		reloadModels:         p.ReloadModels,
 		syncNow:              p.SyncNow,
 		testModel:            p.TestModel,
 		sessions:             auth.NewSessionManager(p.Store, p.MasterKey, now, auth.WithTrustedProxies(p.TrustedProxies)),
@@ -1564,6 +1569,9 @@ func (a *AdminAPI) putModel(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	if a.reloadModels != nil {
+		a.reloadModels()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1571,6 +1579,9 @@ func (a *AdminAPI) deleteModel(w http.ResponseWriter, r *http.Request) {
 	if err := a.store.DeleteModel(r.Context(), r.PathValue("id")); err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	if a.reloadModels != nil {
+		a.reloadModels()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

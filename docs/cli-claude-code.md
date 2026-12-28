@@ -35,9 +35,10 @@ any rule is matched:
 
 - A key is an **exact name** or a **`*` pattern** (`*` matches any run of
   characters).
-- An exact entry always wins over a pattern. Among several matching
-  patterns, the one with the most literal characters wins; ties resolve
-  lexicographically, so there is exactly one deterministic answer.
+- An exact entry always wins over a pattern, and a generated Claude alias
+  (below) wins over a pattern. Among several matching patterns, the one with
+  the most literal characters wins; ties resolve lexicographically, so there
+  is exactly one deterministic answer.
 - Resolution happens once: an alias target is never re-resolved.
 - The whole map is live — a successful write takes effect without a restart.
   An invalid blob routes *without* aliases and logs, rather than failing
@@ -263,11 +264,33 @@ With `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`, Claude Code calls
 `Authorization` and `x-api-key`). The proxy answers the Anthropic shape with
 `id`, `display_name` and `description`.
 
-Claude Code then keeps only ids containing `claude` or `anthropic`
-(case-insensitive). That filter is the client's, so a model that must appear
-in `/model` needs a routing alias whose id carries one of those substrings —
-for example `anthropic/glm-5.3`. The proxy never renames or disguises a model
-id.
+Claude Code keeps only ids containing `claude` or `anthropic`
+(case-insensitive). That filter is the client's; the proxy never renames a
+model row's native id. Its discovery request carries
+`User-Agent: claude-code/2.1.358` (Claude Code 2.1.358), and the proxy uses
+that signal — with the `anthropic-version` header as the documented fallback
+when a client sends no `User-Agent` — to select the **Claude Code view** of
+`/v1/models`:
+
+- the native catalog (all model rows),
+- the operator's configured exact aliases whose key contains `claude` or
+  `anthropic` (for example `claude-sonnet-4-6` → `sim/slow_thinking`),
+- a generated alias for every routable model that has no Claude-compatible
+  exact alias of its own: `claude-` plus the model id slugged to lowercase
+  hyphen-separated words (`sim/short` → `claude-sim-short`). A collision with
+  a model id, an exact alias key or another generated alias appends
+  `-<first 8 hex of SHA-256(model id)>`; the exact rule is in
+  [ADR-023](adr/ADR-023-dynamic-model-discovery.md).
+
+Explicit exact aliases win over generated aliases, and generated aliases win
+over wildcard patterns; every generated alias routes through the normal alias
+path to its target model. An alias whose target row does not exist, or a
+generated alias for a model that cannot route, is not advertised. Other
+clients see the native catalog unchanged. To list the configured and
+generated aliases for every client as extra entries alongside the native
+names, turn on **show Claude aliases to all clients** in the console's
+Routing page (`claude_aliases_all_clients = 1` in the settings KV); it is off
+by default.
 
 `ANTHROPIC_DEFAULT_HAIKU_MODEL` answers background requests; point it at a
 small, fast model. The installer writes this environment block, the alias

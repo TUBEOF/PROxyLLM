@@ -1,6 +1,6 @@
 {
   "fixture": "models.json",
   "source": "https://code.claude.com/docs/en/llm-gateway-protocol (gateway model discovery)",
-  "accessed": "2026-11-26",
-  "notes": "Documented discovery shape: data entries carry id, type, display_name and description; the envelope carries first_id/has_more/last_id. Values are illustrative, not a live response."
+  "accessed": "2026-12-28",
+  "notes": "Documented discovery shape: data entries carry id, type, display_name and description; the envelope carries first_id/has_more/last_id. Values are illustrative, not a live response. Re-checked against the official page for Claude Code 2.1.358 (the client keeps ids containing claude or anthropic case-insensitively; the captured discovery request carries User-Agent claude-code/2.1.358)."
 }

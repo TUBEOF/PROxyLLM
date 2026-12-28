@@ -199,6 +199,9 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 		// permissive, and the gate never empties a chain.
 		routing.WithModelVisionLookup(modelVisionLookup(store)),
 	)
+	// Generated Claude-compatible aliases (ADR-023) derive from the stored
+	// model rows; model writes, provider deletes and model sync refresh it.
+	refreshClaudeModels(context.Background(), store, logger, router)
 
 	// Capability fallback models (ADR-010 automatic capabilities): the
 	// stored vision_fallback KV holds MODEL IDs resolved to chain entries
@@ -373,6 +376,9 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 				// tag-alias map follows the same reload — the next request
 				// already answers the new names.
 				router.SetTagAliases(loadTagAliases(context.Background(), store, logger))
+				// A provider delete cascades its model rows: refresh the
+				// generated Claude-compatible aliases on the same reload.
+				refreshClaudeModels(context.Background(), store, logger, router)
 			},
 			ReloadSettings: func() {
 				// Settings KV writes reach the live runtime without restart:
@@ -425,8 +431,13 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 					router.SetModelFallbacks(lists)
 				}
 			},
+			ReloadModels: func() {
+				refreshClaudeModels(context.Background(), store, logger, router)
+			},
 			SyncNow: func(ctx context.Context) (storage.ModelSyncState, error) {
-				return modelsync.New(store, reg, logger).Run(ctx)
+				syncer := modelsync.New(store, reg, logger)
+				syncer.SetAfterRun(func() { refreshClaudeModels(ctx, store, logger, router) })
+				return syncer.Run(ctx)
 			},
 			TestModel: s.testModel(reg),
 			MasterKey: o.masterKey,
@@ -466,6 +477,7 @@ func New(cfg *config.Config, store *storage.Store, logger *slog.Logger, opts ...
 		s.syncCancel = cancel
 		if o.modelSync {
 			syncer := modelsync.New(store, reg, logger)
+			syncer.SetAfterRun(func() { refreshClaudeModels(context.Background(), store, logger, router) })
 			go modelsync.NewScheduler(syncer, store, logger).Run(ctx)
 		}
 		// Retention (payloads, request/child rows, expired sessions) runs
@@ -595,6 +607,22 @@ func loadClientWebTools(ctx context.Context, store *storage.Store, logger *slog.
 // contributes nothing — the KV also holds unrelated operator settings,
 // and defaults never silently route (the map stays empty until a valid
 // blob is written).
+// refreshClaudeModels reloads the model row IDs the router derives generated
+// Claude-compatible aliases from (ADR-023). A failed read keeps the last
+// known-good set, never de-aliasing on store noise.
+func refreshClaudeModels(ctx context.Context, store *storage.Store, logger *slog.Logger, router *routing.Router) {
+	models, err := store.ListModels(ctx)
+	if err != nil {
+		logger.Error("models unreadable; keeping the last known generated Claude aliases", "error", err)
+		return
+	}
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		ids = append(ids, m.ID)
+	}
+	router.SetClaudeModels(ids)
+}
+
 func loadModelAliases(ctx context.Context, store *storage.Store, logger *slog.Logger) map[string]string {
 	clean := map[string]string{}
 
