@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -672,3 +673,100 @@ func TestTracking_OptionalCounterPresenceAcrossSurfaces(t *testing.T) {
 		}
 	})
 }
+
+type trackingEmulator struct{}
+
+func (trackingEmulator) Search(context.Context, string, ir.ServerToolConfig) ([]ir.WebSearchResultItem, error) {
+	return []ir.WebSearchResultItem{{URL: "https://example.com/page", Title: "Example Page"}}, nil
+}
+
+func (trackingEmulator) Fetch(_ context.Context, url string, _ ir.ServerToolConfig) (*ir.WebFetchContent, error) {
+	return &ir.WebFetchContent{URL: url, Title: "Example", Source: "text", MediaType: "text/plain", Data: "example body"}, nil
+}
+
+// Emulated web tool counters are produced inside the routing loop, not by a
+// decoder: presence flags must be set on those increments (and survive
+// addUsage/mergeUsage) so logs and stats store the counts and tool filters
+// match. An upstream explicit-zero reasoning counter must also survive the
+// cross-round aggregation.
+func TestTracking_EmulatedWebToolCountersReachLogsAndStats(t *testing.T) {
+	callJSON := func(id, name, args string) string {
+		return `{"id":"` + id + `","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_` + name + `","type":"function","function":{"name":"` + name + `","arguments":` + strconvQuoteJSON(args) + `}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"completion_tokens_details":{"reasoning_tokens":0}}}`
+	}
+	answerJSON := `{"id":"r2","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":9,"total_tokens":17}}`
+
+	statsFor := func(t *testing.T, e *env, log storage.RequestLog, tool string) storage.StatsResult {
+		t.Helper()
+		res, err := e.store.QueryStats(context.Background(), storage.RequestLogFilter{
+			Since: log.Timestamp - 10, Until: log.Timestamp + 10, Tool: tool,
+		}, storage.StatsBucketHour, 10, 0)
+		if err != nil {
+			t.Fatalf("QueryStats(tool=%s): %v", tool, err)
+		}
+		return res
+	}
+
+	t.Run("emulated web_search", func(t *testing.T) {
+		e := newAliasWebToolEnv(t)
+		e.exec.SetEmulator(trackingEmulator{})
+		e.mock.Enqueue(mockJSON(t, http.StatusOK, callJSON("r1", "web_search", `{"query":"go"}`)),
+			mockJSON(t, http.StatusOK, answerJSON))
+		req := `{"model":"ollama-cloud/m","input":"search for go","stream":false,"tools":[{"type":"web_search"}]}`
+		status, body := e.post(t, "/v1/responses", req)
+		if status != http.StatusOK {
+			t.Fatalf("status = %d (%s)", status, body)
+		}
+		l := waitForRequestLog(t, e)
+		if l.WebSearchRequests == nil || *l.WebSearchRequests != 1 {
+			t.Fatalf("log web_search_requests = %v, want recorded 1", l.WebSearchRequests)
+		}
+		if l.WebFetchRequests != nil {
+			t.Errorf("log web_fetch_requests = %v, want nil (never reported)", *l.WebFetchRequests)
+		}
+		if l.ReasoningTokens == nil || *l.ReasoningTokens != 0 {
+			t.Errorf("log reasoning_tokens = %v, want explicit zero carried through emulation", l.ReasoningTokens)
+		}
+		res := statsFor(t, e, l, "web_search")
+		if res.Totals.Requests != 1 || res.Totals.Tokens.WebSearchRequests == nil ||
+			*res.Totals.Tokens.WebSearchRequests != 1 ||
+			res.Totals.Tokens.WebFetchRequests != nil ||
+			res.Totals.Tokens.ReasoningTokens == nil || *res.Totals.Tokens.ReasoningTokens != 0 {
+			t.Errorf("stats web_search = %+v", res.Totals)
+		}
+		if other := statsFor(t, e, l, "web_fetch"); other.Totals.Requests != 0 {
+			t.Errorf("web_fetch filter matched %d requests, want 0", other.Totals.Requests)
+		}
+		if any := statsFor(t, e, l, "any"); any.Totals.Requests != 1 {
+			t.Errorf("any-tool filter matched %d requests, want 1", any.Totals.Requests)
+		}
+	})
+
+	t.Run("emulated web_fetch", func(t *testing.T) {
+		e := newAliasWebToolEnv(t)
+		e.exec.SetEmulator(trackingEmulator{})
+		e.mock.Enqueue(mockJSON(t, http.StatusOK, callJSON("f1", "web_fetch", `{"url":"https://example.com"}`)),
+			mockJSON(t, http.StatusOK, answerJSON))
+		status, body := e.post(t, "/v1/messages", webFetchRequest)
+		if status != http.StatusOK {
+			t.Fatalf("status = %d (%s)", status, body)
+		}
+		l := waitForRequestLog(t, e)
+		if l.WebFetchRequests == nil || *l.WebFetchRequests != 1 {
+			t.Fatalf("log web_fetch_requests = %v, want recorded 1", l.WebFetchRequests)
+		}
+		if l.WebSearchRequests != nil {
+			t.Errorf("log web_search_requests = %v, want nil (never reported)", *l.WebSearchRequests)
+		}
+		res := statsFor(t, e, l, "web_fetch")
+		if res.Totals.Requests != 1 || res.Totals.Tokens.WebFetchRequests == nil ||
+			*res.Totals.Tokens.WebFetchRequests != 1 ||
+			res.Totals.Tokens.WebSearchRequests != nil {
+			t.Errorf("stats web_fetch = %+v", res.Totals)
+		}
+		if other := statsFor(t, e, l, "web_search"); other.Totals.Requests != 0 {
+			t.Errorf("web_search filter matched %d requests, want 0", other.Totals.Requests)
+		}
+	})
+}
+
+func strconvQuoteJSON(s string) string { return strconv.Quote(s) }
