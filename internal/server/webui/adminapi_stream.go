@@ -125,6 +125,12 @@ func (a *AdminAPI) streamLogs(w http.ResponseWriter, r *http.Request) {
 						LatencyMS: row.LatencyMS, Usage: row.Usage, RouteTrace: row.RouteTrace,
 						ConversationID: row.ConversationID, Protocol: row.Protocol,
 						Features: row.Features, ErrorRedacted: row.ErrorRedacted,
+						TTFTMS: row.TTFTMS, GenerationMS: row.GenerationMS,
+						StopReason: row.StopReason, ServedModel: row.ServedModel,
+						CacheCreationTokens: row.CacheCreationTokens, ReasoningTokens: row.ReasoningTokens,
+						WebSearchRequests: row.WebSearchRequests, WebFetchRequests: row.WebFetchRequests,
+						ToolCalls: row.ToolCalls, ErrorClass: row.ErrorClass,
+						UsageInputCacheScope: row.UsageInputCacheScope,
 					})); err != nil {
 						return
 					}

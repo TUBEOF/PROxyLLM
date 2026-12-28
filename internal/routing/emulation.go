@@ -490,8 +490,10 @@ func (e *Executor) answerEmulatedRound(
 			switch call.Name {
 			case "web_search":
 				usage.WebSearchRequests++
+				usage.WebSearchRequestsReported = true
 			case "web_fetch":
 				usage.WebFetchRequests++
+				usage.WebFetchRequestsReported = true
 			}
 		}
 	}
@@ -723,6 +725,12 @@ func addUsage(a, b ir.Usage) ir.Usage {
 	a.ReasoningTokens += b.ReasoningTokens
 	a.WebSearchRequests += b.WebSearchRequests
 	a.WebFetchRequests += b.WebFetchRequests
+	// Presence is or-ed across rounds (and a non-zero counter is always
+	// reported); an explicit upstream zero in either round stays reported.
+	a.CacheCreationReported = a.CacheCreationReported || b.CacheCreationReported || a.CacheCreationInputTokens != 0
+	a.ReasoningTokensReported = a.ReasoningTokensReported || b.ReasoningTokensReported || a.ReasoningTokens != 0
+	a.WebSearchRequestsReported = a.WebSearchRequestsReported || b.WebSearchRequestsReported || a.WebSearchRequests != 0
+	a.WebFetchRequestsReported = a.WebFetchRequestsReported || b.WebFetchRequestsReported || a.WebFetchRequests != 0
 	return a
 }
 

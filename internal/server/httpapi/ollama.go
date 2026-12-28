@@ -102,6 +102,7 @@ func (a *api) handleOllamaChat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
 	usage := resp.Usage
+	applyResponseMetrics(ctx, resp)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
 		http.StatusOK, latency, &usage,
 		routeTrace(compatTrace, routerTrace, resolveTrace, execTrace), "")
@@ -128,6 +129,7 @@ func (a *api) streamOllama(w http.ResponseWriter, r *http.Request, keyID string,
 		commit:      streamCommit(w),
 		clientModel: req.Model,
 		ew:          ew,
+		startedAt:   start,
 		onEvent: func(ev ir.StreamEvent) {
 			switch ev.Part.(type) {
 			case ir.ThinkingPart:
@@ -158,15 +160,21 @@ func (a *api) streamOllama(w http.ResponseWriter, r *http.Request, keyID string,
 		errMsg = redactUpstreamMessage(streamErrorFields(ew, out.startErr).Message)
 	} else if out.streamErr != nil {
 		errMsg = redactUpstreamMessage(out.streamErr.Message)
+		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
 	}
 	status := http.StatusOK
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
+		if meta := metaFromCtx(ctx); meta != nil {
+			meta.abandoned = true
+		}
 	} else if out.startErr == nil {
 		a.executor.ReportStreamOutcome(lastProvider(execTrace), out.streamErr)
 	}
+	latency := time.Since(start).Milliseconds()
+	applyStreamMetrics(ctx, out, latency)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
-		status, time.Since(start).Milliseconds(), out.usage,
+		status, latency, out.usage,
 		routeTrace(append(traces, execTrace)...), errMsg)
 }
 

@@ -712,9 +712,34 @@ var responsesRequestFields = map[string]bool{
 // are permitted members of the other side's object, so one shared struct
 // keeps decode tolerant and encode complete.
 type responsesWireUsageDetails struct {
-	CachedTokens     int `json:"cached_tokens"`
-	CacheWriteTokens int `json:"cache_write_tokens"`
-	ReasoningTokens  int `json:"reasoning_tokens"`
+	CachedTokens     int  `json:"cached_tokens"`
+	CacheWriteTokens int  `json:"cache_write_tokens"`
+	ReasoningTokens  int  `json:"reasoning_tokens"`
+	cacheWriteSet    bool // whether cache_write_tokens was present (even zero)
+	reasoningSet     bool // whether reasoning_tokens was present (even zero)
+}
+
+func (d *responsesWireUsageDetails) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		CachedTokens     *int `json:"cached_tokens"`
+		CacheWriteTokens *int `json:"cache_write_tokens"`
+		ReasoningTokens  *int `json:"reasoning_tokens"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.CachedTokens != nil {
+		d.CachedTokens = *raw.CachedTokens
+	}
+	if raw.CacheWriteTokens != nil {
+		d.CacheWriteTokens = *raw.CacheWriteTokens
+		d.cacheWriteSet = true
+	}
+	if raw.ReasoningTokens != nil {
+		d.ReasoningTokens = *raw.ReasoningTokens
+		d.reasoningSet = true
+	}
+	return nil
 }
 
 type responsesWireUsage struct {
@@ -1150,6 +1175,8 @@ func responsesUsageFromWire(w *responsesWireUsage) ir.Usage {
 		CacheReadInputTokens:     w.InputTokensDetails.CachedTokens,
 		CacheCreationInputTokens: w.InputTokensDetails.CacheWriteTokens,
 		ReasoningTokens:          w.OutputTokensDetails.ReasoningTokens,
+		CacheCreationReported:    w.InputTokensDetails.cacheWriteSet,
+		ReasoningTokensReported:  w.OutputTokensDetails.reasoningSet,
 	}
 	return u
 }

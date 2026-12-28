@@ -217,6 +217,96 @@ var migrations = []string{
 		target_model_id TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
 		PRIMARY KEY (source_model_id, position)
 	);`,
+	// v11: complete request tracking and estimated costs. The request-log
+	// metrics that were never persisted are nullable additive columns: NULL
+	// means "not recorded" (pre-migration rows and requests that never
+	// produced the value), distinct from a recorded zero. Timestamps stay
+	// unix milliseconds in BIGINT; token counters are copied from the
+	// canonical usage object at write time so aggregates do not depend on
+	// parsing an opaque JSON blob. model_pricing is the editable USD price
+	// table (rates per million tokens; NULL rate = not published, never
+	// invented). Seed values were read from the official provider pricing
+	// pages on 2026-12-28 and carry their source in the row; operators
+	// override or delete any row through the admin API. Append-only:
+	// earlier statements are never edited.
+	`ALTER TABLE request_logs ADD COLUMN ttft_ms BIGINT;`,
+	`ALTER TABLE request_logs ADD COLUMN generation_ms BIGINT;`,
+	`ALTER TABLE request_logs ADD COLUMN stop_reason TEXT;`,
+	`ALTER TABLE request_logs ADD COLUMN served_model TEXT;`,
+	`ALTER TABLE request_logs ADD COLUMN cache_creation_tokens BIGINT;`,
+	`ALTER TABLE request_logs ADD COLUMN reasoning_tokens BIGINT;`,
+	`ALTER TABLE request_logs ADD COLUMN web_search_requests BIGINT;`,
+	`ALTER TABLE request_logs ADD COLUMN web_fetch_requests BIGINT;`,
+	`ALTER TABLE request_logs ADD COLUMN tool_calls BIGINT;`,
+	`ALTER TABLE request_logs ADD COLUMN error_class TEXT;`,
+	`CREATE TABLE IF NOT EXISTS model_pricing (
+		provider                      TEXT NOT NULL,
+		model                         TEXT NOT NULL,
+		input_usd_per_million         DOUBLE PRECISION,
+		output_usd_per_million        DOUBLE PRECISION,
+		cache_read_usd_per_million    DOUBLE PRECISION,
+		cache_creation_usd_per_million DOUBLE PRECISION,
+		source                        TEXT NOT NULL DEFAULT '',
+		updated_at                    TIMESTAMPTZ NOT NULL DEFAULT now(),
+		PRIMARY KEY (provider, model)
+	);`,
+	`INSERT INTO model_pricing
+		(provider, model, input_usd_per_million, output_usd_per_million,
+		 cache_read_usd_per_million, cache_creation_usd_per_million, source)
+	VALUES
+		('anthropic','claude-sonnet-5',2,10,0.20,2.50,'Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); cache_creation uses the 5m write rate (1h writes cost more)'),
+		('anthropic','claude-opus-5',5,25,0.50,6.25,'Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); cache_creation uses the 5m write rate (1h writes cost more)'),
+		('anthropic','claude-sonnet-4-5',3,15,0.30,3.75,'Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); cache_creation uses the 5m write rate (1h writes cost more)'),
+		('anthropic','claude-haiku-4-5',1,5,0.10,1.25,'Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); cache_creation uses the 5m write rate (1h writes cost more)'),
+		('anthropic-oauth','claude-sonnet-5',2,10,0.20,2.50,'Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); list price estimate for OAuth accounts; cache_creation uses the 5m write rate'),
+		('anthropic-oauth','claude-opus-5',5,25,0.50,6.25,'Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); list price estimate for OAuth accounts; cache_creation uses the 5m write rate'),
+		('anthropic-oauth','claude-sonnet-4-5',3,15,0.30,3.75,'Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); list price estimate for OAuth accounts; cache_creation uses the 5m write rate'),
+		('anthropic-oauth','claude-haiku-4-5',1,5,0.10,1.25,'Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); list price estimate for OAuth accounts; cache_creation uses the 5m write rate'),
+		('codex-oauth','gpt-5',1.25,10,0.125,NULL,'OpenAI model page https://developers.openai.com/api/docs/models/gpt-5 (accessed 2026-12-28); cache write price not published (NULL)'),
+		('codex-oauth','gpt-6.2-sol',2,10,0.10,2.50,'OpenAI pricing https://developers.openai.com/api/docs/pricing and model page (accessed 2026-12-28); cache_creation uses the 30m write rate (12h costs 5)'),
+		('custom-openai','gpt-5',1.25,10,0.125,NULL,'OpenAI model page https://developers.openai.com/api/docs/models/gpt-5 (accessed 2026-12-28); custom endpoints may bill differently - override per provider'),
+		('custom-openai','gpt-6.2-sol',2,10,0.10,2.50,'OpenAI pricing https://developers.openai.com/api/docs/pricing and model page (accessed 2026-12-28); custom endpoints may bill differently - override per provider'),
+		('ollama-cloud','glm-5.3',1.40,4.40,0.26,NULL,'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); standard rates, off-peak differs; cache creation not published'),
+		('ollama-cloud','glm-5.3-flash',0.15,0.50,0.03,NULL,'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); standard rates, off-peak differs; cache creation not published'),
+		('ollama-cloud','gpt-oss:120b',0.15,0.60,0.014,NULL,'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); standard rates, off-peak differs; cache creation not published'),
+		('ollama-cloud','kimi-k2.6',0.95,4.00,0.16,NULL,'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); standard rates, off-peak differs; cache creation not published');`,
+
+	// v12: per-request usage normalization and statistics indexes. The
+	// scope records which cache buckets the upstream's input_tokens/prompt_tokens
+	// already includes (exclusive, inclusive_read, inclusive_read_write), so
+	// cost normalization is explicit in stored data for new rows; pre-v12 rows
+	// keep NULL and the statistics query derives it from the provider type. Indexes back the
+	// new log/statistics filters and the newest-first ordering. Seed price
+	// provenance is completed with full URLs, access date and verification
+	// status; unverified estimates are named as such. Append-only: earlier
+	// statements are never edited.
+	`ALTER TABLE request_logs ADD COLUMN usage_input_cache_scope TEXT;`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_ts_id ON request_logs(ts, id);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_model_ts ON request_logs(model, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_provider_ts ON request_logs(provider_id, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_client_key_ts ON request_logs(client_key_id, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_protocol_ts ON request_logs(protocol, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_served_model ON request_logs(served_model);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_status_ts ON request_logs(status, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_tool_calls ON request_logs(tool_calls) WHERE tool_calls > 0;`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_web_search ON request_logs(web_search_requests) WHERE web_search_requests > 0;`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_web_fetch ON request_logs(web_fetch_requests) WHERE web_fetch_requests > 0;`,
+	`UPDATE model_pricing SET source = 'Anthropic model pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); verified; cache_creation uses the 5-minute write rate (1-hour writes cost more)' WHERE provider = 'anthropic';`,
+	`UPDATE model_pricing SET source = 'Anthropic model pricing https://platform.claude.com/docs/en/about-claude/pricing and model page https://platform.claude.com/docs/en/models/sonnet-5/overview (accessed 2026-12-28); verified; cache_creation uses the 5-minute write rate (1-hour writes cost more)' WHERE provider = 'anthropic' AND model = 'claude-sonnet-5';`,
+	`UPDATE model_pricing SET source = 'Anthropic model pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); unverified for OAuth subscription accounts (list-price estimate); cache_creation uses the 5-minute write rate (1-hour writes cost more)' WHERE provider = 'anthropic-oauth';`,
+	`UPDATE model_pricing SET source = 'Anthropic model pricing https://platform.claude.com/docs/en/about-claude/pricing and model page https://platform.claude.com/docs/en/models/sonnet-5/overview (accessed 2026-12-28); unverified for OAuth subscription accounts (list-price estimate); cache_creation uses the 5-minute write rate (1-hour writes cost more)' WHERE provider = 'anthropic-oauth' AND model = 'claude-sonnet-5';`,
+	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-5 and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); verified; cache write price not published (NULL)' WHERE provider = 'codex-oauth' AND model = 'gpt-5';`,
+	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-6.2-sol and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); verified; cache_creation uses the 30-minute write rate (12-hour write costs $5/MTok)' WHERE provider = 'codex-oauth' AND model = 'gpt-6.2-sol';`,
+	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-5 and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); unverified for custom endpoints (list-price estimate; override per provider); cache write price not published (NULL)' WHERE provider = 'custom-openai' AND model = 'gpt-5';`,
+	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-6.2-sol and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); unverified for custom endpoints (list-price estimate; override per provider); cache_creation uses the 30-minute write rate (12-hour write costs $5/MTok)' WHERE provider = 'custom-openai' AND model = 'gpt-6.2-sol';`,
+	`UPDATE model_pricing SET source = 'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); verified standard rates, off-peak prices differ; cache creation not published (NULL)' WHERE provider = 'ollama-cloud';`,
+
+	// v13: per-row tracking-metrics version. New rows write 1 (their nullable
+	// tracking columns are authoritative, including NULL for counters the
+	// upstream omitted); pre-tracking rows stay 0 so statistics may read
+	// their legacy usage JSON as the fallback for cache-creation, reasoning
+	// and web-tool counters. Append-only: earlier statements are never edited.
+	`ALTER TABLE request_logs ADD COLUMN tracking_metrics_version SMALLINT NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate() error {

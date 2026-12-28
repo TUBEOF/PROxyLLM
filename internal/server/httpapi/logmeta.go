@@ -64,6 +64,18 @@ type logMeta struct {
 	// blocks is the streamed answer's block counter (features.blocks): the
 	// thinking/text counts the relay saw. nil without blocks streamed.
 	blocks *streamBlocks
+
+	// Request-tracking metrics captured from the answer (schema v11). nil
+	// means "not recorded" for that row, distinct from a recorded zero.
+	ttftMS       *int64
+	generationMS *int64
+	stopReason   *string
+	toolCalls    *int64
+
+	// abandoned marks a request whose client left or whose own budget ran
+	// out; its terminal error class is client_abort regardless of an earlier
+	// failed attempt in the trace.
+	abandoned bool
 }
 
 type logMetaCtxKey struct{}
@@ -145,4 +157,133 @@ func (a *api) finishInflight(meta *logMeta, row reqlog.LogRow) {
 		return
 	}
 	meta.finish(row)
+}
+
+// applyResponseMetrics records the non-streaming answer's stop reason and
+// client tool-call count on the request's log meta.
+func applyResponseMetrics(ctx context.Context, resp ir.Response) {
+	meta := metaFromCtx(ctx)
+	if meta == nil {
+		return
+	}
+	if resp.StopReason != "" {
+		s := string(resp.StopReason)
+		meta.stopReason = &s
+	}
+	n := countClientToolCalls(resp.Content)
+	meta.toolCalls = &n
+}
+
+func countClientToolCalls(parts []ir.Part) int64 {
+	var n int64
+	for _, p := range parts {
+		if _, ok := p.(ir.ToolCallPart); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// applyStreamMetrics records what the relay observed on a committed stream:
+// tool-call count, stop reason, and TTFT + generation duration (latency minus
+// TTFT when a first content event was seen). A pre-stream failure records
+// nothing.
+func applyStreamMetrics(ctx context.Context, out streamOutcome, latencyMS int64) {
+	meta := metaFromCtx(ctx)
+	if meta == nil || !out.metricsRecorded {
+		return
+	}
+	n := out.toolCalls
+	meta.toolCalls = &n
+	if out.stopReason != "" {
+		s := string(out.stopReason)
+		meta.stopReason = &s
+	}
+	if out.ttftSet {
+		t := out.ttftMS
+		if t < 0 {
+			t = 0
+		}
+		g := latencyMS - t
+		if g < 0 {
+			g = 0
+		}
+		meta.ttftMS = &t
+		meta.generationMS = &g
+	}
+}
+
+// parseTraceEvents decodes route_trace once, returning the resolved served
+// wire model (the last model_resolved.To) and the event slice so callers can
+// derive both trace facts without unmarshalling the JSON twice.
+func parseTraceEvents(trace json.RawMessage) (*string, []routing.Event) {
+	if len(trace) == 0 {
+		return nil, nil
+	}
+	var t chainTrace
+	if err := json.Unmarshal(trace, &t); err != nil {
+		return nil, nil
+	}
+	events := make([]routing.Event, 0, len(t.Events))
+	var served string
+	for _, raw := range t.Events {
+		var ev routing.Event
+		if json.Unmarshal(raw, &ev) != nil {
+			continue
+		}
+		events = append(events, ev)
+		if ev.Type == routing.EventModelResolved && ev.To != "" {
+			served = ev.To
+		}
+	}
+	if served == "" {
+		return nil, events
+	}
+	return &served, events
+}
+
+// terminalErrorClass derives the request-level error class with terminal
+// outcome precedence: abandonment (client left or own deadline) wins as
+// client_abort; a mid-stream failure wins as stream_error; only a terminal
+// final failed event may contribute its routing class; otherwise the HTTP
+// status is the fallback. A successful request with no error text has nil.
+func terminalErrorClass(status int, errMsg string, events []routing.Event, abandoned bool) *string {
+	if status < 400 && errMsg == "" {
+		return nil
+	}
+	if abandoned || status == statusClientClosedRequest {
+		s := "client_abort"
+		return &s
+	}
+	for _, ev := range events {
+		if ev.Type == routing.EventFailed && ev.FailurePosition == routing.MidStream {
+			s := "stream_error"
+			return &s
+		}
+	}
+	if status < 400 && errMsg != "" {
+		s := "stream_error"
+		return &s
+	}
+	if n := len(events); n > 0 {
+		last := events[n-1]
+		if last.Type == routing.EventFailed && last.Class != "" {
+			s := string(last.Class)
+			return &s
+		}
+	}
+	var class string
+	switch {
+	case status == http.StatusTooManyRequests:
+		class = "rate_limit"
+	case status == http.StatusRequestTimeout || status >= 500:
+		class = "server_error"
+	case status >= 400 && status < 500:
+		class = "client_error"
+	case errMsg != "":
+		class = "stream_error"
+	default:
+		class = "server_error"
+	}
+	return &class
 }

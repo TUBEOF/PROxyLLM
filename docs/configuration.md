@@ -130,7 +130,13 @@ key.
 
 - The schema is created and upgraded at startup. The applied version is
   tracked in `schema_migrations`, and migrations are an append-only ordered
-  list — an upgrade never drops or rewrites existing rows.
+  list — an upgrade never drops or rewrites existing rows. Request tracking
+  adds nullable columns to `request_logs` (existing rows read the new
+  metrics as null = not recorded; their legacy usage JSON supplies
+  cache-creation/reasoning/web-tool counters), the per-row
+  `usage_input_cache_scope` plus filter/order indexes, and a `model_pricing`
+  table seeded with official list prices; none changes an existing row's
+  old values.
 - Unix-second fields are `timestamptz` columns, JSON blobs are `jsonb`,
   flags are `boolean` and row ids are `bigint`. The driver is `pgx`; the
   store is tested against PostgreSQL 18.
@@ -217,6 +223,11 @@ these keys means the default.
 | `request_log_retention_days` | integer ≥ 1 (default `30`) — old `request_logs` and child rows | [Operating: logs](operating.md#logs) |
 | `account_usage:<provider-id>` | JSON schema v2 (`windows[]` list), written by the usage prober and the Codex rate-limit sink (read-only) | [Operating: quota](operating.md#quota) |
 | `onboarding_state` | JSON wizard progress (`version`, `completed[]`, `dismissed`, timestamps); written through `PUT /api/admin/onboarding` | [Operating: first run](operating.md#first-run) |
+
+The USD price table for the statistics cost estimate is likewise not a
+config-KV key: `model_pricing` is an additive database table seeded with
+official list prices and edited through `GET`/`PUT`/`DELETE /api/admin/pricing`
+(see the [admin API](api/admin.md#pricing)).
 
 The per-model compatibility policy is stored on the model row, not in this
 store — the row's compat blob carries facts (`context_window` detected by the

@@ -372,7 +372,16 @@ func assertPartEqual(t *testing.T, rel string, i int, want, got ir.Part) {
 
 func assertUsageEqual(t *testing.T, rel string, i int, want, got ir.Usage) {
 	t.Helper()
-	if !reflect.DeepEqual(want, got) {
+	// Reported-presence flags are internal tracking metadata (not part of the
+	// wire-derived expected event JSON); the codec presence tests pin them.
+	stripPresence := func(u ir.Usage) ir.Usage {
+		u.CacheCreationReported = false
+		u.ReasoningTokensReported = false
+		u.WebSearchRequestsReported = false
+		u.WebFetchRequestsReported = false
+		return u
+	}
+	if !reflect.DeepEqual(stripPresence(want), stripPresence(got)) {
 		t.Errorf("%s: event %d: usage = %+v, want %+v", rel, i, got, want)
 	}
 }

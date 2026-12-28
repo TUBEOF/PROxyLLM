@@ -445,6 +445,7 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 	// below (the row, its sub-operations, the usage counter) is detached from the
 	// request's cancellation instead of being abandoned with it. The values on
 	// the context are still the caller's: the log meta arrives through it.
+	_, ctxAbandoned := abandonmentStatus(ctx)
 	ctx = context.WithoutCancel(ctx)
 
 	meta := metaFromCtx(ctx)
@@ -471,6 +472,9 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 		}
 	}
 
+	servedModel, traceEvents := parseTraceEvents(trace)
+	abandoned := ctxAbandoned || (meta != nil && meta.abandoned)
+	errorClass := terminalErrorClass(status, errMsg, traceEvents, abandoned)
 	row := storage.RequestLog{
 		Timestamp:     time.Now().Unix(),
 		ClientKeyID:   keyID,
@@ -481,11 +485,49 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 		RouteTrace:    trace,
 		ErrorRedacted: errMsg,
 		Usage:         usageRaw,
+		ServedModel:   servedModel,
+		ErrorClass:    errorClass,
+	}
+	if row.ServedModel == nil && providerID != "" && model != "" {
+		served := model
+		row.ServedModel = &served
+	}
+	if usage != nil && providerID != "" && a.store != nil {
+		if provider, err := a.store.GetProvider(ctx, providerID); err == nil && provider != nil {
+			if scope, known := storage.InputCacheScopeForProvider(provider.Type); known {
+				row.UsageInputCacheScope = &scope
+			}
+		}
+	}
+	// Optional counters are stored from the IR's reported-presence flags:
+	// an explicit upstream zero is recorded as 0, an omitted counter stays
+	// NULL ("not recorded") rather than a fabricated zero.
+	if usage != nil {
+		if usage.CacheCreationReported {
+			v := int64(usage.CacheCreationInputTokens)
+			row.CacheCreationTokens = &v
+		}
+		if usage.ReasoningTokensReported {
+			v := int64(usage.ReasoningTokens)
+			row.ReasoningTokens = &v
+		}
+		if usage.WebSearchRequestsReported {
+			v := int64(usage.WebSearchRequests)
+			row.WebSearchRequests = &v
+		}
+		if usage.WebFetchRequestsReported {
+			v := int64(usage.WebFetchRequests)
+			row.WebFetchRequests = &v
+		}
 	}
 	if meta != nil {
 		row.Features = marshalFeatures(meta.Features, meta.blocks)
 		row.Protocol = meta.Protocol
 		row.ConvKey = meta.ConvKey
+		row.TTFTMS = meta.ttftMS
+		row.GenerationMS = meta.generationMS
+		row.StopReason = meta.stopReason
+		row.ToolCalls = meta.toolCalls
 		if meta.ConvKey != "" {
 			var prior string
 			if a.store != nil {
@@ -560,19 +602,30 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 	// directly. ALL requests stay observable either way.
 	if a.stream != nil {
 		liveRow := reqlog.LogRow{
-			ID:             rowID,
-			Timestamp:      row.Timestamp,
-			ClientKeyID:    row.ClientKeyID,
-			ProviderID:     row.ProviderID,
-			Model:          row.Model,
-			Status:         row.Status,
-			LatencyMS:      row.LatencyMS,
-			Usage:          row.Usage,
-			RouteTrace:     row.RouteTrace,
-			ConversationID: row.ConversationID,
-			Protocol:       row.Protocol,
-			Features:       row.Features,
-			ErrorRedacted:  row.ErrorRedacted,
+			ID:                   rowID,
+			Timestamp:            row.Timestamp,
+			ClientKeyID:          row.ClientKeyID,
+			ProviderID:           row.ProviderID,
+			Model:                row.Model,
+			Status:               row.Status,
+			LatencyMS:            row.LatencyMS,
+			Usage:                row.Usage,
+			RouteTrace:           row.RouteTrace,
+			ConversationID:       row.ConversationID,
+			Protocol:             row.Protocol,
+			Features:             row.Features,
+			ErrorRedacted:        row.ErrorRedacted,
+			TTFTMS:               row.TTFTMS,
+			GenerationMS:         row.GenerationMS,
+			StopReason:           row.StopReason,
+			ServedModel:          row.ServedModel,
+			CacheCreationTokens:  row.CacheCreationTokens,
+			ReasoningTokens:      row.ReasoningTokens,
+			WebSearchRequests:    row.WebSearchRequests,
+			WebFetchRequests:     row.WebFetchRequests,
+			ToolCalls:            row.ToolCalls,
+			ErrorClass:           row.ErrorClass,
+			UsageInputCacheScope: row.UsageInputCacheScope,
 		}
 		if meta != nil && meta.finish != nil {
 			a.finishInflight(meta, liveRow)

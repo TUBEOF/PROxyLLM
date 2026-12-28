@@ -47,6 +47,19 @@ type LogRow struct {
 	Features       json.RawMessage `json:"features,omitempty"`
 	ErrorRedacted  string          `json:"error_redacted,omitempty"`
 
+	// Complete request-tracking metrics (schema v11); nil = not recorded.
+	TTFTMS               *int64  `json:"ttft_ms"`
+	GenerationMS         *int64  `json:"generation_ms"`
+	StopReason           *string `json:"stop_reason"`
+	ServedModel          *string `json:"served_model"`
+	CacheCreationTokens  *int64  `json:"cache_creation_tokens"`
+	ReasoningTokens      *int64  `json:"reasoning_tokens"`
+	WebSearchRequests    *int64  `json:"web_search_requests"`
+	WebFetchRequests     *int64  `json:"web_fetch_requests"`
+	ToolCalls            *int64  `json:"tool_calls"`
+	ErrorClass           *string `json:"error_class"`
+	UsageInputCacheScope *string `json:"usage_input_cache_scope"`
+
 	// Display projections, filled by the admin SSE handler (which owns the
 	// store). They mirror the page DTO's fields of the same name so a row
 	// arriving live renders exactly like the same row after the next page

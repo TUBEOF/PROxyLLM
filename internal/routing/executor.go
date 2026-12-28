@@ -1166,20 +1166,24 @@ func mergeUsage(base, terminal ir.Usage) ir.Usage {
 	if terminal.OutputTokens != 0 {
 		base.OutputTokens = terminal.OutputTokens
 	}
-	if terminal.CacheCreationInputTokens != 0 {
+	if terminal.CacheCreationReported || terminal.CacheCreationInputTokens != 0 {
 		base.CacheCreationInputTokens = terminal.CacheCreationInputTokens
+		base.CacheCreationReported = true
 	}
 	if terminal.CacheReadInputTokens != 0 {
 		base.CacheReadInputTokens = terminal.CacheReadInputTokens
 	}
-	if terminal.ReasoningTokens != 0 {
+	if terminal.ReasoningTokensReported || terminal.ReasoningTokens != 0 {
 		base.ReasoningTokens = terminal.ReasoningTokens
+		base.ReasoningTokensReported = true
 	}
-	if terminal.WebSearchRequests != 0 {
+	if terminal.WebSearchRequestsReported || terminal.WebSearchRequests != 0 {
 		base.WebSearchRequests = terminal.WebSearchRequests
+		base.WebSearchRequestsReported = true
 	}
-	if terminal.WebFetchRequests != 0 {
+	if terminal.WebFetchRequestsReported || terminal.WebFetchRequests != 0 {
 		base.WebFetchRequests = terminal.WebFetchRequests
+		base.WebFetchRequestsReported = true
 	}
 	if terminal.Ephemeral5mInputTokens != 0 {
 		base.Ephemeral5mInputTokens = terminal.Ephemeral5mInputTokens

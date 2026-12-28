@@ -141,6 +141,7 @@ func (a *api) runChat(w http.ResponseWriter, r *http.Request, raw []byte, req ir
 	_, _ = w.Write(out)
 
 	usage := resp.Usage
+	applyResponseMetrics(ctx, resp)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
 		http.StatusOK, latency, &usage,
 		routeTrace(compatTrace, routerTrace, resolveTrace, execTrace), "")
@@ -171,6 +172,7 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 		commit:      streamCommit(w),
 		clientModel: req.Model,
 		ew:          ew,
+		startedAt:   start,
 		onEvent: func(ev ir.StreamEvent) {
 			switch ev.Part.(type) {
 			case ir.ThinkingPart:
@@ -221,6 +223,9 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 	// breaker the client's own departure had nothing to do with.
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
+		if meta := metaFromCtx(ctx); meta != nil {
+			meta.abandoned = true
+		}
 	} else if out.startErr == nil {
 		// Mid-stream outcome correction (4a): dispatch success was reported at
 		// ExecuteStream; a stream that failed mid-stream still counts as a
@@ -231,6 +236,7 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 	if out.usage != nil {
 		usageArg = out.usage
 	}
+	applyStreamMetrics(ctx, out, latency)
 	a.writeRequestLog(ctx, keyID, req.Model, lastProvider(execTrace),
 		status, latency, usageArg,
 		routeTrace(append(traces, execTrace)...), errMsg)
