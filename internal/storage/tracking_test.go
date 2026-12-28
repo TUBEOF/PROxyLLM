@@ -18,23 +18,24 @@ func TestRequestLog_TrackingMetricsRoundTrip(t *testing.T) {
 
 	zero := int64(0)
 	_, err := s.InsertRequestLog(ctx, RequestLog{
-		Timestamp:           1760000000,
-		ClientKeyID:         "key-1",
-		ProviderID:          "codex-1",
-		Model:               "gpt-5",
-		Status:              200,
-		LatencyMS:           900,
-		Usage:               json.RawMessage(`{"input_tokens":1250,"output_tokens":77,"cache_creation_input_tokens":10,"cache_read_input_tokens":8192,"reasoning_tokens":5}`),
-		TTFTMS:              i64(120),
-		GenerationMS:        i64(780),
-		StopReason:          str("tool_use"),
-		ServedModel:         str("gpt-5-2025-08-07"),
-		CacheCreationTokens: i64(10),
-		ReasoningTokens:     i64(5),
-		WebSearchRequests:   i64(2),
-		WebFetchRequests:    i64(0),
-		ToolCalls:           i64(1),
-		ErrorClass:          str("server_error"),
+		Timestamp:            1760000000,
+		ClientKeyID:          "key-1",
+		ProviderID:           "codex-1",
+		Model:                "gpt-5",
+		Status:               200,
+		LatencyMS:            900,
+		Usage:                json.RawMessage(`{"input_tokens":1250,"output_tokens":77,"cache_creation_input_tokens":10,"cache_read_input_tokens":8192,"reasoning_tokens":5}`),
+		TTFTMS:               i64(120),
+		GenerationMS:         i64(780),
+		StopReason:           str("tool_use"),
+		ServedModel:          str("gpt-5-2025-08-07"),
+		CacheCreationTokens:  i64(10),
+		ReasoningTokens:      i64(5),
+		WebSearchRequests:    i64(2),
+		WebFetchRequests:     i64(0),
+		ToolCalls:            i64(1),
+		ErrorClass:           str("server_error"),
+		UsageInputCacheScope: str(InputCacheInclusiveReadWrite),
 	})
 	if err != nil {
 		t.Fatalf("InsertRequestLog: %v", err)
@@ -64,7 +65,8 @@ func TestRequestLog_TrackingMetricsRoundTrip(t *testing.T) {
 		full.WebSearchRequests == nil || *full.WebSearchRequests != 2 ||
 		full.WebFetchRequests == nil || *full.WebFetchRequests != 0 ||
 		full.ToolCalls == nil || *full.ToolCalls != 1 ||
-		full.ErrorClass == nil || *full.ErrorClass != "server_error" {
+		full.ErrorClass == nil || *full.ErrorClass != "server_error" ||
+		full.UsageInputCacheScope == nil || *full.UsageInputCacheScope != InputCacheInclusiveReadWrite {
 		t.Errorf("tracking metrics round-trip mismatch: %+v", full)
 	}
 	// Recorded zero stays a non-nil zero.
@@ -100,7 +102,7 @@ func TestRequestLog_OldRowReadsNotRecorded(t *testing.T) {
 	if l.TTFTMS != nil || l.GenerationMS != nil || l.StopReason != nil || l.ServedModel != nil ||
 		l.CacheCreationTokens != nil || l.ReasoningTokens != nil ||
 		l.WebSearchRequests != nil || l.WebFetchRequests != nil ||
-		l.ToolCalls != nil || l.ErrorClass != nil {
+		l.ToolCalls != nil || l.ErrorClass != nil || l.UsageInputCacheScope != nil {
 		t.Errorf("old row must read all new metrics as nil: %+v", l)
 	}
 	if string(l.Usage) == "{}" || len(l.Usage) == 0 {

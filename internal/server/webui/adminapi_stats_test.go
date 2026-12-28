@@ -221,8 +221,13 @@ func TestStats_Validation(t *testing.T) {
 		"?since=1&until=100&status_class=4x",
 		"?since=1&until=100&tool=bogus",
 		"?since=1&until=100&limit=abc",
+		"?since=1&until=100&limit=-1",
+		"?since=1&until=100&limit=0",
 		"?since=1&until=100&offset=abc",
+		"?since=1&until=100&offset=-1",
 		"?since=1&until=100&status=abc",
+		"?since=1&until=100&status=-1",
+		"?since=1&until=100000000&bucket=hour",
 	} {
 		w := e.authedCall(t, http.MethodGet, "/api/admin/stats"+query, "", s)
 		assertStatus(t, w, http.StatusBadRequest, "stats validation "+query)
@@ -292,14 +297,14 @@ func TestLogs_AdditiveFieldsAndFilters(t *testing.T) {
 	if len(raw.Logs) != 1 {
 		t.Fatalf("old row logs = %d, want 1", len(raw.Logs))
 	}
-	for _, key := range []string{"ttft_ms", "generation_ms", "stop_reason", "served_model", "tool_calls", "error_class", "reasoning_tokens", "cache_creation_tokens", "web_search_requests", "web_fetch_requests"} {
+	for _, key := range []string{"ttft_ms", "generation_ms", "stop_reason", "served_model", "tool_calls", "error_class", "reasoning_tokens", "cache_creation_tokens", "web_search_requests", "web_fetch_requests", "usage_input_cache_scope"} {
 		v, ok := raw.Logs[0][key]
 		if !ok || string(v) != "null" {
 			t.Errorf("old row %s = %s (present=%v), want null", key, v, ok)
 		}
 	}
 
-	for _, query := range []string{"?status_class=4x", "?tool=bogus"} {
+	for _, query := range []string{"?status_class=4x", "?tool=bogus", "?limit=-1", "?offset=-1", "?status=-1"} {
 		w := e.authedCall(t, http.MethodGet, "/api/admin/logs"+query, "", s)
 		assertStatus(t, w, http.StatusBadRequest, "logs invalid "+query)
 	}

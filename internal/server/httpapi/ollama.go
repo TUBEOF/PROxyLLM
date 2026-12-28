@@ -160,10 +160,14 @@ func (a *api) streamOllama(w http.ResponseWriter, r *http.Request, keyID string,
 		errMsg = redactUpstreamMessage(streamErrorFields(ew, out.startErr).Message)
 	} else if out.streamErr != nil {
 		errMsg = redactUpstreamMessage(out.streamErr.Message)
+		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
 	}
 	status := http.StatusOK
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
+		if meta := metaFromCtx(ctx); meta != nil {
+			meta.abandoned = true
+		}
 	} else if out.startErr == nil {
 		a.executor.ReportStreamOutcome(lastProvider(execTrace), out.streamErr)
 	}

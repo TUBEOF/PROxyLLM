@@ -224,17 +224,50 @@ func (byKey priceIndex) lookup(providerTag, providerType, requestedModel, served
 	return ModelPrice{}, false
 }
 
-// EstimateCostUSD prices one request's recorded usage against one price row.
-// It returns ok=false when a non-zero token bucket has no published rate —
-// the estimate is incomplete rather than silently treating the bucket as
-// free. Reasoning tokens are already part of Output and are not billed again.
-func EstimateCostUSD(u UsageTokens, p ModelPrice) (float64, bool) {
+// billableInputTokens returns the uncached input tokens for a wire cache
+// scope: inclusive_read wires (OpenAI Chat, Ollama) include cached reads in
+// input_tokens; inclusive_read_write wires (OpenAI Responses) also include
+// cache writes; exclusive wires (Anthropic) exclude both. The subtraction is
+// clamped at zero against inconsistent upstream counters.
+func billableInputTokens(u UsageTokens, scope string) (int64, bool) {
+	switch scope {
+	case InputCacheExclusive:
+		return u.Input, true
+	case InputCacheInclusiveRead:
+		if ordinary := u.Input - u.CacheRead; ordinary > 0 {
+			return ordinary, true
+		}
+		return 0, true
+	case InputCacheInclusiveReadWrite:
+		if ordinary := u.Input - u.CacheRead - u.CacheCreation; ordinary > 0 {
+			return ordinary, true
+		}
+		return 0, true
+	default:
+		if u.CacheRead == 0 && u.CacheCreation == 0 {
+			return u.Input, true
+		}
+		return 0, false
+	}
+}
+
+// EstimateCostUSD prices one request's recorded usage against one price row
+// and its wire cache scope (see InputCacheScopeForProvider). It returns
+// ok=false when the scope is unknown with cache tokens present, or when a
+// non-zero token bucket has no published rate — the estimate is incomplete
+// rather than silently treating the bucket as free. Reasoning tokens are
+// already part of Output and are not billed again.
+func EstimateCostUSD(u UsageTokens, p ModelPrice, scope string) (float64, bool) {
+	ordinaryInput, ok := billableInputTokens(u, scope)
+	if !ok {
+		return 0, false
+	}
 	var total float64
-	if u.Input > 0 {
+	if ordinaryInput > 0 {
 		if p.InputUSDPerMillion == nil {
 			return 0, false
 		}
-		total += float64(u.Input) * *p.InputUSDPerMillion
+		total += float64(ordinaryInput) * *p.InputUSDPerMillion
 	}
 	if u.Output > 0 {
 		if p.OutputUSDPerMillion == nil {

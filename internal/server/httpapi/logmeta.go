@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/tubeof/proxyllm/internal/auth"
 	"github.com/tubeof/proxyllm/internal/provider"
@@ -71,6 +72,11 @@ type logMeta struct {
 	generationMS *int64
 	stopReason   *string
 	toolCalls    *int64
+
+	// abandoned marks a request whose client left or whose own budget ran
+	// out; its terminal error class is client_abort regardless of an earlier
+	// failed attempt in the trace.
+	abandoned bool
 }
 
 type logMetaCtxKey struct{}
@@ -208,62 +214,68 @@ func applyStreamMetrics(ctx context.Context, out streamOutcome, latencyMS int64)
 	}
 }
 
-// servedModelFromTrace returns the wire model the routing identity resolved
-// to (route_trace model_resolved.To), or nil when no resolution was recorded.
-func servedModelFromTrace(trace json.RawMessage) *string {
+// parseTraceEvents decodes route_trace once, returning the resolved served
+// wire model (the last model_resolved.To) and the event slice so callers can
+// derive both trace facts without unmarshalling the JSON twice.
+func parseTraceEvents(trace json.RawMessage) (*string, []routing.Event) {
 	if len(trace) == 0 {
-		return nil
+		return nil, nil
 	}
 	var t chainTrace
 	if err := json.Unmarshal(trace, &t); err != nil {
-		return nil
+		return nil, nil
 	}
+	events := make([]routing.Event, 0, len(t.Events))
 	var served string
 	for _, raw := range t.Events {
 		var ev routing.Event
 		if json.Unmarshal(raw, &ev) != nil {
 			continue
 		}
+		events = append(events, ev)
 		if ev.Type == routing.EventModelResolved && ev.To != "" {
 			served = ev.To
 		}
 	}
 	if served == "" {
-		return nil
+		return nil, events
 	}
-	return &served
+	return &served, events
 }
 
-// deriveErrorClass produces the request-level error class from the terminal
-// trace (the last failed attempt's class, including stream_error) or, when
-// the request never reached an attempt, from the HTTP status. A successful
-// request with no error text has no class (nil).
-func deriveErrorClass(status int, errMsg string, trace json.RawMessage) *string {
+// terminalErrorClass derives the request-level error class with terminal
+// outcome precedence: abandonment (client left or own deadline) wins as
+// client_abort; a mid-stream failure wins as stream_error; only a terminal
+// final failed event may contribute its routing class; otherwise the HTTP
+// status is the fallback. A successful request with no error text has nil.
+func terminalErrorClass(status int, errMsg string, events []routing.Event) *string {
 	if status < 400 && errMsg == "" {
 		return nil
 	}
-	if len(trace) > 0 {
-		var t chainTrace
-		if err := json.Unmarshal(trace, &t); err == nil {
-			var last string
-			for _, raw := range t.Events {
-				var ev routing.Event
-				if json.Unmarshal(raw, &ev) != nil {
-					continue
-				}
-				if ev.Type == routing.EventFailed && ev.Class != "" {
-					last = string(ev.Class)
-				}
-			}
-			if last != "" {
-				return &last
-			}
+	if status == statusClientClosedRequest ||
+		(status == http.StatusGatewayTimeout && (errMsg == "" || strings.Contains(errMsg, "time allowed for it"))) {
+		s := "client_abort"
+		return &s
+	}
+	for _, ev := range events {
+		if ev.Type == routing.EventFailed && ev.FailurePosition == routing.MidStream {
+			s := "stream_error"
+			return &s
+		}
+	}
+	if status < 400 && errMsg != "" {
+		s := "stream_error"
+		return &s
+	}
+	if n := len(events); n > 0 {
+		last := events[n-1]
+		if last.Type == routing.EventFailed && last.Class != "" {
+			s := string(last.Class)
+			return &s
 		}
 	}
 	var class string
 	switch {
-	case status == 499:
-		class = "client_abort"
 	case status == http.StatusTooManyRequests:
 		class = "rate_limit"
 	case status == http.StatusRequestTimeout || status >= 500:

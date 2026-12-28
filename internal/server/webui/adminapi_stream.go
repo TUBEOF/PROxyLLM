@@ -130,6 +130,7 @@ func (a *AdminAPI) streamLogs(w http.ResponseWriter, r *http.Request) {
 						CacheCreationTokens: row.CacheCreationTokens, ReasoningTokens: row.ReasoningTokens,
 						WebSearchRequests: row.WebSearchRequests, WebFetchRequests: row.WebFetchRequests,
 						ToolCalls: row.ToolCalls, ErrorClass: row.ErrorClass,
+						UsageInputCacheScope: row.UsageInputCacheScope,
 					})); err != nil {
 						return
 					}

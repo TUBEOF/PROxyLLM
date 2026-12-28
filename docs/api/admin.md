@@ -175,8 +175,13 @@ UTC days of `usage` rows, and today's totals.
 ### Statistics
 
 `GET /stats` — the aggregate view over `request_logs`. Range bounds are
-required unix seconds; both are inclusive. The handler validates every
-parameter and answers `400 invalid …` on a malformed one.
+required unix seconds; both are inclusive and the range may cover at most
+1000 buckets of the chosen size (a wider range answers `400` — narrow it or
+use `day` buckets). Aggregation, percentiles, buckets and breakdowns run in
+PostgreSQL over indexed scans (a session temp table materializes the
+normalized range once); the proxy never loads the range into process memory.
+The handler validates every parameter and answers `400 invalid …` on a
+malformed one.
 
 | Parameter | Default | Notes |
 |---|---|---|
@@ -188,7 +193,7 @@ parameter and answers `400 invalid …` on a malformed one.
 | `status` | `0` | exact HTTP status |
 | `status_class` | `""` | `1xx`–`5xx` |
 | `tool` | `""` | `client` (client tool calls > 0), `web_search`, `web_fetch`, `web` (either web tool), `any` (client or web) — rows where the counter was not recorded do not match |
-| `limit` / `offset` | 100 / 0 | paginates each breakdown list; `limit` is capped at 500 |
+| `limit` / `offset` | 100 / 0 | paginates each breakdown list; `limit` is capped at 500; negative values are `400` |
 
 The response carries `since`, `until`, `bucket`, `limit`, `offset`, and:
 
@@ -203,45 +208,78 @@ The response carries `since`, `until`, `bucket`, `limit`, `offset`, and:
 - `breakdowns` — `models`, `providers` (account id), `keys` (client key id),
   `protocols` and `error_classes`, each `{entries, total}`. Entries are
   ordered by `requests` descending then key ascending, and paged by
-  `limit`/`offset`. `error_classes` covers failed requests only; an old
-  failure whose class was not recorded has `key: null`.
+  `limit`/`offset`. An empty/unrecorded key serializes as `key: null`.
+  `error_classes` covers failed requests only; an old failure whose class was
+  not recorded has `key: null`. The error-class vocabulary is the routing
+  failure classification: `rate_limit`, `server_error`, `content_filter`,
+  `insufficient_quota`, `client_error`, `capability_gap`,
+  `context_window_exceeded`, `transport`, `network`, `client_abort` and
+  `stream_error`. The recorded class follows terminal-outcome precedence:
+  abandonment is `client_abort`, a mid-stream failure is `stream_error`,
+  then the terminal failed attempt's class, then the HTTP-status fallback.
 
 Every metric that was not recorded is explicit: a total is `null` when no
 row recorded it, a percentile is `null` when there are no samples, and the
 sibling counters report `*_recorded` / `*_missing` (tokens, tools, TTFT,
 generation), `priced_requests` / `unknown_price_requests` /
-`incomplete_price_requests` / `missing_usage_requests` (cost). Pre-migration
-rows (schema v11) have null tracking columns and therefore count as missing
-for TTFT, generation duration, stop reason, client tool calls, the tracked
-token dimensions (cache creation, reasoning, web-tool requests) and error
-class; input/output/cache-read tokens come from their recorded `usage` JSON.
+`incomplete_price_requests` / `missing_usage_requests` (cost).
+`usage_recorded` counts rows whose usage JSON carries both `input_tokens`
+and `output_tokens` (an upstream usage object was reported); `usage_missing`
+counts the rest (including failed rows whose usage JSON is `{}`).
 
-`tokens` sums input/output/cache-read from the recorded `usage` object and
-cache-creation/reasoning/web-tool requests from the tracking columns;
-`usage_recorded`/`usage_missing` count rows with/without a usage object.
-`ttft_ms` is the time from request start to the first content event of a
-streamed answer (non-streaming rows record no TTFT). `generation_ms` is the
-stream duration after that first content event; `latency_ms` is the whole
-request. Percentiles use nearest-rank (`ceil(p/100 × n)`). `throughput`
+`tokens` sums input/output/cache-read from the recorded `usage` object. The
+cache-creation, reasoning and web-tool counters read the tracking columns
+first and fall back to the row's recorded `usage` JSON for pre-v11 rows
+(`cache_creation_input_tokens`, `reasoning_tokens`, `web_search_requests`,
+`web_fetch_requests`); a counter absent from both is `null` and counted in
+`*_missing`, never fabricated as zero. Optional counters an upstream omitted
+are stored as `NULL`, not `0`, on new rows too.
+
+`ttft_ms` is measured from stream setup immediately before upstream
+dispatch (after decoding and routing, not from surface receipt) to the first
+content event of a streamed answer; an empty delta is not content, thinking
+deltas and tool-input deltas are, and a tool/server-tool block start counts
+without waiting for its input delta. Non-streaming rows record no TTFT.
+`generation_ms` is the stream latency after that first content event minus
+TTFT (`ttft + generation = latency` for a streamed row); `latency_ms` is the
+whole request. Percentiles use nearest-rank (`ceil(p/100 × n)`). `throughput`
 reports `output_tokens_per_second` = summed output tokens divided by summed
 `generation_ms` over rows with a positive recorded generation time and a
 recorded usage (`based_on_requests` / `excluded_requests` say how many rows
-contributed); it is honest about being measured only over generation time.
+contributed); `basis` is `output_tokens_per_second_over_generation_time`.
 
 `cost` is an estimate, never an invoice: `currency: "USD"`,
 `is_estimate: true`, `basis: "current_price_table"`. Each row's recorded
 usage is priced against the **current** `model_pricing` table at query time,
 so a price edit applies retroactively to every matching row; no historical
-price is stored or invented. The formula is
-`(input × input_rate + output × output_rate + cache_read × cache_read_rate +
-cache_creation × cache_creation_rate) / 1,000,000`, with reasoning tokens
-included in output tokens (never billed twice; Anthropic thinking pricing and
-the OpenAI reasoning guide, accessed 2026-12-28) and no reinterpretation of
-whether a provider's `input_tokens` includes cached tokens. `estimated_usd`
-is `null` when no row could be priced; rows with no price row for their
-model count in `unknown_price_requests`, rows whose non-zero token bucket has
-a null rate count in `incomplete_price_requests`, and rows with no usage
-object count in `missing_usage_requests`.
+price is stored or invented. Input tokens are normalized per wire before the
+input rate is applied:
+
+- `exclusive` (Anthropic: total_input = cache_read + cache_creation +
+  input_tokens): billed input = `input`.
+- `inclusive_read` (OpenAI Chat, Ollama: input includes cached reads):
+  billed input = `max(input − cache_read, 0)`.
+- `inclusive_read_write` (OpenAI Responses: input includes cached reads and
+  cache writes): billed input = `max(input − cache_read − cache_creation, 0)`.
+
+The wire semantics are documented at
+https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+(Anthropic), https://developers.openai.com/api/docs/guides/prompt-caching
+(OpenAI) and https://docs.ollama.com/api/usage (Ollama), accessed 2026-12-28.
+Each new request row stores `usage_input_cache_scope`; pre-v12 rows derive it
+from their provider type. An unknown scope with cache tokens present counts
+in `incomplete_price_requests` rather than guessing. The full formula is
+`(billed_input × input_rate + output × output_rate + cache_read ×
+cache_read_rate + cache_creation × cache_creation_rate) / 1,000,000`, with
+reasoning tokens included in output tokens (never billed twice; Anthropic
+thinking pricing and the OpenAI reasoning guide, accessed 2026-12-28).
+`cost` reports the normalization mix (`inclusive_read_input_requests`,
+`inclusive_read_write_input_requests`, `exclusive_input_requests`,
+`unknown_input_normalization_requests`). `estimated_usd` is `null` when no
+row could be priced; rows with no price row for their model count in
+`unknown_price_requests`, rows whose non-zero token bucket has a null rate
+(or unknown scope) count in `incomplete_price_requests`, and rows with no
+usage object count in `missing_usage_requests`.
 
 ### Pricing
 
@@ -257,16 +295,24 @@ Unknown models have no price row and therefore no invented cost.
 | `PUT /pricing` | `{"provider","model","input_usd_per_million","output_usd_per_million","cache_read_usd_per_million","cache_creation_usd_per_million","source"}` — full replace/upsert. Input and output are required finite non-negative numbers; cache rates may be `null`/absent. An empty `source` is stored as `manual`. Unknown fields are `400`. |
 | `DELETE /pricing?provider=…&model=…` | Removes one row; a missing row is `404`. |
 
-Seeded rows carry their source URL and access date in `source` (official
-pricing pages read 2026-12-28: Anthropic pricing and Claude Sonnet 5 model
-page, OpenAI pricing and model pages, Ollama pricing). Where a provider
-publishes no cache-creation rate the cell is `null`; Anthropic
-cache-creation uses the 5-minute write rate and OpenAI uses the 30-minute
-write rate because the recorded usage carries one cache-creation counter —
-override the row when your traffic uses the other TTL. Ollama off-peak
-prices differ from the seeded standard rates. Custom endpoints and OAuth
-subscription accounts are list-price estimates; override them to match your
-actual billing.
+Seeded rows carry their full source URL(s), access date and verification
+status in `source`; values were read from the official pages on 2026-12-28:
+Anthropic pricing https://platform.claude.com/docs/en/about-claude/pricing
+(and the Claude Sonnet 5 model page
+https://platform.claude.com/docs/en/models/sonnet-5/overview), OpenAI
+pricing https://developers.openai.com/api/docs/pricing with the model pages
+https://developers.openai.com/api/docs/models/gpt-5 and
+https://developers.openai.com/api/docs/models/gpt-6.2-sol, and Ollama
+pricing https://ollama.com/pricing. Rows carry `verified` or `unverified`
+markers: Anthropic API-key rows and OpenAI `codex-oauth` rows are verified
+list prices; `custom-openai` and `anthropic-oauth` rows are marked
+unverified estimates for those endpoints/subscriptions and should be
+overridden to match actual billing. Where a provider publishes no
+cache-creation rate the cell is `null`; Anthropic cache-creation uses the
+5-minute write rate and OpenAI uses the 30-minute write rate because the
+recorded usage carries one cache-creation counter — override the row when
+your traffic uses the other TTL. Ollama off-peak prices differ from the
+seeded standard rates and are noted in `source`.
 
 `GET /accounts/usage` — one card per account (chat and web-tool), with
 `type_label`, `kind` (`llm`/`web_tool`), `type_order` (catalog group order) and
@@ -301,8 +347,8 @@ honest error state instead of a stale reading.
 
 | Parameter | Default | Notes |
 |---|---|---|
-| `limit` / `offset` | 50 / 0 | malformed values are `400` |
-| `status` | 0 | 0 = no constraint |
+| `limit` / `offset` | 50 / 0 | malformed or negative values are `400`; limit is capped at 500 |
+| `status` | 0 | 0 = no constraint; negative values are `400` |
 | `since` / `until` | 0 | unix seconds, 0 = unbounded |
 | `model`, `provider_id` | `""` | exact filter |
 | `served_model` | `""` | exact filter on the resolved wire model |
@@ -322,8 +368,11 @@ Logs-page additions (`conversation_id`, `protocol`, `features`,
 `error_redacted`), the complete tracking metrics (`ttft_ms`,
 `generation_ms`, `stop_reason`, `served_model`, `cache_creation_tokens`,
 `reasoning_tokens`, `web_search_requests`, `web_fetch_requests`,
-`tool_calls`, `error_class` — `null`/absent means not recorded, distinct
-from a recorded zero) and display projections (`key_name`, `key_prefix`,
+`tool_calls`, `error_class`, `usage_input_cache_scope` — `null`/absent
+means not recorded, distinct from a recorded zero; `served_model` is the
+resolved wire model when routing resolved one, otherwise the requested model
+once an upstream was attempted, and `null` when no upstream was reached or
+the row predates the column) and display projections (`key_name`, `key_prefix`,
 `provider_name`, `provider_kind`) resolved at read time from the provider
 catalogue — a renamed account shows its new name on the next page fetch,
 and a ref that resolves to nothing projects no name while the raw value

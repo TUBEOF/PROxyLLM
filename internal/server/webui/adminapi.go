@@ -1783,29 +1783,23 @@ func (a *AdminAPI) getUsage(w http.ResponseWriter, r *http.Request) {
 func (a *AdminAPI) getLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, err := atoiDefault(q.Get("limit"), 50)
-	if err != nil {
+	if err != nil || limit < 0 {
 		writeError(w, http.StatusBadRequest, "invalid limit")
 		return
 	}
 	offset, err := atoiDefault(q.Get("offset"), 0)
-	if err != nil {
+	if err != nil || offset < 0 {
 		writeError(w, http.StatusBadRequest, "invalid offset")
 		return
 	}
 	// The UI never asks for more than a few hundred; an unbounded limit
 	// materialises a huge slice and can exceed the database's bind-parameter
 	// limit in the follow-up child query.
-	if limit < 0 {
-		limit = 0
-	}
 	if limit > 500 {
 		limit = 500
 	}
-	if offset < 0 {
-		offset = 0
-	}
 	status, err := atoiDefault(q.Get("status"), 0)
-	if err != nil {
+	if err != nil || status < 0 {
 		writeError(w, http.StatusBadRequest, "invalid status")
 		return
 	}
@@ -2074,33 +2068,34 @@ func logsToDTO(logs []storage.RequestLog, names logNames) []logDTO {
 	for _, l := range logs {
 		keyName, keyPrefix := names.keyDisplay(l.ClientKeyID)
 		out = append(out, logDTO{
-			ID:                  l.ID,
-			Timestamp:           l.Timestamp,
-			ClientKeyID:         l.ClientKeyID,
-			ProviderID:          l.ProviderID,
-			Model:               l.Model,
-			Status:              l.Status,
-			LatencyMS:           l.LatencyMS,
-			Usage:               json.RawMessage(l.Usage),
-			RouteTrace:          json.RawMessage(l.RouteTrace),
-			ConversationID:      l.ConversationID,
-			Protocol:            l.Protocol,
-			Features:            json.RawMessage(l.Features),
-			ErrorRedacted:       l.ErrorRedacted,
-			TTFTMS:              l.TTFTMS,
-			GenerationMS:        l.GenerationMS,
-			StopReason:          l.StopReason,
-			ServedModel:         l.ServedModel,
-			CacheCreationTokens: l.CacheCreationTokens,
-			ReasoningTokens:     l.ReasoningTokens,
-			WebSearchRequests:   l.WebSearchRequests,
-			WebFetchRequests:    l.WebFetchRequests,
-			ToolCalls:           l.ToolCalls,
-			ErrorClass:          l.ErrorClass,
-			KeyName:             keyName,
-			KeyPrefix:           keyPrefix,
-			ProviderName:        names.providerDisplay(l.ProviderID),
-			ProviderKind:        names.providerKind(l.ProviderID),
+			ID:                   l.ID,
+			Timestamp:            l.Timestamp,
+			ClientKeyID:          l.ClientKeyID,
+			ProviderID:           l.ProviderID,
+			Model:                l.Model,
+			Status:               l.Status,
+			LatencyMS:            l.LatencyMS,
+			Usage:                json.RawMessage(l.Usage),
+			RouteTrace:           json.RawMessage(l.RouteTrace),
+			ConversationID:       l.ConversationID,
+			Protocol:             l.Protocol,
+			Features:             json.RawMessage(l.Features),
+			ErrorRedacted:        l.ErrorRedacted,
+			TTFTMS:               l.TTFTMS,
+			GenerationMS:         l.GenerationMS,
+			StopReason:           l.StopReason,
+			ServedModel:          l.ServedModel,
+			CacheCreationTokens:  l.CacheCreationTokens,
+			ReasoningTokens:      l.ReasoningTokens,
+			WebSearchRequests:    l.WebSearchRequests,
+			WebFetchRequests:     l.WebFetchRequests,
+			ToolCalls:            l.ToolCalls,
+			ErrorClass:           l.ErrorClass,
+			UsageInputCacheScope: l.UsageInputCacheScope,
+			KeyName:              keyName,
+			KeyPrefix:            keyPrefix,
+			ProviderName:         names.providerDisplay(l.ProviderID),
+			ProviderKind:         names.providerKind(l.ProviderID),
 		})
 	}
 	return out
@@ -2332,16 +2327,17 @@ type logDTO struct {
 	// Complete request-tracking metrics (schema v11). nil/null = not
 	// recorded (pre-migration rows or a request that produced no value),
 	// distinct from a recorded zero.
-	TTFTMS              *int64  `json:"ttft_ms"`
-	GenerationMS        *int64  `json:"generation_ms"`
-	StopReason          *string `json:"stop_reason"`
-	ServedModel         *string `json:"served_model"`
-	CacheCreationTokens *int64  `json:"cache_creation_tokens"`
-	ReasoningTokens     *int64  `json:"reasoning_tokens"`
-	WebSearchRequests   *int64  `json:"web_search_requests"`
-	WebFetchRequests    *int64  `json:"web_fetch_requests"`
-	ToolCalls           *int64  `json:"tool_calls"`
-	ErrorClass          *string `json:"error_class"`
+	TTFTMS               *int64  `json:"ttft_ms"`
+	GenerationMS         *int64  `json:"generation_ms"`
+	StopReason           *string `json:"stop_reason"`
+	ServedModel          *string `json:"served_model"`
+	CacheCreationTokens  *int64  `json:"cache_creation_tokens"`
+	ReasoningTokens      *int64  `json:"reasoning_tokens"`
+	WebSearchRequests    *int64  `json:"web_search_requests"`
+	WebFetchRequests     *int64  `json:"web_fetch_requests"`
+	ToolCalls            *int64  `json:"tool_calls"`
+	ErrorClass           *string `json:"error_class"`
+	UsageInputCacheScope *string `json:"usage_input_cache_scope"`
 	// Display projections (getLogs fills them; the raw ids remain).
 	KeyName      string `json:"key_name,omitempty"`
 	KeyPrefix    string `json:"key_prefix,omitempty"`

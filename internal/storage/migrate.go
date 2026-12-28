@@ -4,7 +4,7 @@ import "fmt"
 
 // migrations is the ordered, append-only list of schema migrations. Each
 // entry runs exactly once; the applied version is tracked in
-// schema_migrations. Never edit a shipped migration - append a new one.
+// schema_migrations. Never edit a shipped migration — append a new one.
 //
 // Unix seconds from the Go API map to timestamptz (whole-second precision on
 // both sides), booleans to boolean, JSON blobs to jsonb, and identifiers to
@@ -85,7 +85,7 @@ var migrations = []string{
 		failures          BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (day, client_key_id, provider_id, model)
 	);`,
-	// v2: WebUI support - per-type non-secret provider config,
+	// v2: WebUI support — per-type non-secret provider config,
 	// hashed-at-rest WebUI sessions, and an index backing the log-viewer
 	// filter queries. Append-only: v1 statements are never edited.
 	`ALTER TABLE providers ADD COLUMN config JSONB NOT NULL DEFAULT '{}';`,
@@ -99,20 +99,20 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_model ON request_logs(model);`,
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON request_logs(provider_id);`,
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_status ON request_logs(status);`,
-	// v3: ADR-009 - per-rule routing strategy. "" (the default) inherits the
+	// v3: ADR-009 — per-rule routing strategy. "" (the default) inherits the
 	// global default from the config-KV (routing_strategy); the canonical
 	// values are round_robin and fill_first. Append-only: v1/v2 statements
 	// are never edited; existing rules read as "" = inherit.
 	`ALTER TABLE routing_rules ADD COLUMN strategy TEXT NOT NULL DEFAULT '';`,
-	// v4: ADR-010 model sync - every model row records where it came from:
+	// v4: ADR-010 model sync — every model row records where it came from:
 	// "manual" (operator-created, sync never touches it) or "synced"
 	// (imported/updated by the model-sync run, deletable when the upstream
-	// drops it). Existing rows read as "manual" - pre-sync models were all
+	// drops it). Existing rows read as "manual" — pre-sync models were all
 	// operator-curated, and the sync must never delete them.
 	`ALTER TABLE models ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual';`,
-	// v5: Logs-page redesign - per-request protocol surface, feature
+	// v5: Logs-page redesign — per-request protocol surface, feature
 	// flags, and conversation identity. conversation_id is derived only for
-	// rows written after this patch (no backfill - pre-patch rows read as
+	// rows written after this patch (no backfill — pre-patch rows read as
 	// "" and render as "—" in the WebUI). conv_key is the deterministic
 	// derivation input persisted so the rolling-window conversation
 	// assignment (RecentConversation) is a single indexed query; it is
@@ -126,17 +126,17 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_convkey ON request_logs(client_key_id, conv_key, id);`,
 	// The single-column indexes above cover the equality filter but not the
 	// requested order, so a filtered log page sorts its whole match set before
-	// taking one page. The unfiltered first page - the one the open Logs page
-	// repeats - walks the ts index and stops at the limit, while a filtered page
+	// taking one page. The unfiltered first page — the one the open Logs page
+	// repeats — walks the ts index and stops at the limit, while a filtered page
 	// costs milliseconds. Not worth another index: every one of them is write
 	// amplification on the insert path of every proxied request, and these two
 	// are interactive rather than repeated. The fix, if a filtered page ever
-	// becomes a hot read, is a composite (filter column, ts) index - and this
+	// becomes a hot read, is a composite (filter column, ts) index — and this
 	// measurement is what should justify it. See docs/deployment.md for the
 	// query plans.
 	// Logs-page sub-operations. A request's separable upstream
-	// operations - a chain failover, a capability (vision) fallback model
-	// walk, an emulated web-tool call, a same-provider retry - get their own
+	// operations — a chain failover, a capability (vision) fallback model
+	// walk, an emulated web-tool call, a same-provider retry — get their own
 	// row here instead of living only inside the parent's route_trace. A
 	// separate table (not a parent_id column on request_logs) keeps every
 	// request_logs row a request, so the log viewer's pagination and its
@@ -161,7 +161,7 @@ var migrations = []string{
 	// only counted. A table of its own, not columns on request_logs: the list
 	// query runs on every page poll and must not drag megabytes of prompt text
 	// out of disk with it. Redacted and size-capped before they land here (see
-	// PutRequestPayload), and pruned on a retention window - nothing bounded
+	// PutRequestPayload), and pruned on a retention window — nothing bounded
 	// them before, which is why they did not exist.
 	`CREATE TABLE IF NOT EXISTS request_payloads (
 		owner_kind  TEXT NOT NULL,
@@ -185,7 +185,7 @@ var migrations = []string{
 	`ALTER TABLE request_child_logs ADD COLUMN usage JSONB NOT NULL DEFAULT '{}';`,
 
 	// v9: accounts can be switched off. A disabled account is not
-	// constructed into the live registry at all - out of routing, out of the
+	// constructed into the live registry at all — out of routing, out of the
 	// type's chain expansion, out of the health picture, out of the model
 	// sync and out of the web-tool emulator pool, with its tokens and model
 	// rows left in place so switching it back on restores it whole. Existing
@@ -197,7 +197,7 @@ var migrations = []string{
 	// Deleted client keys are actually deleted. The Keys page keeps no
 	// audit trail of revoked keys: a deleted key leaves the database. Purge
 	// any soft-deleted rows; DeleteClientKey is a hard delete. The `revoked`
-	// column stays (default FALSE) - no destructive schema change, and
+	// column stays (default FALSE) — no destructive schema change, and
 	// existing rows read as active. Historical request_logs.client_key_id
 	// strings are untouched (no foreign key); their name projection falls
 	// back to the id.
@@ -208,7 +208,7 @@ var migrations = []string{
 	// target) keeps that order without a JSON blob; a put replaces the
 	// source's rows in one transaction. The relation is one-way by
 	// construction (rows hang off the source). ON DELETE CASCADE keeps the
-	// list consistent when a model row disappears - including a provider
+	// list consistent when a model row disappears — including a provider
 	// deletion's cascade through its model rows. Append-only: earlier
 	// statements are never edited.
 	`CREATE TABLE IF NOT EXISTS model_fallbacks (
@@ -217,7 +217,6 @@ var migrations = []string{
 		target_model_id TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
 		PRIMARY KEY (source_model_id, position)
 	);`,
-
 	// v11: complete request tracking and estimated costs. The request-log
 	// metrics that were never persisted are nullable additive columns: NULL
 	// means "not recorded" (pre-migration rows and requests that never
@@ -271,6 +270,36 @@ var migrations = []string{
 		('ollama-cloud','glm-5.3-flash',0.15,0.50,0.03,NULL,'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); standard rates, off-peak differs; cache creation not published'),
 		('ollama-cloud','gpt-oss:120b',0.15,0.60,0.014,NULL,'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); standard rates, off-peak differs; cache creation not published'),
 		('ollama-cloud','kimi-k2.6',0.95,4.00,0.16,NULL,'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); standard rates, off-peak differs; cache creation not published');`,
+
+	// v12: per-request usage normalization and statistics indexes. The
+	// scope records which cache buckets the upstream's input_tokens/prompt_tokens
+	// already includes (exclusive, inclusive_read, inclusive_read_write), so
+	// cost normalization is explicit in stored data for new rows; pre-v12 rows
+	// keep NULL and the statistics query derives it from the provider type. Indexes back the
+	// new log/statistics filters and the newest-first ordering. Seed price
+	// provenance is completed with full URLs, access date and verification
+	// status; unverified estimates are named as such. Append-only: earlier
+	// statements are never edited.
+	`ALTER TABLE request_logs ADD COLUMN usage_input_cache_scope TEXT;`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_ts_id ON request_logs(ts, id);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_model_ts ON request_logs(model, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_provider_ts ON request_logs(provider_id, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_client_key_ts ON request_logs(client_key_id, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_protocol_ts ON request_logs(protocol, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_served_model ON request_logs(served_model);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_status_ts ON request_logs(status, ts);`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_tool_calls ON request_logs(tool_calls) WHERE tool_calls > 0;`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_web_search ON request_logs(web_search_requests) WHERE web_search_requests > 0;`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_web_fetch ON request_logs(web_fetch_requests) WHERE web_fetch_requests > 0;`,
+	`UPDATE model_pricing SET source = 'Anthropic model pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); verified; cache_creation uses the 5-minute write rate (1-hour writes cost more)' WHERE provider = 'anthropic';`,
+	`UPDATE model_pricing SET source = 'Anthropic model pricing https://platform.claude.com/docs/en/about-claude/pricing and model page https://platform.claude.com/docs/en/models/sonnet-5/overview (accessed 2026-12-28); verified; cache_creation uses the 5-minute write rate (1-hour writes cost more)' WHERE provider = 'anthropic' AND model = 'claude-sonnet-5';`,
+	`UPDATE model_pricing SET source = 'Anthropic model pricing https://platform.claude.com/docs/en/about-claude/pricing (accessed 2026-12-28); unverified for OAuth subscription accounts (list-price estimate); cache_creation uses the 5-minute write rate (1-hour writes cost more)' WHERE provider = 'anthropic-oauth';`,
+	`UPDATE model_pricing SET source = 'Anthropic model pricing https://platform.claude.com/docs/en/about-claude/pricing and model page https://platform.claude.com/docs/en/models/sonnet-5/overview (accessed 2026-12-28); unverified for OAuth subscription accounts (list-price estimate); cache_creation uses the 5-minute write rate (1-hour writes cost more)' WHERE provider = 'anthropic-oauth' AND model = 'claude-sonnet-5';`,
+	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-5 and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); verified; cache write price not published (NULL)' WHERE provider = 'codex-oauth' AND model = 'gpt-5';`,
+	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-6.2-sol and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); verified; cache_creation uses the 30-minute write rate (12-hour write costs $5/MTok)' WHERE provider = 'codex-oauth' AND model = 'gpt-6.2-sol';`,
+	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-5 and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); unverified for custom endpoints (list-price estimate; override per provider); cache write price not published (NULL)' WHERE provider = 'custom-openai' AND model = 'gpt-5';`,
+	`UPDATE model_pricing SET source = 'OpenAI model page https://developers.openai.com/api/docs/models/gpt-6.2-sol and pricing https://developers.openai.com/api/docs/pricing (accessed 2026-12-28); unverified for custom endpoints (list-price estimate; override per provider); cache_creation uses the 30-minute write rate (12-hour write costs $5/MTok)' WHERE provider = 'custom-openai' AND model = 'gpt-6.2-sol';`,
+	`UPDATE model_pricing SET source = 'Ollama pricing https://ollama.com/pricing (accessed 2026-12-28); verified standard rates, off-peak prices differ; cache creation not published (NULL)' WHERE provider = 'ollama-cloud';`,
 }
 
 func (s *Store) migrate() error {

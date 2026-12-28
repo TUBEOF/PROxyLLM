@@ -471,6 +471,12 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 		}
 	}
 
+	servedModel, traceEvents := parseTraceEvents(trace)
+	errorClass := terminalErrorClass(status, errMsg, traceEvents)
+	if meta != nil && meta.abandoned {
+		class := "client_abort"
+		errorClass = &class
+	}
 	row := storage.RequestLog{
 		Timestamp:     time.Now().Unix(),
 		ClientKeyID:   keyID,
@@ -481,22 +487,45 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 		RouteTrace:    trace,
 		ErrorRedacted: errMsg,
 		Usage:         usageRaw,
-		ServedModel:   servedModelFromTrace(trace),
-		ErrorClass:    deriveErrorClass(status, errMsg, trace),
+		ServedModel:   servedModel,
+		ErrorClass:    errorClass,
 	}
 	if row.ServedModel == nil && providerID != "" && model != "" {
 		served := model
 		row.ServedModel = &served
 	}
-	if usage != nil {
-		cc := int64(usage.CacheCreationInputTokens)
-		rt := int64(usage.ReasoningTokens)
-		ws := int64(usage.WebSearchRequests)
-		wf := int64(usage.WebFetchRequests)
-		row.CacheCreationTokens = &cc
-		row.ReasoningTokens = &rt
-		row.WebSearchRequests = &ws
-		row.WebFetchRequests = &wf
+	providerType := ""
+	if usage != nil && providerID != "" && a.store != nil {
+		if provider, err := a.store.GetProvider(ctx, providerID); err == nil && provider != nil {
+			providerType = provider.Type
+			if scope, known := storage.InputCacheScopeForProvider(provider.Type); known {
+				row.UsageInputCacheScope = &scope
+			}
+		}
+	}
+	// Optional counters are recorded only when the upstream reported them;
+	// an omitted counter stays NULL ("not recorded") rather than a fabricated
+	// zero. The canonical IR usage omits reasoning/web counters when absent;
+	// cache creation is an explicit field only on the Anthropic and OpenAI
+	// Responses wires, so a zero on the Chat/Ollama wires is not a reported
+	// counter.
+	if len(usageRaw) > 0 {
+		var tracked struct {
+			CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
+			ReasoningTokens          *int64 `json:"reasoning_tokens"`
+			WebSearchRequests        *int64 `json:"web_search_requests"`
+			WebFetchRequests         *int64 `json:"web_fetch_requests"`
+		}
+		if json.Unmarshal(usageRaw, &tracked) == nil {
+			cc := tracked.CacheCreationInputTokens
+			if cc != nil && *cc == 0 && !providerReportsCacheCreation(providerType) {
+				cc = nil
+			}
+			row.CacheCreationTokens = cc
+			row.ReasoningTokens = tracked.ReasoningTokens
+			row.WebSearchRequests = tracked.WebSearchRequests
+			row.WebFetchRequests = tracked.WebFetchRequests
+		}
 	}
 	if meta != nil {
 		row.Features = marshalFeatures(meta.Features, meta.blocks)
@@ -580,29 +609,30 @@ func (a *api) writeRequestLog(ctx context.Context, keyID, model, providerID stri
 	// directly. ALL requests stay observable either way.
 	if a.stream != nil {
 		liveRow := reqlog.LogRow{
-			ID:                  rowID,
-			Timestamp:           row.Timestamp,
-			ClientKeyID:         row.ClientKeyID,
-			ProviderID:          row.ProviderID,
-			Model:               row.Model,
-			Status:              row.Status,
-			LatencyMS:           row.LatencyMS,
-			Usage:               row.Usage,
-			RouteTrace:          row.RouteTrace,
-			ConversationID:      row.ConversationID,
-			Protocol:            row.Protocol,
-			Features:            row.Features,
-			ErrorRedacted:       row.ErrorRedacted,
-			TTFTMS:              row.TTFTMS,
-			GenerationMS:        row.GenerationMS,
-			StopReason:          row.StopReason,
-			ServedModel:         row.ServedModel,
-			CacheCreationTokens: row.CacheCreationTokens,
-			ReasoningTokens:     row.ReasoningTokens,
-			WebSearchRequests:   row.WebSearchRequests,
-			WebFetchRequests:    row.WebFetchRequests,
-			ToolCalls:           row.ToolCalls,
-			ErrorClass:          row.ErrorClass,
+			ID:                   rowID,
+			Timestamp:            row.Timestamp,
+			ClientKeyID:          row.ClientKeyID,
+			ProviderID:           row.ProviderID,
+			Model:                row.Model,
+			Status:               row.Status,
+			LatencyMS:            row.LatencyMS,
+			Usage:                row.Usage,
+			RouteTrace:           row.RouteTrace,
+			ConversationID:       row.ConversationID,
+			Protocol:             row.Protocol,
+			Features:             row.Features,
+			ErrorRedacted:        row.ErrorRedacted,
+			TTFTMS:               row.TTFTMS,
+			GenerationMS:         row.GenerationMS,
+			StopReason:           row.StopReason,
+			ServedModel:          row.ServedModel,
+			CacheCreationTokens:  row.CacheCreationTokens,
+			ReasoningTokens:      row.ReasoningTokens,
+			WebSearchRequests:    row.WebSearchRequests,
+			WebFetchRequests:     row.WebFetchRequests,
+			ToolCalls:            row.ToolCalls,
+			ErrorClass:           row.ErrorClass,
+			UsageInputCacheScope: row.UsageInputCacheScope,
 		}
 		if meta != nil && meta.finish != nil {
 			a.finishInflight(meta, liveRow)
@@ -708,4 +738,17 @@ func failureDelta(status int) int64 {
 		return 1
 	}
 	return 0
+}
+
+// providerReportsCacheCreation reports whether the provider's upstream wire
+// carries a cache-creation token counter (Anthropic's explicit usage field;
+// OpenAI Responses' cache_write_tokens). Chat/Ollama wires have no such
+// bucket, so a canonical-IR zero there is not a recorded counter.
+func providerReportsCacheCreation(providerType string) bool {
+	switch providerType {
+	case "anthropic", "anthropic-oauth", "codex-oauth":
+		return true
+	default:
+		return false
+	}
 }

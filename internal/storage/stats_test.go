@@ -96,7 +96,7 @@ func TestQueryStats_TotalsBucketsAndBreakdowns(t *testing.T) {
 		t.Errorf("usage-JSON tokens = in %v out %v cache %v", tok.InputTokens, tok.OutputTokens, tok.CacheReadTokens)
 	}
 	if tok.CacheCreationTokens == nil || *tok.CacheCreationTokens != 200000 ||
-		tok.CacheCreationRecorded != 3 || tok.CacheCreationMissing != 2 {
+		tok.CacheCreationRecorded != 4 || tok.CacheCreationMissing != 1 {
 		t.Errorf("cache creation = %v rec %d miss %d", tok.CacheCreationTokens, tok.CacheCreationRecorded, tok.CacheCreationMissing)
 	}
 	if tok.ReasoningTokens == nil || *tok.ReasoningTokens != 1000 ||
@@ -123,6 +123,10 @@ func TestQueryStats_TotalsBucketsAndBreakdowns(t *testing.T) {
 		cost.IncompletePriceRequests != 0 || cost.MissingUsageRequests != 1 {
 		t.Errorf("cost counts = %+v", cost)
 	}
+	if cost.ExclusiveInputRequests != 2 || cost.InclusiveReadInputRequests != 2 ||
+		cost.InclusiveReadWriteInputRequests != 0 || cost.UnknownNormalizationRequests != 0 {
+		t.Errorf("normalization counts = %+v", cost)
+	}
 
 	if tot.TTFTMS.Recorded != 2 || tot.TTFTMS.Missing != 3 ||
 		tot.TTFTMS.P50 == nil || *tot.TTFTMS.P50 != 100 ||
@@ -140,7 +144,7 @@ func TestQueryStats_TotalsBucketsAndBreakdowns(t *testing.T) {
 	}
 	if tot.Throughput.OutputTokensPerSecond == nil || !approx(*tot.Throughput.OutputTokensPerSecond, 350000) ||
 		tot.Throughput.BasedOnRequests != 2 || tot.Throughput.ExcludedRequests != 3 ||
-		tot.Throughput.Basis != "output_tokens_divided_by_generation_ms" {
+		tot.Throughput.Basis != "output_tokens_per_second_over_generation_time" {
 		t.Errorf("throughput = %+v, want 350000 tok/s over 2 rows", tot.Throughput)
 	}
 	if tot.Tools.ClientToolCalls == nil || *tot.Tools.ClientToolCalls != 3 ||
@@ -441,5 +445,255 @@ func TestQueryStats_RetentionRemovesRows(t *testing.T) {
 	}
 	if newRes.Totals.Requests != 1 {
 		t.Errorf("current row missing after prune: %+v", newRes.Totals)
+	}
+}
+
+func TestQueryStats_LegacyJSONFallbackAndColumnWins(t *testing.T) {
+	s := openTokenStore(t)
+	ctx := context.Background()
+	if err := s.EnsureProvider(ctx, "acc-anth", "anthropic", "Anthropic"); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Unix()
+	// Legacy row: only old columns; counters live in the usage JSON.
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO request_logs (ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted)
+		VALUES (to_timestamp($1::bigint), 'key-old', 'acc-anth', 'claude-sonnet-5', 200, 100,
+		        '{"input_tokens":50,"output_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":1234,"reasoning_tokens":77,"web_search_requests":2,"web_fetch_requests":1}',
+		        '{}', '')`, base); err != nil {
+		t.Fatal(err)
+	}
+	// New row: columns win over conflicting usage JSON values.
+	if _, err := s.InsertRequestLog(ctx, RequestLog{
+		Timestamp: base + 1, ClientKeyID: "key-new", ProviderID: "acc-anth",
+		Model: "claude-sonnet-5", Status: 200, LatencyMS: 100,
+		Usage:               json.RawMessage(`{"input_tokens":50,"output_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":999,"reasoning_tokens":888,"web_search_requests":7,"web_fetch_requests":8}`),
+		CacheCreationTokens: i64(5), ReasoningTokens: i64(3),
+		WebSearchRequests: i64(4), WebFetchRequests: i64(6),
+		ToolCalls: i64(0),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.QueryStats(ctx, RequestLogFilter{Since: base - 10, Until: base + 10}, StatsBucketHour, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := res.Totals.Tokens
+	if tok.CacheCreationTokens == nil || *tok.CacheCreationTokens != 1234+5 ||
+		tok.CacheCreationRecorded != 2 {
+		t.Errorf("cache creation = %v rec %d, want 1239 rec 2", tok.CacheCreationTokens, tok.CacheCreationRecorded)
+	}
+	if tok.ReasoningTokens == nil || *tok.ReasoningTokens != 77+3 ||
+		tok.ReasoningRecorded != 2 {
+		t.Errorf("reasoning = %v rec %d, want 80 rec 2", tok.ReasoningTokens, tok.ReasoningRecorded)
+	}
+	if tok.WebSearchRequests == nil || *tok.WebSearchRequests != 2+4 ||
+		tok.WebFetchRequests == nil || *tok.WebFetchRequests != 1+6 {
+		t.Errorf("web tools = %v/%v, want 6/7", tok.WebSearchRequests, tok.WebFetchRequests)
+	}
+}
+
+func TestQueryStats_HeavyCachePerProviderFamily(t *testing.T) {
+	s := openTokenStore(t)
+	ctx := context.Background()
+	providers := []struct{ id, typ string }{
+		{"acc-anth", "anthropic"},
+		{"acc-oll", "ollama-cloud"},
+		{"acc-native", "ollama-native"},
+		{"acc-custom", "custom-openai"},
+		{"acc-codex", "codex-oauth"},
+	}
+	for _, p := range providers {
+		if err := s.EnsureProvider(ctx, p.id, p.typ, p.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Wildcard price lets ollama-native resolve the same glm-5.3 rates.
+	if err := s.UpsertModelPricing(ctx, ModelPrice{
+		Provider: "*", Model: "glm-5.3", InputUSDPerMillion: f64(1.40),
+		OutputUSDPerMillion: f64(4.40), CacheReadUSDPerMillion: f64(0.26),
+		Source: "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC).Unix()
+	type row struct {
+		providerID, model, scope string
+		usage                    string
+		cacheCreation, webSearch int64
+	}
+	rows := []row{
+		// Anthropic: input excludes cache read + write -> 0.2902.
+		{"acc-anth", "claude-sonnet-5", InputCacheExclusive,
+			`{"input_tokens":50,"output_tokens":10,"cache_read_input_tokens":200000,"cache_creation_input_tokens":100000}`, 100000, 0},
+		// Ollama Cloud: input includes cached read -> 0.928.
+		{"acc-oll", "glm-5.3", InputCacheInclusiveRead,
+			`{"input_tokens":1000000,"output_tokens":100000,"cache_read_input_tokens":800000,"cache_creation_input_tokens":0}`, 0, 0},
+		// Ollama native: same inclusive-read wire, wildcard price -> 0.928.
+		{"acc-native", "glm-5.3", InputCacheInclusiveRead,
+			`{"input_tokens":1000000,"output_tokens":100000,"cache_read_input_tokens":800000,"cache_creation_input_tokens":0}`, 0, 0},
+		// OpenAI Chat (custom): 1,000,000 cached of 1,001,250 input -> 0.1275625.
+		{"acc-custom", "gpt-5", InputCacheInclusiveRead,
+			`{"input_tokens":1001250,"output_tokens":100,"cache_read_input_tokens":1000000,"cache_creation_input_tokens":0}`, 0, 0},
+		// OpenAI Responses (Codex): input includes cached read + write -> 0.2702.
+		{"acc-codex", "gpt-6.2-sol", InputCacheInclusiveReadWrite,
+			`{"input_tokens":300050,"output_tokens":10,"cache_read_input_tokens":200000,"cache_creation_input_tokens":100000}`, 100000, 0},
+	}
+	for i, r := range rows {
+		scope := r.scope
+		if _, err := s.InsertRequestLog(ctx, RequestLog{
+			Timestamp: base + int64(i), ClientKeyID: "key", ProviderID: r.providerID,
+			Model: r.model, Status: 200, LatencyMS: 10, ToolCalls: i64(0),
+			Usage:                json.RawMessage(r.usage),
+			CacheCreationTokens:  i64(r.cacheCreation),
+			ReasoningTokens:      i64(0),
+			WebSearchRequests:    i64(r.webSearch),
+			WebFetchRequests:     i64(0),
+			UsageInputCacheScope: &scope,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantCost := map[string]float64{
+		"acc-anth":   0.2902,
+		"acc-oll":    0.928,
+		"acc-native": 0.928,
+		"acc-custom": 0.1275625,
+		"acc-codex":  0.2702,
+	}
+	for id, want := range wantCost {
+		res, err := s.QueryStats(ctx, RequestLogFilter{
+			Since: base - 10, Until: base + 100, ProviderID: id,
+		}, StatsBucketHour, 10, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if res.Totals.Cost.EstimatedUSD == nil || !approx(*res.Totals.Cost.EstimatedUSD, want) {
+			t.Errorf("%s cost = %v, want %v", id, res.Totals.Cost.EstimatedUSD, want)
+		}
+		if res.Totals.Cost.IncompletePriceRequests != 0 || res.Totals.Cost.UnknownPriceRequests != 0 {
+			t.Errorf("%s cost counts = %+v", id, res.Totals.Cost)
+		}
+	}
+	all, err := s.QueryStats(ctx, RequestLogFilter{Since: base - 10, Until: base + 100}, StatsBucketHour, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.Totals.Cost.ExclusiveInputRequests != 1 ||
+		all.Totals.Cost.InclusiveReadInputRequests != 3 ||
+		all.Totals.Cost.InclusiveReadWriteInputRequests != 1 ||
+		all.Totals.Cost.UnknownNormalizationRequests != 0 {
+		t.Errorf("normalization counts = %+v", all.Totals.Cost)
+	}
+}
+
+func TestQueryStats_StoredScopeWinsAndUnknownScopeIsIncomplete(t *testing.T) {
+	s := openTokenStore(t)
+	ctx := context.Background()
+	if err := s.EnsureProvider(ctx, "acc-anth", "anthropic", "Anthropic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureProvider(ctx, "acc-unknown", "custom", "Unknown wire"); err != nil {
+		t.Fatal(err)
+	}
+	// Wildcard price makes lookup succeed but cannot supply the wire scope.
+	if err := s.UpsertModelPricing(ctx, ModelPrice{
+		Provider: "*", Model: "gpt-5", InputUSDPerMillion: f64(2),
+		OutputUSDPerMillion: f64(10), CacheReadUSDPerMillion: f64(0.2),
+		Source: "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 28, 11, 0, 0, 0, time.UTC).Unix()
+	// Stored scope wins over the provider-type fallback: anthropic looks
+	// exclusive, but this row says inclusive_read -> cached read subtracted.
+	inclusive := InputCacheInclusiveRead
+	if _, err := s.InsertRequestLog(ctx, RequestLog{
+		Timestamp: base, ProviderID: "acc-anth", Model: "gpt-5", Status: 200, LatencyMS: 10,
+		ToolCalls:           i64(0),
+		Usage:               json.RawMessage(`{"input_tokens":1000,"output_tokens":0,"cache_read_input_tokens":1000,"cache_creation_input_tokens":0}`),
+		CacheCreationTokens: i64(0), ReasoningTokens: i64(0),
+		WebSearchRequests: i64(0), WebFetchRequests: i64(0),
+		UsageInputCacheScope: &inclusive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Unknown provider wire with cache tokens and no stored scope: cost is
+	// incomplete even though a wildcard price exists.
+	if _, err := s.InsertRequestLog(ctx, RequestLog{
+		Timestamp: base + 1, ProviderID: "acc-unknown", Model: "gpt-5", Status: 200, LatencyMS: 10,
+		ToolCalls:           i64(0),
+		Usage:               json.RawMessage(`{"input_tokens":1000,"output_tokens":0,"cache_read_input_tokens":1000,"cache_creation_input_tokens":0}`),
+		CacheCreationTokens: i64(0), ReasoningTokens: i64(0),
+		WebSearchRequests: i64(0), WebFetchRequests: i64(0),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.QueryStats(ctx, RequestLogFilter{Since: base - 10, Until: base + 10}, StatsBucketHour, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Totals.Cost.PricedRequests != 1 || res.Totals.Cost.IncompletePriceRequests != 1 ||
+		res.Totals.Cost.UnknownNormalizationRequests != 1 {
+		t.Errorf("cost counts = %+v, want 1 priced, 1 incomplete, 1 unknown normalization", res.Totals.Cost)
+	}
+	if res.Totals.Cost.EstimatedUSD == nil || !approx(*res.Totals.Cost.EstimatedUSD, 0.0002) {
+		t.Errorf("cost = %v, want 0.0002 (inclusive_read subtracts cached read)", res.Totals.Cost.EstimatedUSD)
+	}
+}
+
+func TestQueryStats_RangeBoundAndPerformance(t *testing.T) {
+	s := openTokenStore(t)
+	ctx := context.Background()
+	if err := s.EnsureProvider(ctx, "acc-anth", "anthropic", "Anthropic"); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC).Unix()
+	// 20k rows over one day: aggregation must run in SQL without loading the
+	// range into Go. Generous ceiling for slow CI; local runs are far faster.
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO request_logs
+			(ts, client_key_id, provider_id, model, status, latency_ms, usage, route_trace, error_redacted,
+			 protocol, ttft_ms, generation_ms, tool_calls, usage_input_cache_scope,
+			 cache_creation_tokens, reasoning_tokens, web_search_requests, web_fetch_requests, error_class)
+		SELECT to_timestamp($1::bigint + (g::bigint * 86400 / 20000)),
+		       'key-' || (g % 10), 'acc-anth', 'claude-sonnet-5',
+		       CASE WHEN g % 10 = 0 THEN 500 ELSE 200 END,
+		       100 + (g % 500),
+		       '{"input_tokens":1000,"output_tokens":200,"cache_read_input_tokens":100,"cache_creation_input_tokens":0}'::jsonb,
+		       '{}'::jsonb, CASE WHEN g % 10 = 0 THEN 'err' ELSE '' END,
+		       'anthropic', 50, 400, 0, 'exclusive', 0, 0, 0, 0,
+		       CASE WHEN g % 20 = 0 THEN 'server_error' WHEN g % 10 = 0 THEN 'rate_limit' ELSE NULL END
+		FROM generate_series(0, 19999) g`, day); err != nil {
+		t.Fatalf("seed rows: %v", err)
+	}
+	start := time.Now()
+	res, err := s.QueryStats(ctx, RequestLogFilter{Since: day, Until: day + 86400 - 1}, StatsBucketHour, 10, 0)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("QueryStats: %v", err)
+	}
+	if res.Totals.Requests != 20000 || res.Totals.Failures != 2000 ||
+		len(res.Buckets) != 24 || res.Breakdowns.Providers.Total != 1 ||
+		res.Breakdowns.ErrorClasses.Total != 2 {
+		t.Errorf("aggregate = requests %d failures %d buckets %d providers %d errors %d",
+			res.Totals.Requests, res.Totals.Failures, len(res.Buckets),
+			res.Breakdowns.Providers.Total, res.Breakdowns.ErrorClasses.Total)
+	}
+	t.Logf("stats query over 20k rows took %v", elapsed)
+	if elapsed > 3*time.Second {
+		t.Errorf("stats query over 20k rows took %v, want <= 3s", elapsed)
+	}
+	// Hourly range wider than MaxStatsBuckets is refused.
+	if _, err := s.QueryStats(ctx, RequestLogFilter{
+		Since: day, Until: day + int64(MaxStatsBuckets+1)*3600,
+	}, StatsBucketHour, 10, 0); !errors.Is(err, ErrInvalid) {
+		t.Errorf("oversized hourly range err = %v, want ErrInvalid", err)
+	}
+	// The same span is accepted with day buckets (still under 1000 days).
+	if _, err := s.QueryStats(ctx, RequestLogFilter{
+		Since: day, Until: day + 30*86400,
+	}, StatsBucketDay, 10, 0); err != nil {
+		t.Errorf("30-day daily range rejected: %v", err)
 	}
 }

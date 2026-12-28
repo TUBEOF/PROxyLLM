@@ -132,8 +132,11 @@ key.
   tracked in `schema_migrations`, and migrations are an append-only ordered
   list — an upgrade never drops or rewrites existing rows. Request tracking
   adds nullable columns to `request_logs` (existing rows read the new
-  metrics as null = not recorded) and a `model_pricing` table seeded with
-  official list prices; neither changes an existing row's old values.
+  metrics as null = not recorded; their legacy usage JSON supplies
+  cache-creation/reasoning/web-tool counters), the per-row
+  `usage_input_cache_scope` plus filter/order indexes, and a `model_pricing`
+  table seeded with official list prices; none changes an existing row's
+  old values.
 - Unix-second fields are `timestamptz` columns, JSON blobs are `jsonb`,
   flags are `boolean` and row ids are `bigint`. The driver is `pgx`; the
   store is tested against PostgreSQL 18.

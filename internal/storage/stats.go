@@ -3,19 +3,20 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
-	"math"
-	"sort"
+	"strings"
 )
 
-// Statistics aggregate over request_logs. The response is deliberately
-// explicit about missing data: a metric that was never recorded (pre-v11
-// rows, or a request that produced no value) has a null total/percentile and
-// a non-zero missing counter, never a fabricated zero. Empty time buckets
-// are omitted (a gap means no requests). Cost is an estimate computed from
-// each row's recorded usage against the current model_pricing table; it is
-// not a historical invoice and price edits apply retroactively.
+// Statistics aggregate over request_logs. Aggregation, percentiles, time
+// buckets and breakdowns run in PostgreSQL over indexed range scans; the
+// handler never materializes the range in process memory. The response is
+// deliberately explicit about missing data: a metric that was never
+// recorded (pre-v11 rows, or a request that produced no value) has a null
+// total/percentile and a non-zero missing counter, never a fabricated zero.
+// Empty time buckets are omitted (a gap means no requests). Cost is an
+// estimate computed from each row's recorded usage against the current
+// model_pricing table; price edits apply retroactively and no historical
+// price is stored.
 
 // StatsBucketHour and StatsBucketDay are the accepted bucket sizes.
 const (
@@ -23,35 +24,22 @@ const (
 	StatsBucketDay  = "day"
 )
 
-type usageJSON struct {
-	InputTokens              *int64 `json:"input_tokens"`
-	OutputTokens             *int64 `json:"output_tokens"`
-	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
-}
+// MaxStatsBuckets bounds one statistics query: a wider range (for example
+// an hourly query spanning months) is refused instead of scanning/bucketing
+// an unbounded result. 1000 hour buckets cover ~41 days and 1000 day
+// buckets cover ~2.7 years.
+const MaxStatsBuckets = 1000
 
-type statsRow struct {
-	ts           int64
-	clientKeyID  string
-	providerID   string
-	providerType string
-	providerTag  string
-	model        string
-	servedModel  string
-	protocol     string
-	status       int
-	latencyMS    int64
-	hasError     bool
-	ttftMS       *int64
-	generationMS *int64
-	stopReason   *string
-	errorClass   *string
-	usageRaw     string
-	cacheCreated *int64
-	reasoning    *int64
-	webSearch    *int64
-	webFetch     *int64
-	toolCalls    *int64
+// StatsBucketWidth returns the bucket size in seconds for hour/day.
+func StatsBucketWidth(bucket string) (int64, bool) {
+	switch bucket {
+	case StatsBucketHour:
+		return 3600, true
+	case StatsBucketDay:
+		return 86400, true
+	default:
+		return 0, false
+	}
 }
 
 // StatsResult is the aggregate statistics response for one filter/bucket.
@@ -100,14 +88,18 @@ type StatsTokens struct {
 }
 
 type StatsCost struct {
-	Currency                string   `json:"currency"`
-	IsEstimate              bool     `json:"is_estimate"`
-	Basis                   string   `json:"basis"`
-	EstimatedUSD            *float64 `json:"estimated_usd"`
-	PricedRequests          int64    `json:"priced_requests"`
-	UnknownPriceRequests    int64    `json:"unknown_price_requests"`
-	IncompletePriceRequests int64    `json:"incomplete_price_requests"`
-	MissingUsageRequests    int64    `json:"missing_usage_requests"`
+	Currency                        string   `json:"currency"`
+	IsEstimate                      bool     `json:"is_estimate"`
+	Basis                           string   `json:"basis"`
+	EstimatedUSD                    *float64 `json:"estimated_usd"`
+	PricedRequests                  int64    `json:"priced_requests"`
+	UnknownPriceRequests            int64    `json:"unknown_price_requests"`
+	IncompletePriceRequests         int64    `json:"incomplete_price_requests"`
+	MissingUsageRequests            int64    `json:"missing_usage_requests"`
+	InclusiveReadInputRequests      int64    `json:"inclusive_read_input_requests"`
+	InclusiveReadWriteInputRequests int64    `json:"inclusive_read_write_input_requests"`
+	ExclusiveInputRequests          int64    `json:"exclusive_input_requests"`
+	UnknownNormalizationRequests    int64    `json:"unknown_input_normalization_requests"`
 }
 
 type StatsDuration struct {
@@ -156,190 +148,258 @@ type StatsBreakdownEntry struct {
 	StatsAggregate
 }
 
-type aggState struct {
-	requests int64
-	failures int64
-
-	usageRecorded int64
-	usageMissing  int64
-	inputSum      int64
-	outputSum     int64
-	cacheReadSum  int64
-
-	cacheCreationSum      int64
-	cacheCreationRecorded int64
-	cacheCreationMissing  int64
-	reasoningSum          int64
-	reasoningRecorded     int64
-	reasoningMissing      int64
-	webSearchSum          int64
-	webSearchRecorded     int64
-	webSearchMissing      int64
-	webFetchSum           int64
-	webFetchRecorded      int64
-	webFetchMissing       int64
-	toolCallsSum          int64
-	toolCallsRecorded     int64
-	toolCallsMissing      int64
-	reqWithClientTools    int64
-	reqWithWebTools       int64
-
-	costSum         float64
-	priced          int64
-	unknownPrice    int64
-	incompletePrice int64
-	missingUsage    int64
-
-	latencies   []int64
-	ttfts       []int64
-	genMS       []int64
-	ttftMissing int64
-	genMissing  int64
-
-	genOutputSum int64
-	genMSSum     int64
-	genBased     int64
+// aggColumnDefs is the single aggregate projection shared by totals,
+// buckets and breakdowns. The order MUST match aggScan.dest().
+var aggColumnDefs = []struct{ name, expr string }{
+	{"requests", "COUNT(*)"},
+	{"failures", "COUNT(*) FILTER (WHERE status >= 400 OR has_error)"},
+	{"usage_recorded", "COUNT(*) FILTER (WHERE usage_recorded)"},
+	{"usage_missing", "COUNT(*) FILTER (WHERE NOT usage_recorded)"},
+	{"input_tokens_sum", "(SUM(COALESCE(input_tokens, 0)) FILTER (WHERE usage_recorded))::bigint"},
+	{"output_tokens_sum", "(SUM(COALESCE(output_tokens, 0)) FILTER (WHERE usage_recorded))::bigint"},
+	{"cache_read_tokens_sum", "(SUM(COALESCE(cache_read_tokens, 0)) FILTER (WHERE usage_recorded))::bigint"},
+	{"cache_creation_recorded", "COUNT(*) FILTER (WHERE cache_creation_tokens IS NOT NULL)"},
+	{"cache_creation_sum", "(SUM(cache_creation_tokens) FILTER (WHERE cache_creation_tokens IS NOT NULL))::bigint"},
+	{"reasoning_recorded", "COUNT(*) FILTER (WHERE reasoning_tokens IS NOT NULL)"},
+	{"reasoning_sum", "(SUM(reasoning_tokens) FILTER (WHERE reasoning_tokens IS NOT NULL))::bigint"},
+	{"web_search_recorded", "COUNT(*) FILTER (WHERE web_search_requests IS NOT NULL)"},
+	{"web_search_sum", "(SUM(web_search_requests) FILTER (WHERE web_search_requests IS NOT NULL))::bigint"},
+	{"web_fetch_recorded", "COUNT(*) FILTER (WHERE web_fetch_requests IS NOT NULL)"},
+	{"web_fetch_sum", "(SUM(web_fetch_requests) FILTER (WHERE web_fetch_requests IS NOT NULL))::bigint"},
+	{"tool_calls_recorded", "COUNT(*) FILTER (WHERE tool_calls IS NOT NULL)"},
+	{"tool_calls_sum", "(SUM(tool_calls) FILTER (WHERE tool_calls IS NOT NULL))::bigint"},
+	{"req_with_client_tools", "COUNT(*) FILTER (WHERE tool_calls > 0)"},
+	{"req_with_web_tools", "COUNT(*) FILTER (WHERE COALESCE(web_search_requests, 0) > 0 OR COALESCE(web_fetch_requests, 0) > 0)"},
+	{"ttft_recorded", "COUNT(*) FILTER (WHERE ttft_ms IS NOT NULL)"},
+	{"ttft_p50", "(percentile_disc(0.5) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL))::bigint"},
+	{"ttft_p95", "(percentile_disc(0.95) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL))::bigint"},
+	{"latency_p50", "(percentile_disc(0.5) WITHIN GROUP (ORDER BY latency_ms))::bigint"},
+	{"latency_p95", "(percentile_disc(0.95) WITHIN GROUP (ORDER BY latency_ms))::bigint"},
+	{"generation_recorded", "COUNT(*) FILTER (WHERE generation_ms IS NOT NULL)"},
+	{"generation_p50", "(percentile_disc(0.5) WITHIN GROUP (ORDER BY generation_ms) FILTER (WHERE generation_ms IS NOT NULL))::bigint"},
+	{"generation_p95", "(percentile_disc(0.95) WITHIN GROUP (ORDER BY generation_ms) FILTER (WHERE generation_ms IS NOT NULL))::bigint"},
+	{"gen_output_sum", "(SUM(COALESCE(output_tokens, 0)) FILTER (WHERE usage_recorded AND generation_ms IS NOT NULL AND generation_ms > 0))::bigint"},
+	{"gen_ms_sum", "(SUM(generation_ms) FILTER (WHERE usage_recorded AND generation_ms IS NOT NULL AND generation_ms > 0))::bigint"},
+	{"gen_based", "COUNT(*) FILTER (WHERE usage_recorded AND generation_ms IS NOT NULL AND generation_ms > 0)"},
+	{"inclusive_read_input_requests", "COUNT(*) FILTER (WHERE usage_recorded AND input_cache_scope = 'inclusive_read')"},
+	{"inclusive_read_write_input_requests", "COUNT(*) FILTER (WHERE usage_recorded AND input_cache_scope = 'inclusive_read_write')"},
+	{"exclusive_input_requests", "COUNT(*) FILTER (WHERE usage_recorded AND input_cache_scope = 'exclusive')"},
+	{"unknown_normalization_requests", "COUNT(*) FILTER (WHERE usage_recorded AND input_cache_scope IS NULL)"},
+	{"cost_sum", "SUM(CASE WHEN price_complete THEN (billed_input_tokens * COALESCE(price_input, 0) + COALESCE(output_tokens, 0) * COALESCE(price_output, 0) + COALESCE(cache_read_tokens, 0) * COALESCE(price_cache_read, 0) + COALESCE(cache_creation_tokens, 0) * COALESCE(price_cache_creation, 0)) / 1000000.0 END)"},
+	{"priced_requests", "COUNT(*) FILTER (WHERE price_complete)"},
+	{"unknown_price_requests", "COUNT(*) FILTER (WHERE usage_recorded AND price_provider IS NULL)"},
+	{"incomplete_price_requests", "COUNT(*) FILTER (WHERE usage_recorded AND price_provider IS NOT NULL AND NOT price_complete)"},
+	{"missing_usage_requests", "COUNT(*) FILTER (WHERE NOT usage_recorded)"},
 }
 
-func newAggState() *aggState { return &aggState{} }
+func aggColsSQL() string {
+	parts := make([]string, len(aggColumnDefs))
+	for i, d := range aggColumnDefs {
+		parts[i] = d.expr + " AS " + d.name
+	}
+	return strings.Join(parts, ",\n\t")
+}
 
-func (a *aggState) add(r statsRow, prices priceIndex) {
-	a.requests++
-	if r.status >= 400 || r.hasError {
-		a.failures++
+func aggColsPrefixed(prefix string) string {
+	parts := make([]string, len(aggColumnDefs))
+	for i, d := range aggColumnDefs {
+		parts[i] = prefix + "." + d.name
 	}
-	a.latencies = append(a.latencies, r.latencyMS)
+	return strings.Join(parts, ", ")
+}
 
-	var u usageJSON
-	usageOK := false
-	if r.usageRaw != "" {
-		if err := json.Unmarshal([]byte(r.usageRaw), &u); err == nil &&
-			u.InputTokens != nil && u.OutputTokens != nil {
-			usageOK = true
-		}
+// statsCTE renders the filtered, normalized per-row CTE shared by every
+// statistics query. placeholders in where start at $1.
+func statsCTE(where string) string {
+	usageNumber := func(key string) string {
+		return "CASE WHEN jsonb_typeof(usage->'" + key + "') = 'number' THEN (usage->>'" + key + "')::bigint END"
 	}
-	if usageOK {
-		a.usageRecorded++
-		a.inputSum += *u.InputTokens
-		a.outputSum += *u.OutputTokens
-		var cacheRead, cacheCreation int64
-		if u.CacheReadInputTokens != nil {
-			cacheRead = *u.CacheReadInputTokens
-		}
-		if u.CacheCreationInputTokens != nil {
-			cacheCreation = *u.CacheCreationInputTokens
-		}
-		a.cacheReadSum += cacheRead
-		if price, ok := prices.lookup(r.providerTag, r.providerType, r.model, r.servedModel); ok {
-			cost, ok := EstimateCostUSD(UsageTokens{
-				Input: *u.InputTokens, Output: *u.OutputTokens,
-				CacheRead: cacheRead, CacheCreation: cacheCreation,
-			}, price)
-			if ok {
-				a.priced++
-				a.costSum += cost
-			} else {
-				a.incompletePrice++
-			}
-		} else {
-			a.unknownPrice++
-		}
-	} else {
-		a.usageMissing++
-		a.missingUsage++
-	}
+	return `WITH base AS (
+	SELECT
+		l.ts, l.id,
+		COALESCE(l.client_key_id, '') AS client_key_id,
+		COALESCE(l.provider_id, '') AS provider_id,
+		COALESCE(p.type, '') AS provider_type,
+		COALESCE(p.config->>'tag', '') AS provider_tag,
+		COALESCE(l.model, '') AS model,
+		COALESCE(l.served_model, '') AS served_model,
+		COALESCE(l.protocol, '') AS protocol,
+		l.status, l.latency_ms,
+		(l.error_redacted IS NOT NULL AND l.error_redacted <> '') AS has_error,
+		l.ttft_ms, l.generation_ms, l.error_class, l.tool_calls,
+		l.usage,
+		(l.usage ? 'input_tokens' AND l.usage ? 'output_tokens') AS usage_recorded,
+		l.cache_creation_tokens AS col_cache_creation,
+		l.reasoning_tokens AS col_reasoning,
+		l.web_search_requests AS col_web_search,
+		l.web_fetch_requests AS col_web_fetch,
+		l.usage_input_cache_scope AS col_input_cache_scope
+	FROM request_logs l
+	LEFT JOIN providers p ON p.id = l.provider_id` + where + `
+),
+prices AS (
+	SELECT k.provider_type, k.provider_tag, k.model, k.served_model,
+		price.provider AS price_provider,
+		price.input_usd_per_million AS price_input,
+		price.output_usd_per_million AS price_output,
+		price.cache_read_usd_per_million AS price_cache_read,
+		price.cache_creation_usd_per_million AS price_cache_creation
+	FROM (
+		SELECT DISTINCT provider_type, provider_tag, model, served_model FROM base
+	) k
+	LEFT JOIN LATERAL (
+		SELECT mp.provider, mp.input_usd_per_million, mp.output_usd_per_million,
+		       mp.cache_read_usd_per_million, mp.cache_creation_usd_per_million
+		FROM model_pricing mp
+		WHERE mp.model IN (NULLIF(k.served_model, ''), k.model)
+		  AND mp.provider IN (NULLIF(k.provider_tag, ''), NULLIF(k.provider_type, ''), '*')
+		ORDER BY
+			CASE
+				WHEN mp.provider = NULLIF(k.provider_tag, '') THEN 0
+				WHEN mp.provider = NULLIF(k.provider_type, '') THEN 1
+				ELSE 2
+			END,
+			CASE WHEN mp.model = NULLIF(k.served_model, '') THEN 0 ELSE 1 END,
+			mp.provider, mp.model
+		LIMIT 1
+	) price ON TRUE
+),
+norm AS (
+	SELECT base.*,
+		prices.price_provider, prices.price_input, prices.price_output,
+		prices.price_cache_read, prices.price_cache_creation,
+		CASE WHEN usage_recorded THEN COALESCE(` + usageNumber("input_tokens") + `, 0) END AS input_tokens,
+		CASE WHEN usage_recorded THEN COALESCE(` + usageNumber("output_tokens") + `, 0) END AS output_tokens,
+		CASE WHEN usage_recorded THEN COALESCE(` + usageNumber("cache_read_input_tokens") + `, 0) END AS cache_read_tokens,
+		COALESCE(col_cache_creation, ` + usageNumber("cache_creation_input_tokens") + `) AS cache_creation_tokens,
+		COALESCE(col_reasoning, ` + usageNumber("reasoning_tokens") + `) AS reasoning_tokens,
+		COALESCE(col_web_search, ` + usageNumber("web_search_requests") + `) AS web_search_requests,
+		COALESCE(col_web_fetch, ` + usageNumber("web_fetch_requests") + `) AS web_fetch_requests,
+		COALESCE(col_input_cache_scope, ` + inputCacheScopeSQL("base.provider_type") + `) AS input_cache_scope
+	FROM base
+	LEFT JOIN prices ON prices.provider_type = base.provider_type
+		AND prices.provider_tag = base.provider_tag
+		AND prices.model = base.model
+		AND prices.served_model = base.served_model
+),
+calc AS (
+	SELECT norm.*,
+		CASE WHEN usage_recorded AND input_cache_scope IN ('inclusive_read', 'inclusive_read_write')
+		     THEN GREATEST(input_tokens - cache_read_tokens
+		         - CASE WHEN input_cache_scope = 'inclusive_read_write' THEN COALESCE(cache_creation_tokens, 0) ELSE 0 END, 0)
+		     ELSE COALESCE(input_tokens, 0) END AS billed_input_tokens,
+		(usage_recorded
+		 AND price_provider IS NOT NULL
+		 AND (COALESCE(input_tokens, 0) = 0 OR price_input IS NOT NULL)
+		 AND (COALESCE(output_tokens, 0) = 0 OR price_output IS NOT NULL)
+		 AND (COALESCE(cache_read_tokens, 0) = 0 OR price_cache_read IS NOT NULL)
+		 AND (COALESCE(cache_creation_tokens, 0) = 0 OR price_cache_creation IS NOT NULL)
+		 AND (input_cache_scope IS NOT NULL OR (COALESCE(cache_read_tokens, 0) = 0 AND COALESCE(cache_creation_tokens, 0) = 0))
+		) AS price_complete
+	FROM norm
+)`
+}
 
-	if r.cacheCreated != nil {
-		a.cacheCreationRecorded++
-		a.cacheCreationSum += *r.cacheCreated
-	} else {
-		a.cacheCreationMissing++
-	}
-	if r.reasoning != nil {
-		a.reasoningRecorded++
-		a.reasoningSum += *r.reasoning
-	} else {
-		a.reasoningMissing++
-	}
-	if r.webSearch != nil {
-		a.webSearchRecorded++
-		a.webSearchSum += *r.webSearch
-	} else {
-		a.webSearchMissing++
-	}
-	if r.webFetch != nil {
-		a.webFetchRecorded++
-		a.webFetchSum += *r.webFetch
-	} else {
-		a.webFetchMissing++
-	}
-	if r.toolCalls != nil {
-		a.toolCallsRecorded++
-		a.toolCallsSum += *r.toolCalls
-		if *r.toolCalls > 0 {
-			a.reqWithClientTools++
-		}
-	} else {
-		a.toolCallsMissing++
-	}
-	if (r.webSearch != nil && *r.webSearch > 0) || (r.webFetch != nil && *r.webFetch > 0) {
-		a.reqWithWebTools++
-	}
+type aggScan struct {
+	requests                        int64
+	failures                        int64
+	usageRecorded                   int64
+	usageMissing                    int64
+	inputTokensSum                  sql.NullInt64
+	outputTokensSum                 sql.NullInt64
+	cacheReadTokensSum              sql.NullInt64
+	cacheCreationRecorded           int64
+	cacheCreationSum                sql.NullInt64
+	reasoningRecorded               int64
+	reasoningSum                    sql.NullInt64
+	webSearchRecorded               int64
+	webSearchSum                    sql.NullInt64
+	webFetchRecorded                int64
+	webFetchSum                     sql.NullInt64
+	toolCallsRecorded               int64
+	toolCallsSum                    sql.NullInt64
+	reqWithClientTools              int64
+	reqWithWebTools                 int64
+	ttftRecorded                    int64
+	ttftP50                         sql.NullInt64
+	ttftP95                         sql.NullInt64
+	latencyP50                      sql.NullInt64
+	latencyP95                      sql.NullInt64
+	generationRecorded              int64
+	generationP50                   sql.NullInt64
+	generationP95                   sql.NullInt64
+	genOutputSum                    sql.NullInt64
+	genMSSum                        sql.NullInt64
+	genBased                        int64
+	inclusiveReadInputRequests      int64
+	inclusiveReadWriteInputRequests int64
+	exclusiveInputRequests          int64
+	unknownNormalizationRequests    int64
+	costSum                         sql.NullFloat64
+	pricedRequests                  int64
+	unknownPriceRequests            int64
+	incompletePriceRequests         int64
+	missingUsageRequests            int64
+}
 
-	if r.ttftMS != nil {
-		a.ttfts = append(a.ttfts, *r.ttftMS)
-	} else {
-		a.ttftMissing++
-	}
-	if r.generationMS != nil {
-		a.genMS = append(a.genMS, *r.generationMS)
-		if *r.generationMS > 0 && usageOK {
-			a.genOutputSum += *u.OutputTokens
-			a.genMSSum += *r.generationMS
-			a.genBased++
-		}
-	} else {
-		a.genMissing++
+// dest returns scan targets in aggColumnDefs order.
+func (a *aggScan) dest() []any {
+	return []any{
+		&a.requests, &a.failures, &a.usageRecorded, &a.usageMissing,
+		&a.inputTokensSum, &a.outputTokensSum, &a.cacheReadTokensSum,
+		&a.cacheCreationRecorded, &a.cacheCreationSum,
+		&a.reasoningRecorded, &a.reasoningSum,
+		&a.webSearchRecorded, &a.webSearchSum,
+		&a.webFetchRecorded, &a.webFetchSum,
+		&a.toolCallsRecorded, &a.toolCallsSum,
+		&a.reqWithClientTools, &a.reqWithWebTools,
+		&a.ttftRecorded, &a.ttftP50, &a.ttftP95,
+		&a.latencyP50, &a.latencyP95,
+		&a.generationRecorded, &a.generationP50, &a.generationP95,
+		&a.genOutputSum, &a.genMSSum, &a.genBased,
+		&a.inclusiveReadInputRequests, &a.inclusiveReadWriteInputRequests,
+		&a.exclusiveInputRequests, &a.unknownNormalizationRequests,
+		&a.costSum, &a.pricedRequests, &a.unknownPriceRequests,
+		&a.incompletePriceRequests, &a.missingUsageRequests,
 	}
 }
 
-func int64SumPtr(sum, recorded int64) *int64 {
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAgg(rs rowScanner, prefix, suffix []any) (aggScan, error) {
+	var a aggScan
+	dest := make([]any, 0, len(prefix)+len(aggColumnDefs)+len(suffix))
+	dest = append(dest, prefix...)
+	dest = append(dest, a.dest()...)
+	dest = append(dest, suffix...)
+	if err := rs.Scan(dest...); err != nil {
+		return aggScan{}, err
+	}
+	return a, nil
+}
+
+func sumPtr(v sql.NullInt64, recorded int64) *int64 {
 	if recorded == 0 {
 		return nil
 	}
-	v := sum
-	return &v
+	out := int64(0)
+	if v.Valid {
+		out = v.Int64
+	}
+	return &out
 }
 
-// nearestRank computes the p-th percentile with the nearest-rank method
-// (rank = ceil(p/100 * n)), returning nil when there are no samples.
-func nearestRank(sorted []int64, p float64) *int64 {
-	n := len(sorted)
-	if n == 0 {
+func nullIntPtr(v sql.NullInt64) *int64 {
+	if !v.Valid {
 		return nil
 	}
-	rank := int(math.Ceil(p / 100 * float64(n)))
-	if rank < 1 {
-		rank = 1
-	}
-	if rank > n {
-		rank = n
-	}
-	v := sorted[rank-1]
-	return &v
+	out := v.Int64
+	return &out
 }
 
-func durationStats(samples []int64, missing int64) StatsDuration {
-	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-	return StatsDuration{
-		P50:      nearestRank(samples, 50),
-		P95:      nearestRank(samples, 95),
-		Recorded: int64(len(samples)),
-		Missing:  missing,
-	}
-}
-
-func (a *aggState) result() StatsAggregate {
+func (a *aggScan) aggregate() StatsAggregate {
 	out := StatsAggregate{
 		Requests: a.requests,
 		Failures: a.failures,
@@ -351,55 +411,68 @@ func (a *aggState) result() StatsAggregate {
 			return &v
 		}(),
 		Tokens: StatsTokens{
-			InputTokens:           int64SumPtr(a.inputSum, a.usageRecorded),
-			OutputTokens:          int64SumPtr(a.outputSum, a.usageRecorded),
-			CacheReadTokens:       int64SumPtr(a.cacheReadSum, a.usageRecorded),
-			CacheCreationTokens:   int64SumPtr(a.cacheCreationSum, a.cacheCreationRecorded),
-			ReasoningTokens:       int64SumPtr(a.reasoningSum, a.reasoningRecorded),
-			WebSearchRequests:     int64SumPtr(a.webSearchSum, a.webSearchRecorded),
-			WebFetchRequests:      int64SumPtr(a.webFetchSum, a.webFetchRecorded),
+			InputTokens:           sumPtr(a.inputTokensSum, a.usageRecorded),
+			OutputTokens:          sumPtr(a.outputTokensSum, a.usageRecorded),
+			CacheReadTokens:       sumPtr(a.cacheReadTokensSum, a.usageRecorded),
+			CacheCreationTokens:   sumPtr(a.cacheCreationSum, a.cacheCreationRecorded),
+			ReasoningTokens:       sumPtr(a.reasoningSum, a.reasoningRecorded),
+			WebSearchRequests:     sumPtr(a.webSearchSum, a.webSearchRecorded),
+			WebFetchRequests:      sumPtr(a.webFetchSum, a.webFetchRecorded),
 			UsageRecorded:         a.usageRecorded,
 			UsageMissing:          a.usageMissing,
 			CacheCreationRecorded: a.cacheCreationRecorded,
-			CacheCreationMissing:  a.cacheCreationMissing,
+			CacheCreationMissing:  a.requests - a.cacheCreationRecorded,
 			ReasoningRecorded:     a.reasoningRecorded,
-			ReasoningMissing:      a.reasoningMissing,
+			ReasoningMissing:      a.requests - a.reasoningRecorded,
 			WebSearchRecorded:     a.webSearchRecorded,
-			WebSearchMissing:      a.webSearchMissing,
+			WebSearchMissing:      a.requests - a.webSearchRecorded,
 			WebFetchRecorded:      a.webFetchRecorded,
-			WebFetchMissing:       a.webFetchMissing,
+			WebFetchMissing:       a.requests - a.webFetchRecorded,
 		},
 		Cost: StatsCost{
-			Currency:                "USD",
-			IsEstimate:              true,
-			Basis:                   "current_price_table",
-			PricedRequests:          a.priced,
-			UnknownPriceRequests:    a.unknownPrice,
-			IncompletePriceRequests: a.incompletePrice,
-			MissingUsageRequests:    a.missingUsage,
+			Currency:                        "USD",
+			IsEstimate:                      true,
+			Basis:                           "current_price_table",
+			PricedRequests:                  a.pricedRequests,
+			UnknownPriceRequests:            a.unknownPriceRequests,
+			IncompletePriceRequests:         a.incompletePriceRequests,
+			MissingUsageRequests:            a.missingUsageRequests,
+			InclusiveReadInputRequests:      a.inclusiveReadInputRequests,
+			InclusiveReadWriteInputRequests: a.inclusiveReadWriteInputRequests,
+			ExclusiveInputRequests:          a.exclusiveInputRequests,
+			UnknownNormalizationRequests:    a.unknownNormalizationRequests,
 		},
-		TTFTMS:       durationStats(a.ttfts, a.ttftMissing),
-		LatencyMS:    durationStats(a.latencies, 0),
-		GenerationMS: durationStats(a.genMS, a.genMissing),
+		TTFTMS: StatsDuration{
+			P50: nullIntPtr(a.ttftP50), P95: nullIntPtr(a.ttftP95),
+			Recorded: a.ttftRecorded, Missing: a.requests - a.ttftRecorded,
+		},
+		LatencyMS: StatsDuration{
+			P50: nullIntPtr(a.latencyP50), P95: nullIntPtr(a.latencyP95),
+			Recorded: a.requests, Missing: 0,
+		},
+		GenerationMS: StatsDuration{
+			P50: nullIntPtr(a.generationP50), P95: nullIntPtr(a.generationP95),
+			Recorded: a.generationRecorded, Missing: a.requests - a.generationRecorded,
+		},
 		Throughput: StatsThroughput{
 			BasedOnRequests:  a.genBased,
 			ExcludedRequests: a.requests - a.genBased,
-			Basis:            "output_tokens_divided_by_generation_ms",
+			Basis:            "output_tokens_per_second_over_generation_time",
 		},
 		Tools: StatsTools{
-			ClientToolCalls:         int64SumPtr(a.toolCallsSum, a.toolCallsRecorded),
+			ClientToolCalls:         sumPtr(a.toolCallsSum, a.toolCallsRecorded),
 			ClientToolCallsRecorded: a.toolCallsRecorded,
-			ClientToolCallsMissing:  a.toolCallsMissing,
+			ClientToolCallsMissing:  a.requests - a.toolCallsRecorded,
 			RequestsWithClientTools: a.reqWithClientTools,
 			RequestsWithWebTools:    a.reqWithWebTools,
 		},
 	}
-	if a.priced > 0 {
-		v := a.costSum
+	if a.pricedRequests > 0 && a.costSum.Valid {
+		v := a.costSum.Float64
 		out.Cost.EstimatedUSD = &v
 	}
-	if a.genBased > 0 && a.genMSSum > 0 {
-		v := float64(a.genOutputSum) / (float64(a.genMSSum) / 1000)
+	if a.genBased > 0 && a.genMSSum.Valid && a.genMSSum.Int64 > 0 && a.genOutputSum.Valid {
+		v := float64(a.genOutputSum.Int64) / (float64(a.genMSSum.Int64) / 1000)
 		out.Throughput.OutputTokensPerSecond = &v
 	}
 	return out
@@ -407,20 +480,21 @@ func (a *aggState) result() StatsAggregate {
 
 // QueryStats returns totals, UTC-aligned time buckets and breakdowns for the
 // filter. since/until are inclusive unix seconds and must be set; bucket is
-// "hour" or "day"; limit/offset paginate each breakdown list.
+// "hour" or "day"; limit/offset paginate each breakdown list. The range is
+// bounded to MaxStatsBuckets buckets.
 func (s *Store) QueryStats(ctx context.Context, f RequestLogFilter, bucket string, limit, offset int) (StatsResult, error) {
 	if f.Since <= 0 || f.Until <= 0 || f.Since > f.Until {
 		return StatsResult{}, fmt.Errorf("storage: stats needs since <= until (unix seconds): %w", ErrInvalid)
 	}
-	var bucketSeconds int64
-	switch bucket {
-	case "", StatsBucketHour:
+	if bucket == "" {
 		bucket = StatsBucketHour
-		bucketSeconds = 3600
-	case StatsBucketDay:
-		bucketSeconds = 86400
-	default:
+	}
+	bucketSeconds, ok := StatsBucketWidth(bucket)
+	if !ok {
 		return StatsResult{}, fmt.Errorf("storage: unknown stats bucket %q: %w", bucket, ErrInvalid)
+	}
+	if (f.Until-f.Since)/bucketSeconds+1 > MaxStatsBuckets {
+		return StatsResult{}, fmt.Errorf("storage: stats range exceeds %d buckets: %w", MaxStatsBuckets, ErrInvalid)
 	}
 	if limit <= 0 {
 		limit = 100
@@ -432,171 +506,135 @@ func (s *Store) QueryStats(ctx context.Context, f RequestLogFilter, bucket strin
 		offset = 0
 	}
 
-	where, args := f.whereClause()
-	const statsSelect = `SELECT EXTRACT(EPOCH FROM l.ts)::bigint,
-		COALESCE(l.client_key_id, ''), COALESCE(l.provider_id, ''),
-		COALESCE(p.type, ''), COALESCE(p.config->>'tag', ''),
-		COALESCE(l.model, ''), COALESCE(l.served_model, ''), COALESCE(l.protocol, ''),
-		l.status, l.latency_ms,
-		(l.error_redacted IS NOT NULL AND l.error_redacted <> ''),
-		l.ttft_ms, l.generation_ms, l.stop_reason, l.error_class, l.usage,
-		l.cache_creation_tokens, l.reasoning_tokens,
-		l.web_search_requests, l.web_fetch_requests, l.tool_calls
-		FROM request_logs l LEFT JOIN providers p ON p.id = l.provider_id`
-	const statsOrder = ` ORDER BY l.ts ASC, l.id ASC`
-	q := statsSelect + where + statsOrder //nolint:gosec // where is built from fixed literals only
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	where, filterArgs := f.whereClause()
+	cte := statsCTE(where)
+	out := StatsResult{
+		Since:   f.Since,
+		Until:   f.Until,
+		Bucket:  bucket,
+		Limit:   limit,
+		Offset:  offset,
+		Buckets: make([]StatsBucket, 0),
+		Breakdowns: StatsBreakdowns{
+			Models:       StatsBreakdownSection{Entries: []StatsBreakdownEntry{}},
+			Providers:    StatsBreakdownSection{Entries: []StatsBreakdownEntry{}},
+			Keys:         StatsBreakdownSection{Entries: []StatsBreakdownEntry{}},
+			Protocols:    StatsBreakdownSection{Entries: []StatsBreakdownEntry{}},
+			ErrorClasses: StatsBreakdownSection{Entries: []StatsBreakdownEntry{}},
+		},
+	}
+
+	// Materialize the normalized range once in a session temp table inside a
+	// transaction, so totals, buckets and the five breakdowns share one scan
+	// of request_logs without pulling the range into process memory.
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return StatsResult{}, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer func() { _ = tx.Rollback() }()
+	createQ := "CREATE TEMP TABLE stats_calc ON COMMIT DROP AS " + cte + " SELECT * FROM calc" //nolint:gosec // cte is built from fixed literals and placeholders
+	if _, err := tx.ExecContext(ctx, createQ, filterArgs...); err != nil {
+		return StatsResult{}, err
+	}
 
-	var scanned []statsRow
-	for rows.Next() {
-		var r statsRow
-		var ttft, gen, cacheCreation, reasoning, webSearch, webFetch, toolCalls sql.NullInt64
-		var stopReason, errorClass sql.NullString
-		var usage string
-		if err := rows.Scan(&r.ts, &r.clientKeyID, &r.providerID,
-			&r.providerType, &r.providerTag, &r.model, &r.servedModel, &r.protocol,
-			&r.status, &r.latencyMS, &r.hasError,
-			&ttft, &gen, &stopReason, &errorClass, &usage,
-			&cacheCreation, &reasoning, &webSearch, &webFetch, &toolCalls); err != nil {
+	// Totals.
+	totalsQ := "SELECT " + aggColsSQL() + " FROM stats_calc"
+	var totalsScan aggScan
+	totalsDest := totalsScan.dest()
+	if err := tx.QueryRowContext(ctx, totalsQ).Scan(totalsDest...); err != nil {
+		return StatsResult{}, err
+	}
+	out.Totals = totalsScan.aggregate()
+
+	// Buckets.
+	bucketExpr := "(floor(EXTRACT(EPOCH FROM ts)::double precision / $1::bigint)::bigint * $1::bigint)"
+	bucketsQ := "SELECT " + bucketExpr + " AS bucket_start, " + aggColsSQL() + " FROM stats_calc GROUP BY bucket_start ORDER BY bucket_start ASC" //nolint:gosec // fixed literals and placeholders
+	brows, err := tx.QueryContext(ctx, bucketsQ, bucketSeconds)
+	if err != nil {
+		return StatsResult{}, err
+	}
+	for brows.Next() {
+		var start int64
+		a, err := scanAgg(brows, []any{&start}, nil)
+		if err != nil {
+			_ = brows.Close()
 			return StatsResult{}, err
 		}
-		r.ttftMS = nullInt64Ptr(ttft)
-		r.generationMS = nullInt64Ptr(gen)
-		r.stopReason = nullStringPtr(stopReason)
-		r.errorClass = nullStringPtr(errorClass)
-		r.usageRaw = usage
-		r.cacheCreated = nullInt64Ptr(cacheCreation)
-		r.reasoning = nullInt64Ptr(reasoning)
-		r.webSearch = nullInt64Ptr(webSearch)
-		r.webFetch = nullInt64Ptr(webFetch)
-		r.toolCalls = nullInt64Ptr(toolCalls)
-		scanned = append(scanned, r)
+		out.Buckets = append(out.Buckets, StatsBucket{
+			Start: start, End: start + bucketSeconds, StatsAggregate: a.aggregate(),
+		})
 	}
-	if err := rows.Err(); err != nil {
+	if err := brows.Err(); err != nil {
+		_ = brows.Close()
 		return StatsResult{}, err
 	}
+	_ = brows.Close()
 
-	prices, err := s.ListModelPricing(ctx)
-	if err != nil {
+	type dim struct {
+		keyExpr string
+		extra   string
+		assign  func(*StatsBreakdownSection)
+	}
+	dims := []dim{
+		{"model", "", func(sec *StatsBreakdownSection) { out.Breakdowns.Models = *sec }},
+		{"provider_id", "", func(sec *StatsBreakdownSection) { out.Breakdowns.Providers = *sec }},
+		{"client_key_id", "", func(sec *StatsBreakdownSection) { out.Breakdowns.Keys = *sec }},
+		{"protocol", "", func(sec *StatsBreakdownSection) { out.Breakdowns.Protocols = *sec }},
+		{"error_class", "WHERE status >= 400 OR has_error OR error_class IS NOT NULL", func(sec *StatsBreakdownSection) { out.Breakdowns.ErrorClasses = *sec }},
+	}
+	for _, d := range dims {
+		sec, err := queryBreakdown(ctx, tx, d.keyExpr, d.extra, limit, offset)
+		if err != nil {
+			return StatsResult{}, err
+		}
+		d.assign(&sec)
+	}
+	if err := tx.Commit(); err != nil {
 		return StatsResult{}, err
 	}
-	out := aggregateStats(scanned, newPriceIndex(prices), bucket, bucketSeconds, limit, offset)
-	out.Since = f.Since
-	out.Until = f.Until
-	out.Limit = limit
-	out.Offset = offset
 	return out, nil
 }
 
-func aggregateStats(rows []statsRow, prices priceIndex, bucket string, bucketSeconds int64, limit, offset int) StatsResult {
-	totals := newAggState()
-	byBucket := map[int64]*aggState{}
-	byModel := map[string]*aggState{}
-	byProvider := map[string]*aggState{}
-	byKey := map[string]*aggState{}
-	byProtocol := map[string]*aggState{}
-	byErrorClass := map[string]*aggState{}
-
-	state := func(m map[string]*aggState, key string) *aggState {
-		a := m[key]
-		if a == nil {
-			a = newAggState()
-			m[key] = a
+func queryBreakdown(ctx context.Context, tx *sql.Tx, keyExpr, extraWhere string, limit, offset int) (StatsBreakdownSection, error) {
+	inner := "SELECT " + keyExpr + " AS key, " + aggColsSQL() + " FROM stats_calc " + extraWhere + " GROUP BY " + keyExpr
+	q := "SELECT g.key, " + aggColsPrefixed("g") + ", COUNT(*) OVER () AS total_entries FROM (" + inner + ") g ORDER BY g.requests DESC, COALESCE(g.key, '') ASC, g.key ASC NULLS FIRST LIMIT $1 OFFSET $2" //nolint:gosec // fixed literals and placeholders
+	rows, err := tx.QueryContext(ctx, q, limit, offset)
+	if err != nil {
+		return StatsBreakdownSection{}, err
+	}
+	sec := StatsBreakdownSection{Entries: make([]StatsBreakdownEntry, 0), Total: 0}
+	gotTotal := false
+	for rows.Next() {
+		var key sql.NullString
+		var totalEntries int64
+		a, err := scanAgg(rows, []any{&key}, []any{&totalEntries})
+		if err != nil {
+			_ = rows.Close()
+			return StatsBreakdownSection{}, err
 		}
-		return a
-	}
-
-	for _, r := range rows {
-		totals.add(r, prices)
-		bStart := r.ts / bucketSeconds
-		if r.ts < 0 && r.ts%bucketSeconds != 0 {
-			bStart--
-		}
-		bStart *= bucketSeconds
-		if _, ok := byBucket[bStart]; !ok {
-			byBucket[bStart] = newAggState()
-		}
-		byBucket[bStart].add(r, prices)
-		state(byModel, r.model).add(r, prices)
-		state(byProvider, r.providerID).add(r, prices)
-		state(byKey, r.clientKeyID).add(r, prices)
-		state(byProtocol, r.protocol).add(r, prices)
-		if r.status >= 400 || r.hasError || r.errorClass != nil {
-			key := ""
-			if r.errorClass != nil {
-				key = *r.errorClass
-			}
-			state(byErrorClass, key).add(r, prices)
-		}
-	}
-
-	out := StatsResult{
-		Bucket:  bucket,
-		Totals:  totals.result(),
-		Buckets: make([]StatsBucket, 0, len(byBucket)),
-		Breakdowns: StatsBreakdowns{
-			Models:       breakdownSection(byModel, limit, offset),
-			Providers:    breakdownSection(byProvider, limit, offset),
-			Keys:         breakdownSection(byKey, limit, offset),
-			Protocols:    breakdownSection(byProtocol, limit, offset),
-			ErrorClasses: breakdownSection(byErrorClass, limit, offset),
-		},
-	}
-	starts := make([]int64, 0, len(byBucket))
-	for start := range byBucket {
-		starts = append(starts, start)
-	}
-	sort.Slice(starts, func(i, j int) bool { return starts[i] < starts[j] })
-	for _, start := range starts {
-		out.Buckets = append(out.Buckets, StatsBucket{
-			Start:          start,
-			End:            start + bucketSeconds,
-			StatsAggregate: byBucket[start].result(),
-		})
-	}
-	return out
-}
-
-func breakdownSection(m map[string]*aggState, limit, offset int) StatsBreakdownSection {
-	type entry struct {
-		key   string
-		state *aggState
-	}
-	list := make([]entry, 0, len(m))
-	for k, v := range m {
-		list = append(list, entry{key: k, state: v})
-	}
-	sort.Slice(list, func(i, j int) bool {
-		ri, rj := list[i].state.requests, list[j].state.requests
-		if ri != rj {
-			return ri > rj
-		}
-		return list[i].key < list[j].key
-	})
-	total := len(list)
-	if offset > total {
-		offset = total
-	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	page := list[offset:end]
-	entries := make([]StatsBreakdownEntry, 0, len(page))
-	for _, e := range page {
 		var keyPtr *string
-		if e.key != "" {
-			k := e.key
+		if key.Valid && key.String != "" {
+			k := key.String
 			keyPtr = &k
 		}
-		entries = append(entries, StatsBreakdownEntry{
-			Key:            keyPtr,
-			StatsAggregate: e.state.result(),
-		})
+		sec.Entries = append(sec.Entries, StatsBreakdownEntry{Key: keyPtr, StatsAggregate: a.aggregate()})
+		if !gotTotal {
+			sec.Total = int(totalEntries)
+			gotTotal = true
+		}
 	}
-	return StatsBreakdownSection{Entries: entries, Total: total}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return StatsBreakdownSection{}, err
+	}
+	_ = rows.Close()
+	if !gotTotal && offset > 0 {
+		countQ := "SELECT COUNT(*) FROM (SELECT 1 FROM stats_calc " + extraWhere + " GROUP BY " + keyExpr + ") g"
+		var total int
+		if err := tx.QueryRowContext(ctx, countQ).Scan(&total); err != nil {
+			return StatsBreakdownSection{}, err
+		}
+		sec.Total = total
+	}
+	return sec, nil
 }

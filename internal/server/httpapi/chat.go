@@ -223,6 +223,9 @@ func (a *api) streamChat(w http.ResponseWriter, r *http.Request, keyID string, r
 	// breaker the client's own departure had nothing to do with.
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
+		if meta := metaFromCtx(ctx); meta != nil {
+			meta.abandoned = true
+		}
 	} else if out.startErr == nil {
 		// Mid-stream outcome correction (4a): dispatch success was reported at
 		// ExecuteStream; a stream that failed mid-stream still counts as a

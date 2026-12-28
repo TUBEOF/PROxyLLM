@@ -5,6 +5,7 @@
 package webui
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -55,27 +56,30 @@ func (a *AdminAPI) getStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid bucket (hour|day)")
 		return
 	}
-	limit, err := atoiDefault(q.Get("limit"), 100)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid limit")
+	width, ok := storage.StatsBucketWidth(bucket)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid bucket (hour|day)")
 		return
 	}
-	if limit < 0 {
-		limit = 0
+	if (until-since)/width+1 > storage.MaxStatsBuckets {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("range exceeds %d %s buckets; narrow the range or use day buckets", storage.MaxStatsBuckets, bucket))
+		return
+	}
+	limit, err := atoiDefault(q.Get("limit"), 100)
+	if err != nil || limit < 1 {
+		writeError(w, http.StatusBadRequest, "invalid limit")
+		return
 	}
 	if limit > 500 {
 		limit = 500
 	}
 	offset, err := atoiDefault(q.Get("offset"), 0)
-	if err != nil {
+	if err != nil || offset < 0 {
 		writeError(w, http.StatusBadRequest, "invalid offset")
 		return
 	}
-	if offset < 0 {
-		offset = 0
-	}
 	status, err := atoiDefault(q.Get("status"), 0)
-	if err != nil {
+	if err != nil || status < 0 {
 		writeError(w, http.StatusBadRequest, "invalid status")
 		return
 	}

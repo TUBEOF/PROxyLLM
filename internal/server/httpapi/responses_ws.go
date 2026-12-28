@@ -215,10 +215,14 @@ func (a *api) serveWSResponse(ctx context.Context, wc *wsConn, r *http.Request, 
 	var errMsg string
 	if streamErr != nil {
 		errMsg = redactUpstreamMessage(streamErr.Message)
+		execTrace.StreamFailed(lastProvider(execTrace), errMsg)
 	}
 	status := http.StatusOK
 	if gone, abandoned := abandonmentStatus(ctx); abandoned {
 		status = gone
+		if meta := metaFromCtx(ctx); meta != nil {
+			meta.abandoned = true
+		}
 	} else {
 		a.executor.ReportStreamOutcome(lastProvider(execTrace), streamErr)
 	}
