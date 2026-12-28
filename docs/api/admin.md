@@ -282,7 +282,11 @@ side effect of the idle-window refresh, not a bug.
 
 The keys the console and the runtime read are documented once in
 [configuration](../configuration.md#database-overrides-layer-4) — that page
-is their home, this one only describes the API that writes them.
+is their home, this one only describes the API that writes them. Model row
+writes refresh the generated Claude-compatible aliases without a restart
+(`PUT`/`DELETE /models/{id...}`, `POST /model-sync/run`, and the scheduled
+sync); `claude_aliases_all_clients` is read per catalog request, so its
+settings write applies to the next `/v1/models` or `/v1/model_catalog` call.
 
 ## Provider config validation
 

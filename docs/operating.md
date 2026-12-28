@@ -182,7 +182,18 @@ over the implicit route a model row provides.
 map a Claude Code setup needs, since its auxiliary requests fire under
 versioned IDs pinned by its own releases. A key is either an exact name or a
 `*` pattern; an exact entry wins, and among patterns the most literal one
-does.
+does. Every routable model without a Claude-compatible exact alias also gets
+a generated `claude-<model>` alias that appears in Claude Code's model
+discovery and routes through the same alias path; explicit exact aliases win
+over generated ones, and generated ones win over wildcard patterns (the exact
+naming and collision rule is in
+[ADR-023](adr/ADR-023-dynamic-model-discovery.md)).
+
+The **show Claude aliases to all clients** switch below the alias editor
+(setting `claude_aliases_all_clients`, default off) lists the configured
+Claude-compatible aliases and generated aliases as extra entries in
+`/v1/models` and the Codex catalog for every client, alongside the native
+names. When off, only Claude Code's discovery view sees them.
 
 The **strategy** decides how several accounts in one chain share load:
 round-robin rotates per request, fill-first stays on the first entry until

@@ -97,13 +97,23 @@ never `null`; an empty store answers an empty array.
 ```
 
 **One path, two shapes:** when the request carries an `anthropic-version`
-header, this same path answers the Anthropic discovery shape instead — see
+header or the Claude Code view `User-Agent` (`claude-code/<version>`), this
+same path answers the Anthropic discovery shape instead — see
 [the Anthropic page](anthropic.md#get-v1models). A client that sets that
-header by habit (some SDK configurations do) gets the other shape.
+header by habit (some SDK configurations do) gets the other shape but, without
+the Claude Code `User-Agent`, still receives the native entries.
 
 A model that is not in this list can still route: a model row is what makes
 a name known, and rows are created by the model sync or by hand in the
 console.
+
+By default this list stays native: the Claude Code view (its
+`claude-code/<version>` `User-Agent`) and the configured/generated
+Claude-compatible aliases are only added to `/v1/models` for Claude Code.
+With `claude_aliases_all_clients=1`
+([configuration](../configuration.md#database-overrides-layer-4)) every
+client receives those alias entries as additional `data[]` entries alongside
+the native names, and `/v1/model_catalog` gains them too; off is the default.
 
 ## `GET /v1/model_catalog`
 
@@ -144,3 +154,9 @@ Point Codex at it with `model_catalog_url` in the provider block **and**
 `client_version` query parameter. The installer writes both. The field set is
 recorded with its codex-rs source in
 [the research note](../research/codex-model-catalog.md).
+
+The catalog lists the native model rows by default. With
+`claude_aliases_all_clients=1` it also carries the configured
+Claude-compatible aliases and generated Claude aliases as additional entries
+(duplicates of their target row's fields, with `slug` set to the alias and
+`display_name`/`description` naming the alias), ordered by slug ascending.

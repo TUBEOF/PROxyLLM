@@ -84,6 +84,11 @@ type Router struct {
 	// they are the only routing input no WebUI page writes.
 	mu    sync.RWMutex
 	rules []Rule
+	// claudeModelIDs are the models-table row IDs the generated
+	// Claude-compatible aliases are derived from (ADR-023). Updated with the
+	// alias map: SetAliases and SetClaudeModels both recompute the map.
+	claudeModelIDs   []string
+	generatedAliases map[string]string
 	// rrCounters holds one atomic counter per rule, keyed by rule id. A
 	// sync.Map rather than a map+mutex: rotation is per request, and the
 	// counter is the only mutable state the resolve path touches.
@@ -169,6 +174,7 @@ func NewRouter(cfg Config, opts ...Option) *Router {
 	for _, opt := range opts {
 		opt(r)
 	}
+	r.generatedAliases = GeneratedClaudeAliases(nil, cfg.Aliases)
 	return r
 }
 
@@ -189,6 +195,90 @@ func (r *Router) SetAliases(aliases map[string]string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cfg.Aliases = aliases
+	r.generatedAliases = GeneratedClaudeAliases(r.claudeModelIDs, aliases)
+}
+
+// SetClaudeModels replaces the models-table row IDs the generated
+// Claude-compatible aliases are derived from and recomputes that map
+// (ADR-023). The caller keeps ownership of its input slice.
+func (r *Router) SetClaudeModels(modelIDs []string) {
+	ids := append([]string(nil), modelIDs...)
+	sort.Strings(ids)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.claudeModelIDs = ids
+	r.generatedAliases = GeneratedClaudeAliases(ids, r.cfg.Aliases)
+}
+
+// Aliases returns a snapshot of the explicit alias table (exact and wildcard
+// keys). The catalog reads it to advertise the operator's Claude-compatible
+// aliases (ADR-023).
+func (r *Router) Aliases() map[string]string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]string, len(r.cfg.Aliases))
+	for k, v := range r.cfg.Aliases {
+		out[k] = v
+	}
+	return out
+}
+
+// GeneratedClaudeAliases returns a snapshot of the generated alias → model
+// ID map.
+func (r *Router) GeneratedClaudeAliases() map[string]string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]string, len(r.generatedAliases))
+	for k, v := range r.generatedAliases {
+		out[k] = v
+	}
+	return out
+}
+
+// ModelRoutable reports whether a model row is statically routable under the
+// same gates the resolver applies: an enabled matching rule wins over the
+// implicit row provider; a rule's chain expands exactly like expandChain
+// (credentialed exact account or credentialed accounts of a chain type); and
+// without a matching rule the row routes implicitly through its own provider
+// account. Credentialless accounts (abandoned OAuth drafts) are skipped, just
+// as the resolver skips them. The catalog uses it to skip advertising aliases
+// whose target can never route (ADR-023).
+func (r *Router) ModelRoutable(modelID, providerID string) bool {
+	if r == nil {
+		return false
+	}
+	rules, err := r.matchingRules(modelID)
+	if err == nil && len(rules) > 0 {
+		r.mu.RLock()
+		chain := append([]string(nil), rules[0].Chain...)
+		r.mu.RUnlock()
+		return r.chainRoutable(chain)
+	}
+	if providerID == "" {
+		return false
+	}
+	return r.chainRoutable([]string{providerID})
+}
+
+func (r *Router) chainRoutable(chain []string) bool {
+	for _, entry := range chain {
+		if p, ok := r.lookup(entry); ok {
+			if cp, credentialed := p.(provider.CredentialedProvider); credentialed && !cp.HasCredential() {
+				continue
+			}
+			return true
+		}
+		if accounts, _ := r.accountsOfType(entry); len(accounts) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // SetTagAliases atomically replaces the live additional-name map (the admin
@@ -302,6 +392,12 @@ func (r *Router) aliasTarget(model string) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if target, ok := r.cfg.Aliases[model]; ok {
+		return target, true
+	}
+	// Generated exact aliases outrank wildcard patterns: an operator's
+	// claude-* pattern must never redirect a generated alias away from its
+	// model, while an explicit exact alias still wins above (ADR-023).
+	if target, ok := r.generatedAliases[model]; ok {
 		return target, true
 	}
 	return wildcardAlias(model, r.cfg.Aliases)

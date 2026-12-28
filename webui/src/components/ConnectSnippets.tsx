@@ -124,8 +124,9 @@ api_key  = ${apiKey}`,
             ))}
           </select>
           <span className="hint">
-            The Claude Code picker only shows ids containing <code>claude</code> or <code>anthropic</code>; use a
-            routing alias such as <code>anthropic/{model.replace(/^.*\//, '')}</code> when it must appear there.
+            The Claude Code picker only shows ids containing <code>claude</code> or <code>anthropic</code>: the
+            proxy adds a generated <code>claude-…</code> alias for every routable model, and a routing alias such
+            as <code>anthropic/{model.replace(/^.*\//, '')}</code> you configure wins over it.
           </span>
         </label>
       )}

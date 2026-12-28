@@ -45,6 +45,11 @@ type Syncer struct {
 
 	// now is injectable for tests (state stamps).
 	now func() time.Time
+
+	// afterRun is called when a run finishes (success or failure: partial
+	// row writes may already have landed), so the server can refresh the
+	// generated Claude-compatible alias set (ADR-023).
+	afterRun func()
 }
 
 // New returns a Syncer over store + registry.
@@ -57,6 +62,9 @@ func New(store *storage.Store, reg provider.Registry, logger *slog.Logger) *Sync
 
 // SetNow overrides the clock (tests).
 func (s *Syncer) SetNow(now func() time.Time) { s.now = now }
+
+// SetAfterRun registers a callback invoked when Run returns.
+func (s *Syncer) SetAfterRun(fn func()) { s.afterRun = fn }
 
 // Run syncs every ModelLister provider once and persists the per-provider
 // summary into the model_sync_state KV. Individual provider failures are
@@ -77,6 +85,9 @@ func (s *Syncer) SetNow(now func() time.Time) { s.now = now }
 //     survive regardless (storage.DeleteModelsNotIn refuses non-synced
 //     origins by construction).
 func (s *Syncer) Run(ctx context.Context) (storage.ModelSyncState, error) {
+	if s.afterRun != nil {
+		defer s.afterRun()
+	}
 	state := storage.ModelSyncState{RanAt: s.now().Unix()}
 
 	// One tag lookup for the whole run: every account of a type shares the

@@ -47,14 +47,26 @@ under versioned model IDs pinned by their own releases; the alias setup for
 Claude Code is in [Claude Code with non-Claude
 models](cli-claude-code.md#model-names-aliases-and-wildcards).
 
+Every routable model row without a Claude-compatible exact alias also carries
+a generated exact alias (`claude-` plus the slug of the model ID, with a
+deterministic SHA-256 suffix on collision) derived from the model rows; model
+writes, provider deletes and model sync refresh it live. Resolution
+precedence is explicit exact alias, then generated exact alias, then wildcard
+pattern — a `claude-*` pattern never redirects a generated alias away from
+its model, and a key scoped to `claude-*` matches the generated aliases
+because key scope is checked against the typed name. Generated aliases are
+trace events like any other alias. The exact generation, collision and
+visibility rules are in [ADR-023](adr/ADR-023-dynamic-model-discovery.md).
+
 A request that matches nothing answers the reference's model-not-found 404,
 whose message names the model ([errors](api/errors.md#model-not-found-404)).
 
 ## Rule model (evaluation order)
 
-1. **Key scope** — the client key's allowed model patterns. A key with no
-   entry is unrestricted; a request outside its key's patterns is rejected
-   ([errors](api/errors.md#status-codes)).
+1. **Key scope** — the client key's allowed model patterns, checked against
+   the model name the client typed (so a scope of `claude-*` matches generated
+   Claude aliases). A key with no entry is unrestricted; a request outside its
+   key's patterns is rejected ([errors](api/errors.md#status-codes)).
 2. **Additional name** — a model ID whose prefix is one of a provider's
    additional names resolves to the provider's main prefix (`ax/glm-5.3` →
    `ollama-cloud/glm-5.3`) and continues exactly like it. The rewrite is a

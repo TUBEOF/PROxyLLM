@@ -49,7 +49,9 @@ material after the one display moment.
 
 Snippets are generated from `window.location.origin`, never a hard-coded host.
 Claude Code's id convention (an id containing `claude`/`anthropic` for its
-gateway picker) is stated as a note with the alias recipe, not enforced.
+gateway picker) is stated as a note: the proxy generates a `claude-…` alias
+for every routable model (ADR-023), and a configured routing alias wins over
+it; the snippet never rewrites the selected native model id.
 
 No token is rendered after the display-once moment; regeneration is linked,
 not shown. Colour, spacing and components come from `design/DESIGN.md` and
