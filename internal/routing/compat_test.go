@@ -172,6 +172,88 @@ func TestCompat_MaxTokensClamp(t *testing.T) {
 	}
 }
 
+// TestCompat_ReasoningBudgetFitsMaxTokens: reasoning tokens count toward the
+// output limit on every target the proxy speaks (Anthropic thinking tokens
+// count toward max_tokens; OpenAI max_completion_tokens/max_output_tokens
+// includes reasoning tokens). When the requested effort's documented budget
+// cannot fit beside the visible-output reserve, the effort drops to the
+// highest tier that fits; when no tier fits, the effort is cleared so the
+// target's own default applies. An effort that already fits is untouched and
+// untraced.
+func TestCompat_ReasoningBudgetFitsMaxTokens(t *testing.T) {
+	cases := []struct {
+		name       string
+		maxTokens  int
+		effort     string
+		wantEffort string
+		wantTrace  bool
+	}{
+		{name: "high fits 32000", maxTokens: 32000, effort: "high", wantEffort: "high"},
+		{name: "high kept at 10000", maxTokens: 10000, effort: "high", wantEffort: "high"},
+		{name: "high lowered at 8192", maxTokens: 8192, effort: "high", wantEffort: "medium", wantTrace: true},
+		{name: "high lowered to low at 4096", maxTokens: 4096, effort: "high", wantEffort: "low", wantTrace: true},
+		{name: "medium lowered at 5000", maxTokens: 5000, effort: "medium", wantEffort: "low", wantTrace: true},
+		{name: "minimal kept at 2048", maxTokens: 2048, effort: "minimal", wantEffort: "minimal"},
+		{name: "high lowered to minimal when minimal still leaves visible output", maxTokens: 1500, effort: "high", wantEffort: "minimal", wantTrace: true},
+		{name: "cleared when minimal leaves no visible token", maxTokens: 1024, effort: "high", wantEffort: "", wantTrace: true},
+		{name: "no max tokens leaves effort", maxTokens: 0, effort: "high", wantEffort: "high"},
+		{name: "none effort untouched", maxTokens: 1000, effort: "none", wantEffort: "none"},
+		{name: "xhigh fits 32000", maxTokens: 32000, effort: "xhigh", wantEffort: "xhigh"},
+		{name: "xhigh lowered at 8192", maxTokens: 8192, effort: "xhigh", wantEffort: "medium", wantTrace: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := ir.Request{Model: "m", MaxTokens: tc.maxTokens, ReasoningEffort: tc.effort}
+			out, trace, err := routing.ApplyCompat(compatWith(routing.ThinkingMapToEffort), req)
+			if err != nil {
+				t.Fatalf("ApplyCompat: %v", err)
+			}
+			if out.ReasoningEffort != tc.wantEffort {
+				t.Errorf("ReasoningEffort = %q, want %q", out.ReasoningEffort, tc.wantEffort)
+			}
+			if !tc.wantTrace {
+				if compatTraced(trace, "reasoning_effort", "") {
+					t.Errorf("fitting an already-fitting effort traced: %+v", trace.Events())
+				}
+				return
+			}
+			traced := false
+			for _, ev := range trace.Events() {
+				if ev.Type == routing.EventCompatPolicy && ev.From == "reasoning_effort" && ev.To == tc.wantEffort {
+					traced = true
+				}
+			}
+			if !traced {
+				t.Errorf("trace = %+v, want compat_policy reasoning_effort=%q", trace.Events(), tc.wantEffort)
+			}
+		})
+	}
+}
+
+// A configured target output clamp applies before the reasoning budget fit:
+// the clamped limit is what the effort has to fit into.
+func TestCompat_ClampThenFitReasoning(t *testing.T) {
+	out, trace, err := routing.ApplyCompat(routing.Compat{
+		ThinkingHandling: routing.ThinkingMapToEffort,
+		MaxTokensClamp:   8192,
+	}, ir.Request{Model: "m", MaxTokens: 32000, ReasoningEffort: "high"})
+	if err != nil {
+		t.Fatalf("ApplyCompat: %v", err)
+	}
+	if out.MaxTokens != 8192 {
+		t.Errorf("MaxTokens = %d, want 8192", out.MaxTokens)
+	}
+	if out.ReasoningEffort != "medium" {
+		t.Errorf("ReasoningEffort = %q, want medium (high's 8192 budget leaves no visible reserve under the 8192 clamp)", out.ReasoningEffort)
+	}
+	if !compatTraced(trace, "max_tokens_clamp", "8192") {
+		t.Errorf("trace = %+v, want max_tokens_clamp", trace.Events())
+	}
+	if !compatTraced(trace, "reasoning_effort", "medium") {
+		t.Errorf("trace = %+v, want reasoning_effort=medium", trace.Events())
+	}
+}
+
 // compatTraced reports whether trace carries a compat_policy event for
 // setting (value checked when non-empty).
 func compatTraced(trace *routing.Trace, setting, value string) bool {

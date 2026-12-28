@@ -739,7 +739,7 @@ func TestMessages_SuffixedModelAppliesBaseRowPolicy(t *testing.T) {
 
 	thinking := `{
 		"model": "glm-5.3-flash[1M]",
-		"max_tokens": 1024,
+		"max_tokens": 4096,
 		"thinking": {"type": "enabled", "budget_tokens": 2048},
 		"messages": [{"role": "user", "content": "hello"}]
 	}`
@@ -756,6 +756,82 @@ func TestMessages_SuffixedModelAppliesBaseRowPolicy(t *testing.T) {
 	}
 	if !strings.Contains(reqs[0].Body, `"reasoning_effort"`) {
 		t.Errorf("the base row's thinking capability must map the marker-bearing thinking request to a reasoning effort (the marker must not bypass the compat lookup): %s", reqs[0].Body)
+	}
+}
+
+// TestMessages_CapturedAutoModeBudgetFit covers the captured Claude Code
+// 2.1.358 auto-mode request (max_tokens 32000, adaptive thinking with
+// display updates, output_config effort high) on the cross-protocol path:
+// the row's configured output clamp caps max_tokens and the effort is fitted
+// to what the capped budget can hold beside the visible-output reserve, for
+// streaming and non-streaming requests alike. A small max_tokens leaves no
+// room for the high tier, so the proxy stops sending a reasoning effort the
+// output limit cannot hold.
+func TestMessages_CapturedAutoModeBudgetFit(t *testing.T) {
+	e := newEnvWithRules(t, routing.Rule{
+		MatchModel: "claude-sonnet-4-6",
+		Chain:      []string{"mock-main"},
+		Priority:   100,
+		Enabled:    true,
+	})
+	e.seedModelCaps(t, "claude-sonnet-4-6",
+		json.RawMessage(`{"streaming":true,"tools":true,"thinking":true}`),
+		json.RawMessage(`{"max_tokens_clamp":8192}`))
+
+	const captured = `{"model":"claude-sonnet-4-6","max_tokens":32000,` +
+		`"thinking":{"type":"adaptive","display":"updates"},` +
+		`"output_config":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}`
+
+	// Streaming and non-streaming of the same captured request.
+	e.mock.Enqueue(mockSSE(t, string(golden(t, "openai/chat-stream.sse"))))
+	streamReq := strings.Replace(captured, `"max_tokens":32000`, `"max_tokens":32000,"stream":true`, 1)
+	if status, body := e.postAnthropic(t, "/v1/messages", streamReq); status != http.StatusOK {
+		t.Fatalf("streaming status = %d, want 200 (%s)", status, body)
+	}
+	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
+	if status, body := e.postAnthropic(t, "/v1/messages", captured); status != http.StatusOK {
+		t.Fatalf("non-streaming status = %d, want 200 (%s)", status, body)
+	}
+
+	// A small max_tokens cannot hold high effort plus the full reserve, so
+	// the effort drops to the lowest positive tier that still leaves visible
+	// output (minimal 1024 inside 1500); at 1024 even minimal leaves no
+	// visible token, so the effort is cleared.
+	small := strings.Replace(captured, `"max_tokens":32000`, `"max_tokens":1500`, 1)
+	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
+	if status, body := e.postAnthropic(t, "/v1/messages", small); status != http.StatusOK {
+		t.Fatalf("small-budget status = %d, want 200 (%s)", status, body)
+	}
+	tiny := strings.Replace(captured, `"max_tokens":32000`, `"max_tokens":1024`, 1)
+	e.mock.Enqueue(mockJSON(t, http.StatusOK, string(golden(t, "openai/chat-response.json"))))
+	if status, body := e.postAnthropic(t, "/v1/messages", tiny); status != http.StatusOK {
+		t.Fatalf("tiny-budget status = %d, want 200 (%s)", status, body)
+	}
+
+	reqs := e.mock.Requests()
+	if len(reqs) != 4 {
+		t.Fatalf("upstream saw %d requests, want 4", len(reqs))
+	}
+	for i, want := range []map[string]any{
+		{"max_completion_tokens": float64(8192), "reasoning_effort": "medium"},
+		{"max_completion_tokens": float64(8192), "reasoning_effort": "medium"},
+		{"max_completion_tokens": float64(1500), "reasoning_effort": "minimal"},
+		{"max_completion_tokens": float64(1024)},
+	} {
+		var body map[string]any
+		if err := json.Unmarshal([]byte(reqs[i].Body), &body); err != nil {
+			t.Fatalf("request %d body not JSON: %v (%s)", i, err, reqs[i].Body)
+		}
+		for k, v := range want {
+			if body[k] != v {
+				t.Errorf("request %d %s = %v, want %v (body %s)", i, k, body[k], v, reqs[i].Body)
+			}
+		}
+		if _, ok := want["reasoning_effort"]; !ok {
+			if _, present := body["reasoning_effort"]; present {
+				t.Errorf("request %d still carries a reasoning_effort the 1500 budget cannot hold: %s", i, reqs[i].Body)
+			}
+		}
 	}
 }
 

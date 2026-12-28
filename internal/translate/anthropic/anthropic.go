@@ -170,21 +170,24 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 		case req.Thinking.Enabled:
 			budget = req.Thinking.BudgetTokens
 			if budget <= 0 {
-				budget = budgetFromEffort(req.ReasoningEffort)
+				budget = ir.BudgetFromEffort(req.ReasoningEffort)
 			}
 			if budget <= 0 {
 				budget = 2048
 			}
 		}
 	} else if req.ReasoningEffort != "" {
-		budget = budgetFromEffort(req.ReasoningEffort)
+		budget = ir.BudgetFromEffort(req.ReasoningEffort)
 	}
 	if budget > 0 {
-		// Anthropic requires budget_tokens < max_tokens.
-		if budget >= maxTokens {
-			budget = maxTokens - 1
+		// Anthropic requires budget_tokens >= 1024 and < max_tokens, and
+		// thinking tokens count toward max_tokens: keep the visible-output
+		// reserve and omit thinking when no legal budget fits instead of
+		// leaving the answer one token.
+		if limit := maxTokens - ir.VisibleOutputReserveTokens; budget > limit {
+			budget = limit
 		}
-		if budget > 0 {
+		if budget >= ir.MinThinkingBudgetTokens {
 			w.Thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
 		}
 	}
@@ -192,7 +195,71 @@ func (Codec) EncodeRequest(req ir.Request) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: encode request: %w", err)
 	}
-	return ir.MergePassthrough(raw, ir.PassthroughFor(req, "anthropic"))
+	passthrough := adjustOutputConfigEffort(ir.PassthroughFor(req, "anthropic"), req.ReasoningEffort)
+	return ir.MergePassthrough(raw, passthrough)
+}
+
+// anthropicOutputEffort maps an IR effort onto the Anthropic
+// output_config.effort vocabulary (low, medium, high, xhigh, max —
+// anthropic-sdk-python OutputConfigParam, accessed 2026-12-28). The IR's
+// minimal tier has no Anthropic value and uses the lowest documented level.
+func anthropicOutputEffort(effort string) string {
+	if effort == "minimal" {
+		return "low"
+	}
+	return effort
+}
+
+// adjustOutputConfigEffort rewrites a same-protocol output_config.effort to
+// the effective (policy-fitted) effort so a lowered or cleared effort reaches
+// the upstream instead of the pre-fit value riding the raw passthrough. Other
+// output_config members (e.g. format) and non-object values ride verbatim; an
+// output_config left empty is dropped.
+func adjustOutputConfigEffort(passthrough map[string]json.RawMessage, effort string) map[string]json.RawMessage {
+	rawOC, ok := passthrough["output_config"]
+	if !ok {
+		return passthrough
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(rawOC, &obj); err != nil {
+		return passthrough
+	}
+	rawEffort, has := obj["effort"]
+	if !has {
+		return passthrough
+	}
+	var recorded string
+	parseErr := json.Unmarshal(rawEffort, &recorded)
+	want := ""
+	if effort != "" {
+		want = anthropicOutputEffort(effort)
+	}
+	if parseErr == nil && recorded == want {
+		return passthrough
+	}
+	out := make(map[string]json.RawMessage, len(passthrough))
+	for k, v := range passthrough {
+		out[k] = v
+	}
+	if want == "" {
+		delete(obj, "effort")
+	} else {
+		enc, err := json.Marshal(want)
+		if err != nil {
+			return passthrough
+		}
+		obj["effort"] = enc
+	}
+	if len(obj) == 0 {
+		delete(out, "output_config")
+		return out
+	}
+	enc, err := json.Marshal(obj)
+	if err != nil {
+		return passthrough
+	}
+	out["output_config"] = enc
+	return out
 }
 
 // DecodeResponse decodes an Anthropic Messages response body into the IR.
@@ -221,12 +288,7 @@ func (Codec) DecodeResponse(raw []byte) (ir.Response, error) {
 // both surfaces share one struct (wireStartMessage — every member the
 // schema requires, nulls explicit; see its comment).
 func (Codec) EncodeResponse(resp ir.Response) ([]byte, error) {
-	reason := resp.StopReason
-	if reason == "" {
-		// Non-streaming stop_reason is always non-null on the official
-		// surface; end_turn is the documented natural-stop fallback.
-		reason = ir.StopEndTurn
-	}
+	reason := stopReasonToWire(resp.StopReason)
 	var seq *string
 	if resp.StopSequence != "" {
 		seq = &resp.StopSequence
@@ -289,6 +351,24 @@ func (Codec) EncodeResponse(resp ir.Response) ([]byte, error) {
 		return nil, fmt.Errorf("anthropic: encode response: %w", err)
 	}
 	return raw, nil
+}
+
+// stopReasonToWire maps an IR stop reason onto the Anthropic stop_reason
+// vocabulary. OpenAI's content_filter has no Anthropic value; the documented
+// closest is refusal ("when streaming classifiers intervene to handle
+// potential policy violations" — anthropic-sdk-python StopReason, accessed
+// 2026-12-28). Documented Anthropic values and unknown non-empty values ride
+// verbatim; end_turn is the documented natural-stop fallback only for an
+// empty reason.
+func stopReasonToWire(s ir.StopReason) ir.StopReason {
+	switch s {
+	case ir.StopContentFilter:
+		return ir.StopRefusal
+	case "":
+		return ir.StopEndTurn
+	default:
+		return s
+	}
 }
 
 // NewStreamDecoder returns the Anthropic SSE stream decoder for r.
@@ -526,26 +606,6 @@ var anthropicRequestFields = map[string]bool{
 	"top_k": true, "stop_sequences": true, "stream": true, "thinking": true,
 	"system": true, "messages": true, "tools": true, "tool_choice": true,
 	"metadata": true, "service_tier": true,
-}
-
-// budgetFromEffort maps a reasoning-effort level onto an Anthropic
-// thinking budget. The wire has no effort vocabulary; the mapping is the
-// documented heuristic tiering.
-func budgetFromEffort(effort string) int {
-	switch effort {
-	case "minimal":
-		return 1024
-	case "low":
-		return 2048
-	case "medium":
-		return 4096
-	case "high":
-		return 8192
-	case "max":
-		return 16384
-	default:
-		return 0
-	}
 }
 
 type wireResponse struct {

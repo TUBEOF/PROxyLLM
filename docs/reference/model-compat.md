@@ -45,6 +45,7 @@ an explicit `false` is a statement that the model cannot see images.
 | `thinking_handling` | `strip` (default off-Anthropic), `map-to-reasoning-effort`, `block` | How the `thinking` parameter and thinking blocks in history are handled, and (see below) what happens to thinking an upstream volunteers |
 | `server_tool_emulation` | `emulate-firecrawl` for every target | Whether the request's web tools — dated server-tool definitions (`web_search_*`, `web_fetch_*`) and the client's own tools the `client_web_tools` mapping claims (Claude Code's `WebFetch`/`WebSearch`) — are converted into emulated tools served by a web-tool account or ride to the upstream. Every request derives emulation in this proxy: no provider type speaks the dated server-tool wire, so nothing rides native or is removed by a stored pin |
 | `context_window` | integer tokens, `0` = unknown | Feeds the capability filter and the token estimate. Detected from upstream metadata, overridable by the operator |
+| `max_tokens_clamp` | integer tokens, `0` = off | Caps a request's `max_tokens` to the target's output limit before dispatch, recorded as a `max_tokens_clamp` trace event. Operator-supplied — the proxy never guesses a target's limit |
 
 Two of these have a second, subtler half:
 
@@ -92,6 +93,32 @@ call with the client's own calls is still answered by the proxy, and the round
 cap/budget synthesize an `unavailable` result: an emulated family name is never
 returned as a client `tool_use`.
 
+**Reasoning budgets leave visible output.** Thinking and reasoning tokens
+count toward the request's output limit on every supported target
+(Anthropic `max_tokens` includes thinking; OpenAI `max_output_tokens` and
+`max_completion_tokens` include reasoning tokens). When a request carries a
+`max_tokens` limit and a reasoning effort whose documented budget tier
+(`minimal` 1024, `low` 2048, `medium` 4096, `high` 8192, `xhigh`/`max`
+16384) would leave less than the 1024-token visible-output reserve, the
+policy lowers the effort to the highest tier that fits; when no tier leaves
+the full reserve but `minimal` still leaves at least one visible token,
+`minimal` is chosen. Only when no positive budget leaves any visible token
+(`max_tokens` ≤ 1024) is the effort cleared to the target default, and the
+adjustment is recorded as `reasoning_effort` in the trace. Clearing leaves
+the target's own default reasoning in effect — a reasoning model may still
+reason by default, because the effort vocabulary has no portable disabled
+value and the proxy does not send an unverified `none` to arbitrary
+endpoints. The Anthropic encoder applies the same rule to an enabled
+thinking budget — clamped to `max_tokens - 1024` and omitted when it cannot
+hold Anthropic's 1024-token minimum plus the reserve — so the proxy never
+leaves the answer one token or sends a sub-1024 thinking budget. On the
+Anthropic wire the `minimal` tier has no `output_config.effort` value and maps
+to `low`, the lowest documented level; a fitted same-protocol
+`output_config.effort` is rewritten (or removed when cleared) instead of
+riding the raw passthrough. `max_tokens: 0` (provider default) leaves the
+effort untouched. The `max_tokens_clamp` fact, when set, applies first and
+the effort fits into the clamped limit.
+
 Emulation is therefore the default for **every** target, not a property a
 web-tool account has to be present for. Two things go wrong when a definition
 rides native instead: the router's capability filter skips every account that
@@ -125,13 +152,22 @@ manual permanently.
 
 ## Compat blobs
 
-A row can carry a stored compat blob. The only knob it carries today is the
-`context_window` the model sync detected — a fact about the row, persisted
-and picked up by the capability filter. A save in the console writes no
-compat blob (an absent field preserves the stored blob, so an operator save
-cannot wipe the detected window), and the write boundary refuses a blob
-that tries to pin a policy knob: the policy derives from the row's
-capabilities, not from a stored override with no writer.
+A row can carry a stored compat blob, holding facts about the row:
+
+- `context_window` — the window the model sync detected, picked up by the
+  capability filter and the token estimate.
+- `max_tokens_clamp` — a non-negative integer output limit an operator
+  supplies through the admin API (`PUT /api/admin/models/{id}` with a
+  `compat` object); `0` or absent is off. It caps `max_tokens` before
+  dispatch and is traced.
+
+A save in the console writes no compat blob (an absent field preserves the
+stored blob, so an operator save cannot wipe these facts), and the write
+boundary refuses a blob that tries to pin a policy knob (`thinking_handling`,
+`server_tool_emulation`, `cache_control`): the policy derives from the row's
+capabilities, not from a stored override with no writer. A malformed
+`max_tokens_clamp` (negative, non-integer or `null`) is refused at the same
+boundary.
 
 ## Where the policy is applied
 
@@ -142,7 +178,9 @@ capabilities, not from a stored override with no writer.
   dropping to the defaults. That resolution is the same one the router performs,
   shared through `Router.AliasTarget` — the policy and the routed model can never
   name different models.
-- **Routing**: `context_window` participates in the capability filter.
+- **Routing**: `context_window` participates in the capability filter; the
+  output clamp and the reasoning-budget fit (`ApplyCompat`:
+  `max_tokens_clamp`, then the effort fitting into the clamped limit).
 - **Request path**: the emulation loop over the web-tool families (the
   derived `emulate-firecrawl` policy).
 - **Response path**: the unsolicited-thinking filter and the streamed
