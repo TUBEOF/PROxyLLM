@@ -225,10 +225,14 @@ event. See
 [stream liveness](routing-and-fallbacks.md#stream-liveness-and-early-headers).
 Thinking streams incrementally: an OpenAI-compatible target's reasoning
 fragments reach Claude Code as successive `thinking_delta` events as they
-arrive (the Anthropic streaming reference defines `thinking_delta` as
-incremental — checked 2026-12-27), not as one block at the end; reasoning
-that arrives after content opened is delivered as its own thinking block once
-that block closes.
+arrive, not as one block at the end (the Anthropic streaming reference defines
+`thinking_delta` as incremental and content blocks as sequential —
+https://platform.claude.com/docs/en/build-with-claude/streaming, checked
+2026-12-27). Limit: reasoning that arrives after content opened is buffered
+and delivered as its own thinking block once all open content/tool blocks
+close, before `message_delta`; that interleaved trace is not incremental, and
+a text block is never sliced. Reasoning arriving after the terminal
+usage/`message_delta` is ignored.
 
 ## Troubleshooting
 

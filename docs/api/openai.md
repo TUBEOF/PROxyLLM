@@ -49,10 +49,18 @@ before the text/tool block (the Anthropic streaming reference defines
 2026-12-27: https://platform.claude.com/docs/en/build-with-claude/streaming).
 Fragments that arrive while a text or tool block is open cannot open a second
 block without slicing that block on the sequential wire, so they buffer and
-flush as their own thinking block once the content block closes — the text
-stays one coherent block, never sliced by stray reasoning bytes. Reasoning
-after `finish_reason` opens a fresh thinking block closed before
-`message_delta`. The non-streaming `message.reasoning` /
+flush as their own thinking block once all open content/tool blocks close —
+the text stays one coherent block, never sliced by stray reasoning bytes.
+With parallel tool calls the buffered trace waits for every open tool block
+to stop (at `finish_reason`) before opening its thinking block, so no block
+starts ahead of an open block's stop. Reasoning after `finish_reason` opens a
+fresh thinking block closed before `message_delta`, and reasoning arriving
+after the terminal usage chunk's `message_delta` is ignored so no block event
+follows it. The interleaved buffer is capped at 8 MiB; a fragment is trimmed
+to the remaining budget, never oversized. These are deliberate limits:
+reasoning that follows or interleaves with content is delivered at
+content-block boundaries, not incrementally, and text blocks are never
+sliced. The non-streaming `message.reasoning` /
 `message.reasoning_content` decode is unchanged (one thinking part before the
 answer).
 

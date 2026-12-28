@@ -7,6 +7,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tubeof/proxyllm/internal/translate"
 	"github.com/tubeof/proxyllm/internal/translate/ir"
@@ -31,8 +32,12 @@ import (
 //     MessageDelta. Reasoning that arrives while a text or tool block is open
 //     BUFFERS and flushes as its own thinking block once that content block
 //     closes (the wire streams blocks sequentially, and closing a text block
-//     mid-sentence would slice it). Fragments arriving after finish_reason
-//     open a fresh streaming thinking block, closed before MessageDelta.
+//     mid-sentence would slice it); with parallel tool calls it waits until
+//     every open tool block stops, before the terminal MessageDelta.
+//     Fragments arriving after finish_reason open a fresh streaming thinking
+//     block, closed before MessageDelta. Fragments arriving after the
+//     terminal MessageDelta (the usage chunk) are ignored, so no block event
+//     follows message_delta.
 //   - content deltas → Delta(text); empty content deltas skipped
 //   - tool_calls entries assemble by index: a new index closes the
 //     open block and opens a tool_use block (ID/name on the first entry);
@@ -91,7 +96,7 @@ func (d *streamDecoder) Read(_ context.Context) (ir.StreamEvent, error) {
 			return ir.StreamEvent{Type: ir.Comment}, nil
 		}
 		if ev.Data == "[DONE]" {
-			d.closeThinkingBlock()
+			d.closeContentBlocks()
 			d.flushReasoning()
 			if d.pendingMD {
 				// No usage chunk arrived: emit the terminal MessageDelta
@@ -190,14 +195,19 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 			block, open := d.toolBlocks[tc.Index]
 			if !open {
 				// First entry for this index: close the open text/thinking
-				// block, flush any buffered reasoning (its own block), then
-				// open the tool_use block — blocks stay sequential.
+				// block, then open the tool_use block — blocks stay
+				// sequential. Buffered reasoning flushes only when no tool
+				// block is open: with parallel tool calls it waits for the
+				// tool blocks to stop at finish_reason, never opening a
+				// thinking block in front of an open tool block's stop.
 				if d.openBlock >= 0 {
 					d.queue = append(d.queue, ir.StreamEvent{Type: ir.BlockStop, Index: d.openBlock})
 					d.openBlock = -1
 				}
 				d.closeThinkingBlock()
-				d.flushReasoning()
+				if len(d.toolBlocks) == 0 {
+					d.flushReasoning()
+				}
 				block = d.blockCnt
 				d.blockCnt++
 				d.toolBlocks[tc.Index] = block
@@ -226,24 +236,11 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 		// in open order: text first (its BlockStop already ran when the first
 		// tool opened, so only emit if still open), then the tool blocks in
 		// ascending IR index.
-		d.closeThinkingBlock()
-		if d.openBlock >= 0 {
-			d.queue = append(d.queue, ir.StreamEvent{Type: ir.BlockStop, Index: d.openBlock})
-			d.openBlock = -1
-		}
-		indices := make([]int, 0, len(d.toolBlocks))
-		for _, block := range d.toolBlocks {
-			indices = append(indices, block)
-		}
-		sort.Ints(indices)
-		for _, block := range indices {
-			d.queue = append(d.queue, ir.StreamEvent{Type: ir.BlockStop, Index: block})
-		}
-		d.toolBlocks = nil
-		// Reasoning buffered while a content block was open flushes here —
-		// its own trace around the upstream's terminal marker, before the
-		// terminal MessageDelta. Fragments after finish_reason open a fresh
-		// streaming thinking block instead.
+		d.closeContentBlocks()
+		// Reasoning buffered while a content or tool block was open flushes
+		// here — its own trace around the upstream's terminal marker, after
+		// every tool stop and before the terminal MessageDelta. Fragments
+		// after finish_reason open a fresh streaming thinking block instead.
 		d.flushReasoning()
 	}
 	// A chunk may carry usage alongside or without choices (stream_options
@@ -254,13 +251,26 @@ func (d *streamDecoder) mapChunk(w *wireChunk) {
 // emitReasoning maps one reasoning delta: while no text or tool block is
 // open the thinking block streams each fragment as it arrives; after content
 // opened, the fragment buffers (see the type doc) so the text block is never
-// split.
+// split. Fragments arriving after the terminal MessageDelta are ignored.
 func (d *streamDecoder) emitReasoning(text string) {
-	if text == "" {
+	if text == "" || d.usageSent {
 		return
 	}
 	if d.openBlock >= 0 || len(d.toolBlocks) > 0 {
-		if d.reasoning.Len() < maxReasoningBuffer {
+		remaining := maxReasoningBuffer - d.reasoning.Len()
+		if remaining <= 0 {
+			return
+		}
+		if len(text) > remaining {
+			// Truncate to the remaining budget at a rune boundary so the
+			// buffer never overshoots the cap.
+			cut := remaining
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+			text = text[:cut]
+		}
+		if text != "" {
 			d.reasoning.WriteString(text)
 		}
 		return
@@ -288,6 +298,27 @@ func (d *streamDecoder) closeThinkingBlock() {
 	d.openThink = -1
 }
 
+// closeContentBlocks closes every open thinking, text and tool block in wire
+// order: thinking, text, then the open tool blocks in ascending IR index.
+func (d *streamDecoder) closeContentBlocks() {
+	d.closeThinkingBlock()
+	if d.openBlock >= 0 {
+		d.queue = append(d.queue, ir.StreamEvent{Type: ir.BlockStop, Index: d.openBlock})
+		d.openBlock = -1
+	}
+	if len(d.toolBlocks) > 0 {
+		indices := make([]int, 0, len(d.toolBlocks))
+		for _, block := range d.toolBlocks {
+			indices = append(indices, block)
+		}
+		sort.Ints(indices)
+		for _, block := range indices {
+			d.queue = append(d.queue, ir.StreamEvent{Type: ir.BlockStop, Index: block})
+		}
+		d.toolBlocks = nil
+	}
+}
+
 // openTextBlock lazily opens the text content block at the next IR index. An
 // eager open (announced with the first chunk) hands the client an empty text
 // block for thinking-only answers and inverts the upstream's block order
@@ -302,13 +333,13 @@ func (d *streamDecoder) openTextBlock() {
 }
 
 // maxReasoningBuffer bounds the buffered interleaved reasoning trace: a
-// runaway upstream pumping delta.reasoning fragments while a content block is
-// open must not grow decoder memory without limit. A trace beyond the cap is
-// TRUNCATED (dropped fragments, not flushed mid-stream — a mid-stream flush
-// would violate block sequencing: the text block is still open, and a new
-// content_block_start before its stop is a wire violation). 8 MiB is far
-// beyond any real thinking trace (Anthropic budgets cap at ~128k tokens ≈
-// 0.5 MB of text).
+// runaway upstream pumping delta.reasoning fragments while a content or tool
+// block is open must not grow decoder memory without limit. A trace beyond
+// the cap is TRUNCATED (fragments trimmed to the remaining budget, never
+// flushed mid-stream — a mid-stream flush would violate block sequencing: the
+// content block is still open, and a new content_block_start before its stop
+// is a wire violation). 8 MiB is far beyond any real thinking trace (Anthropic
+// budgets cap at ~128k tokens ≈ 0.5 MB of text).
 const maxReasoningBuffer = 8 << 20
 
 // flushReasoning emits the buffered interleaved reasoning trace as ONE
@@ -336,12 +367,11 @@ func (d *streamDecoder) emitUsage(u *wireUsage) {
 		return
 	}
 	d.usageSent = true
-	// A streaming thinking block closes and the buffered reasoning trace
-	// flushes BEFORE the terminal MessageDelta: the terminal sequence ends
-	// with the stop reason, never an open block after it. (A pathological
-	// reasoning fragment arriving after the usage chunk still flushes at
-	// [DONE].)
-	d.closeThinkingBlock()
+	// Every open block closes and the buffered reasoning trace flushes BEFORE
+	// the terminal MessageDelta: the terminal sequence ends with the stop
+	// reason, never an open block after it. Reasoning fragments arriving
+	// after this point are ignored (see emitReasoning).
+	d.closeContentBlocks()
 	d.flushReasoning()
 	d.queue = append(d.queue, d.terminalMessageDelta(usageFromWire(*u)))
 	d.pendingMD = false

@@ -344,3 +344,94 @@ func TestStream_InterleavedReasoningBeforeToolKeepsBlockOrder(t *testing.T) {
 		t.Errorf("thinking = %q, want the interleaved trace preserved", thinking)
 	}
 }
+
+// Parallel tool calls with reasoning between them keep valid block order:
+// buffered reasoning waits until every open tool block has stopped (at
+// finish_reason) instead of opening a thinking block in front of a still-open
+// tool block's stop.
+func TestStream_InterleavedReasoningAcrossToolCallsKeepsBlockOrder(t *testing.T) {
+	secondTool := "data: {\"id\":\"r\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n"
+	sse := roleChunk() + toolCallChunk() + reasoningChunk("between tools") + secondTool +
+		finishChunk() + "data: [DONE]\n\n"
+	evs := drainChat(t, sse)
+
+	toolIndexes := map[int]bool{}
+	thinkStart, lastToolStop, md := -1, -1, -1
+	var thinkText strings.Builder
+	for i, ev := range evs {
+		switch ev.Type {
+		case ir.BlockStart:
+			if _, ok := ev.Part.(ir.ToolCallPart); ok {
+				toolIndexes[ev.Index] = true
+			}
+			if _, ok := ev.Part.(ir.ThinkingPart); ok {
+				thinkStart = i
+			}
+		case ir.BlockStop:
+			if toolIndexes[ev.Index] {
+				lastToolStop = i
+			}
+		case ir.Delta:
+			if ev.Delta.Kind == ir.DeltaThinking {
+				thinkText.WriteString(ev.Delta.Text)
+			}
+		case ir.MessageDelta:
+			md = i
+		}
+	}
+	if thinkStart < 0 {
+		t.Fatalf("no thinking block in %+v", evs)
+	}
+	if lastToolStop < 0 || lastToolStop > thinkStart {
+		t.Errorf("thinking block starts at %d before all tool blocks stopped (last tool stop %d): %+v", thinkStart, lastToolStop, evs)
+	}
+	if thinkText.String() != "between tools" {
+		t.Errorf("thinking = %q, want %q", thinkText.String(), "between tools")
+	}
+	if md < 0 || md < thinkStart {
+		t.Errorf("message_delta at %d must follow the flushed thinking block at %d", md, thinkStart)
+	}
+	for i, ev := range evs {
+		if md >= 0 && i > md && ev.Type != ir.Done {
+			t.Errorf("event %d after message_delta = %v, want only done", i, ev.Type)
+		}
+	}
+}
+
+// Reasoning chunks arriving after the terminal usage chunk's message_delta
+// are ignored: no block event may follow message_delta.
+func TestStream_ReasoningAfterUsageIsIgnored(t *testing.T) {
+	sse := roleChunk() + reasoningChunk("a") + finishChunk() +
+		"data: {\"id\":\"r\",\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n" +
+		reasoningChunk("late") + "data: [DONE]\n\n"
+	evs := drainChat(t, sse)
+
+	md, starts, stops := -1, 0, 0
+	var thinking strings.Builder
+	for i, ev := range evs {
+		switch ev.Type {
+		case ir.BlockStart:
+			starts++
+		case ir.BlockStop:
+			stops++
+		case ir.Delta:
+			if ev.Delta.Kind == ir.DeltaThinking {
+				thinking.WriteString(ev.Delta.Text)
+			}
+		case ir.MessageDelta:
+			md = i
+		}
+		if md >= 0 && i > md && ev.Type != ir.Done {
+			t.Errorf("event %d after message_delta = %v, want only done", i, ev.Type)
+		}
+	}
+	if md < 0 {
+		t.Fatalf("no message_delta: %+v", evs)
+	}
+	if thinking.String() != "a" {
+		t.Errorf("thinking text = %q, want %q (post-usage reasoning ignored)", thinking.String(), "a")
+	}
+	if starts != 1 || stops != 1 {
+		t.Errorf("block starts/stops = %d/%d, want 1/1", starts, stops)
+	}
+}

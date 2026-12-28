@@ -382,6 +382,39 @@ func TestStreamDecode_ReasoningBufferCapped(t *testing.T) {
 	}
 }
 
+// A fragment larger than the remaining buffer budget is trimmed to the
+// remaining space, so the buffered interleaved trace never overshoots the
+// 8 MiB cap.
+func TestStreamDecode_ReasoningBufferCapTrimsFragment(t *testing.T) {
+	five := strings.Repeat("r", 5<<20)
+	var b bytes.Buffer
+	b.WriteString("data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":null}]}\n\n")
+	for i := 0; i < 2; i++ { // 10 MiB offered, 8 MiB cap
+		b.WriteString(`data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"reasoning":"` + five + `"},"finish_reason":null}]}` + "\n\n")
+	}
+	b.WriteString("data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+
+	got := testutil.DrainStreamDecoder(t, oa.NewStreamDecoder(bytes.NewReader(b.Bytes())))
+	var text, think strings.Builder
+	for _, ev := range got {
+		if ev.Type != ir.Delta {
+			continue
+		}
+		switch ev.Delta.Kind {
+		case ir.DeltaText:
+			text.WriteString(ev.Delta.Text)
+		case ir.DeltaThinking:
+			think.WriteString(ev.Delta.Text)
+		}
+	}
+	if text.String() != "answer" {
+		t.Errorf("text = %q, want the content preserved", text.String())
+	}
+	if think.Len() != 8<<20 {
+		t.Errorf("buffered thinking = %d bytes, want exactly the 8 MiB cap (trimmed to remaining budget, no overshoot)", think.Len())
+	}
+}
+
 // Reasoning-leading streams do not accumulate in the decoder: a runaway
 // upstream pumping reasoning chunks is forwarded delta by delta, so nothing
 // is silently truncated at the interleaved-buffer cap.
