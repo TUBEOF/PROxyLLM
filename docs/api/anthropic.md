@@ -17,7 +17,14 @@ Streaming (SSE) and non-streaming. The event set is the reference's:
 Streaming relay rules:
 
 - **Events are relayed as they arrive.** Pings included — the client's
-  liveness logic depends on them.
+  liveness logic depends on them. Thinking streams incrementally too: each
+  upstream reasoning fragment reaches the client as its own `thinking_delta`
+  inside the block opened by `content_block_start`, per the reference
+  (checked 2026-12-27:
+  [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)).
+  Reasoning that arrives while a text or tool block is open buffers and is
+  emitted as its own thinking block once that content block closes, because
+  content blocks are sequential on this wire.
 - **Silence is covered by keepalives.** Response headers commit immediately
   before the first wire frame or on the first idle keepalive tick, even while
   the upstream withholds its own headers; while no upstream bytes arrive the

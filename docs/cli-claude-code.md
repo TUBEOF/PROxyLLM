@@ -223,6 +223,12 @@ commit is a terminal `event: error` over HTTP 200, not an HTTP error status.
 Upstream pings are relayed in order, and no keepalive follows the terminal
 event. See
 [stream liveness](routing-and-fallbacks.md#stream-liveness-and-early-headers).
+Thinking streams incrementally: an OpenAI-compatible target's reasoning
+fragments reach Claude Code as successive `thinking_delta` events as they
+arrive (the Anthropic streaming reference defines `thinking_delta` as
+incremental — checked 2026-12-27), not as one block at the end; reasoning
+that arrives after content opened is delivered as its own thinking block once
+that block closes.
 
 ## Troubleshooting
 

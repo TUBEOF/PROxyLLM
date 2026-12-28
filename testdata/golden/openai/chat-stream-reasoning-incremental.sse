@@ -1,0 +1,14 @@
+data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":1798415760,"id":"chatcmpl-sim0001","model":"sim/slow_thinking","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"reasoning":"Let"},"finish_reason":null,"index":0}],"created":1798415760,"id":"chatcmpl-sim0001","model":"sim/slow_thinking","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"reasoning":" me"},"finish_reason":null,"index":0}],"created":1798415760,"id":"chatcmpl-sim0001","model":"sim/slow_thinking","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"reasoning":" think"},"finish_reason":null,"index":0}],"created":1798415760,"id":"chatcmpl-sim0001","model":"sim/slow_thinking","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{"reasoning":" carefully"},"finish_reason":null,"index":0}],"created":1798415760,"id":"chatcmpl-sim0001","model":"sim/slow_thinking","object":"chat.completion.chunk"}
+
+data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":1798415760,"id":"chatcmpl-sim0001","model":"sim/slow_thinking","object":"chat.completion.chunk"}
+
+data: [DONE]
+

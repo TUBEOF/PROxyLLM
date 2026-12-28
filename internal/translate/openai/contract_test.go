@@ -295,15 +295,55 @@ func TestDecodeResponse_ReasoningContent(t *testing.T) {
 	}
 }
 
-// Runaway-trace guard: a pathological
-// upstream pumping reasoning fragments beyond maxReasoningBuffer must not
-// grow decoder memory unboundedly — the trace truncates, and the stream
-// still terminates conformly (text block, one thinking block ≤ cap,
-// message_delta, done).
+// Reasoning-leading stream: each delta.reasoning chunk maps to its own
+// canonical thinking delta as it arrives, inside one thinking block opened on
+// the first reasoning chunk. Source: captured simulator stream
+// (chat-stream-reasoning-incremental.sse); the Anthropic streaming reference
+// defines thinking_delta as incremental (successive values concatenate) and
+// content blocks as sequential — content_block_start, deltas, stop
+// (platform.claude.com/docs/en/build-with-claude/streaming, accessed
+// 2026-12-27).
+func TestStreamDecode_ReasoningIncremental(t *testing.T) {
+	wire := testutil.LoadGolden(t, "openai/chat-stream-reasoning-incremental.sse")
+	want := testutil.LoadExpectedEvents(t, "openai/chat-stream-reasoning-incremental.expected.json")
+
+	got := testutil.DrainStreamDecoder(t, oa.NewStreamDecoder(bytes.NewReader(wire)))
+	testutil.AssertEventsEqual(t, "openai/chat-stream-reasoning-incremental.sse", want, got)
+
+	thinkingDeltas := 0
+	blockStart, blockStop := -1, -1
+	for i, ev := range got {
+		switch {
+		case ev.Type == ir.BlockStart:
+			if _, ok := ev.Part.(ir.ThinkingPart); ok {
+				blockStart = i
+			}
+		case ev.Type == ir.BlockStop:
+			blockStop = i
+		case ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaThinking:
+			thinkingDeltas++
+			if ev.Delta.Text == "" {
+				t.Errorf("event %d: empty thinking delta", i)
+			}
+		}
+	}
+	if thinkingDeltas != 4 {
+		t.Errorf("thinking deltas = %d, want 4 (one per upstream reasoning chunk, not one coalesced block)", thinkingDeltas)
+	}
+	if blockStart < 0 || blockStop < 0 || blockStart >= blockStop {
+		t.Errorf("thinking block span = start %d / stop %d, want start before stop", blockStart, blockStop)
+	}
+}
+
+// Runaway-trace guard for the buffered interleaved path: reasoning that
+// arrives while a content block is open cannot open a thinking block without
+// slicing the text, so it buffers until the block closes; fragments beyond
+// maxReasoningBuffer truncate, and the stream still terminates conformly
+// (text block, one thinking block ≤ cap, message_delta, done).
 func TestStreamDecode_ReasoningBufferCapped(t *testing.T) {
 	frag := strings.Repeat("r", 1<<20) // 1 MiB per chunk
 	var b bytes.Buffer
-	b.WriteString("data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n")
+	b.WriteString("data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":null}]}\n\n")
 	for i := 0; i < 16; i++ { // 16 MiB total, 8 MiB cap
 		b.WriteString(`data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"reasoning":"` + frag + `"},"finish_reason":null}]}` + "\n\n")
 	}
@@ -314,22 +354,60 @@ func TestStreamDecode_ReasoningBufferCapped(t *testing.T) {
 	for i, ev := range got {
 		types[i] = string(ev.Type)
 	}
-	// Reasoning-only stream: the trace flushes at the stream end as the one
-	// content block (no text block — it never opened, no content arrived).
-	if strings.Join(types, ",") != "start,block_start,delta,block_stop,message_delta,done" {
+	// Content came first: one text block, then the buffered reasoning flushes
+	// as one thinking block before message_delta.
+	if strings.Join(types, ",") != "start,block_start,delta,block_stop,block_start,delta,block_stop,message_delta,done" {
 		t.Errorf("event types = %v", types)
 	}
-	var thinkLen int
+	var text, thinkLen string
 	for _, ev := range got {
-		if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaThinking {
-			thinkLen = len(ev.Delta.Text)
+		if ev.Type != ir.Delta {
+			continue
+		}
+		switch ev.Delta.Kind {
+		case ir.DeltaText:
+			text += ev.Delta.Text
+		case ir.DeltaThinking:
+			thinkLen = ev.Delta.Text
 		}
 	}
-	if thinkLen > 8<<20 {
-		t.Errorf("thinking delta = %d bytes, want <= 8 MiB cap", thinkLen)
+	if text != "answer" {
+		t.Errorf("text = %q, want the content preserved un-sliced", text)
 	}
-	if thinkLen == 0 {
+	if len(thinkLen) > 8<<20 {
+		t.Errorf("thinking delta = %d bytes, want <= 8 MiB cap", len(thinkLen))
+	}
+	if len(thinkLen) == 0 {
 		t.Error("capped trace must still flush the buffered prefix")
+	}
+}
+
+// Reasoning-leading streams do not accumulate in the decoder: a runaway
+// upstream pumping reasoning chunks is forwarded delta by delta, so nothing
+// is silently truncated at the interleaved-buffer cap.
+func TestStreamDecode_ReasoningStreamingNotCapped(t *testing.T) {
+	const chunk = 1 << 20
+	frag := strings.Repeat("r", chunk)
+	var b bytes.Buffer
+	b.WriteString("data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n")
+	for i := 0; i < 12; i++ { // 12 MiB total, beyond the 8 MiB interleaved cap
+		b.WriteString(`data: {"id":"c1","model":"m","choices":[{"index":0,"delta":{"reasoning":"` + frag + `"},"finish_reason":null}]}` + "\n\n")
+	}
+	b.WriteString("data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+
+	got := testutil.DrainStreamDecoder(t, oa.NewStreamDecoder(bytes.NewReader(b.Bytes())))
+	deltas, total := 0, 0
+	for _, ev := range got {
+		if ev.Type == ir.Delta && ev.Delta.Kind == ir.DeltaThinking {
+			deltas++
+			total += len(ev.Delta.Text)
+		}
+	}
+	if deltas != 12 {
+		t.Errorf("thinking deltas = %d, want 12 (every reasoning chunk forwarded)", deltas)
+	}
+	if total != 12*chunk {
+		t.Errorf("thinking bytes = %d, want %d (no truncation on the streaming path)", total, 12*chunk)
 	}
 }
 
