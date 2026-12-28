@@ -41,10 +41,28 @@ Three wire details that matter when the client is an agent loop:
 Reasoning is not a Chat Completions field, and upstreams disagree on how to
 send it: `delta.reasoning` (Ollama), `delta.reasoning_content` (DeepSeek-style
 on the stream), `message.reasoning_content` (the same providers,
-non-streaming). The decoder accepts all three and buffers interleaved
-fragments, so an upstream that alternates reasoning and text still produces
-one coherent reasoning block followed by the text — never text sliced into
-fragments by stray reasoning bytes.
+non-streaming). The decoder accepts all three. A reasoning trace that leads
+the answer streams incrementally: each fragment becomes its own thinking
+delta inside one thinking block opened on the first reasoning chunk and closed
+before the text/tool block (the Anthropic streaming reference defines
+`thinking_delta` as incremental and blocks as sequential — checked
+2026-12-27: https://platform.claude.com/docs/en/build-with-claude/streaming).
+Fragments that arrive while a text or tool block is open cannot open a second
+block without slicing that block on the sequential wire, so they buffer and
+flush as their own thinking block once all open content/tool blocks close —
+the text stays one coherent block, never sliced by stray reasoning bytes.
+With parallel tool calls the buffered trace waits for every open tool block
+to stop (at `finish_reason`) before opening its thinking block, so no block
+starts ahead of an open block's stop. Reasoning after `finish_reason` opens a
+fresh thinking block closed before `message_delta`, and reasoning arriving
+after the terminal usage chunk's `message_delta` is ignored so no block event
+follows it. The interleaved buffer is capped at 8 MiB; a fragment is trimmed
+to the remaining budget, never oversized. These are deliberate limits:
+reasoning that follows or interleaves with content is delivered at
+content-block boundaries, not incrementally, and text blocks are never
+sliced. The non-streaming `message.reasoning` /
+`message.reasoning_content` decode is unchanged (one thinking part before the
+answer).
 
 ## `POST /v1/responses`
 

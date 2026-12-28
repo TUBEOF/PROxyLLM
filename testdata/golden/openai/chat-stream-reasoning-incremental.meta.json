@@ -1,0 +1,6 @@
+{
+  "fixture": "chat-stream-reasoning-incremental.sse",
+  "source": "live capture from the stream simulator (/v1/chat/completions, model sim/slow_thinking) — delta.reasoning per chunk per https://github.com/ollama/ollama/issues/17911 and https://docs.ollama.com/api/openai-compatibility; target streaming contract per https://platform.claude.com/docs/en/build-with-claude/streaming (thinking_delta is incremental; blocks are sequential)",
+  "accessed": "2026-12-27",
+  "notes": "Reasoning-leading OpenAI-compat stream: every delta.reasoning chunk maps to its own canonical Delta(thinking), emitted as it arrives inside one thinking block opened on the first reasoning delta. The paired .expected.json pins the incremental event sequence: thinking block deltas in arrival order, then block stop, then message_delta and done (no text block when no content follows)."
+}

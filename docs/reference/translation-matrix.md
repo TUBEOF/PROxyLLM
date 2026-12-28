@@ -92,10 +92,25 @@ fix lands with its fixture, matrix row, test and this entry's update.
    message, never `content: null` (same 400 as №5).
 7. **Unrequested thinking in a response** — dropped on every wire, streamed
    blocks renumbered so the client sees no gap; recorded in the trace.
-8. **Interleaved thinking/content fragments (Ollama-native)** — decoded as
-   separate content blocks at each kind change (BlockStop + BlockStart), not
-   buffered; strict clients may render alternating text/thinking blocks. The
-   OpenAI-compatible Ollama Cloud path buffers reasoning into one block.
+8. **Interleaved thinking/content fragments** — the Ollama-native wire decodes
+   them as separate content blocks at each kind change (BlockStop +
+   BlockStart), not buffered; strict clients may render alternating
+   text/thinking blocks. On the OpenAI-compatible path (`delta.reasoning` /
+   `delta.reasoning_content`) a reasoning trace that leads the answer streams
+   incrementally as its own thinking block, one `thinking_delta` per upstream
+   fragment (fixture `openai/chat-stream-reasoning-incremental.sse`); the
+   Anthropic streaming reference defines `thinking_delta` as incremental and
+   content blocks as sequential (https://platform.claude.com/docs/en/build-with-claude/streaming,
+   accessed 2026-12-27). Fragments arriving while a text or tool block is open
+   buffer and flush as a separate thinking block once all open content/tool
+   blocks close (fixture `openai/chat-stream-reasoning.sse`), so the text is
+   never sliced into fragments; with parallel tool calls the buffered trace
+   waits for every open tool block to stop before opening its thinking block.
+   This is a deliberate limit: interleaved/post-content reasoning is delivered
+   at content-block boundaries, not incrementally, and text blocks are never
+   sliced. The interleaved buffer is capped at 8 MiB (a fragment is trimmed to
+   the remaining budget). Reasoning arriving after the terminal usage chunk's
+   `message_delta` is ignored so no block event follows `message_delta`.
 9. **`cache_control`** — survives an Anthropic→Anthropic route only; every
    other crossing drops it by construction and records the loss.
 - **Empty text blocks and fragmented thinking (any upstream)** — the
@@ -208,7 +223,7 @@ every supported upstream.
 |---|---|---|---|
 | Text | `choices[0].message.content` | `output_text` parts of a message item; stream: item added → content part added → `output_text.delta`×N → `output_text.done` → `output_text.annotation.added`×N (one per citation the proxy resolved against the web sources it answered for the request; `url_citation` with `start_index`/`end_index` character offsets) → content part done → item done (streaming-events reference and openai-openapi 2.3.0 `ResponseOutputTextAnnotationAddedEvent`/`UrlCitationBody`, accessed 2026-12-15); the completed snapshot and the non-streaming `output_text` part carry the same `annotations` array | `text` block |
 | Tool call | `tool_calls[]`, with `finish_reason: tool_calls` | function-call item; stream: item added → `function_call_arguments.delta`×N → `function_call_arguments.done` (the assembled arguments string) → item done (streaming-events reference, accessed 2026-12-15) | `tool_use` block, with `stop_reason: tool_use` |
-| Thinking | `reasoning` / `reasoning_content` on the message, decoded into a thinking part; the chat encoder has no thinking channel | reasoning item; stream: item added → `reasoning_summary_part.added` → `reasoning_summary_text.delta`×N → `reasoning_summary_text.done` → `reasoning_summary_part.done` → item done (streaming-events reference, accessed 2026-12-15) | thinking block with its opaque signature |
+| Thinking | `reasoning` / `reasoning_content` on the message, decoded into a thinking part; stream: leading `delta.reasoning` / `delta.reasoning_content` chunks map one `Delta(thinking)` each into one thinking block, closed before the text/tool block, while fragments arriving after content opened buffer and flush as their own thinking block once all open content/tool blocks close (interleaved traces are delivered at block boundaries, a documented limit; reasoning after the terminal `message_delta` is ignored) (Anthropic streaming reference: `thinking_delta` is incremental and blocks are sequential, accessed 2026-12-27; compat field per ollama/ollama#17911); the chat encoder has no thinking channel | reasoning item; stream: item added → `reasoning_summary_part.added` → `reasoning_summary_text.delta`×N → `reasoning_summary_text.done` → `reasoning_summary_part.done` → item done (streaming-events reference, accessed 2026-12-15) | thinking block with its opaque signature |
 | Stop reason | `finish_reason` | `status` on the terminal snapshot (`response.incomplete` with `incomplete_details.reason:"max_output_tokens"` for a max-tokens stop — the streaming reference's terminal shape; accessed 2026-12-06) | `stop_reason` |
 | Usage | `prompt_tokens` / `completion_tokens` / `total_tokens` — always emitted (zeros explicit, like the streaming usage chunk; catalog №11) | usage on the terminal `response.completed` event, detail objects always present (`cached_tokens`+`cache_write_tokens`, `reasoning_tokens`) | `input_tokens` / `output_tokens`, plus the cache counters and the `server_tool_use` web-request counters, the `cache_creation` TTL breakdown, `output_tokens_details` and the serving metadata strings (catalog №11) |
 
@@ -239,9 +254,12 @@ IR does not track, rendered with the references' own neutral values:
   which fragmented the proxy's text output. Reasoning arrives as
   `delta.reasoning` (Ollama) or `delta.reasoning_content` (DeepSeek-style
   providers) on the stream, and as `message.reasoning_content`
-  non-streaming — an asymmetry documented upstream. The proxy buffers
-  interleaved reasoning fragments and emits one thinking block once the content
-  is complete, so the text never fragments. Model IDs come from `GET /v1/models`
+  non-streaming — an asymmetry documented upstream. A leading reasoning
+  trace streams incrementally, one thinking delta per upstream fragment;
+  fragments that arrive while content or tool blocks are open buffer and emit
+  one thinking block once all open blocks close (at content-block boundaries,
+  not incrementally — a documented limit), so the text never fragments. Model
+  IDs come from `GET /v1/models`
   (OpenAI list shape) and may differ from the native `/api/tags` names. Server
   tools cannot ride to this target and fall to web-tool emulation like any other
   OpenAI-compatible target.
