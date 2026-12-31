@@ -63,7 +63,7 @@ jobs:
           # shellcheck disable=SC2086
           go vet $GO_PKGS
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
 
